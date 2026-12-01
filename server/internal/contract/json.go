@@ -3,6 +3,7 @@ package contract
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -34,7 +35,7 @@ func DecodeObject(reader io.Reader, contentType string, maxBytes int64) (map[str
 		return nil, NewProblem(400, "本文をJSONとして読めません。", "")
 	}
 	var trailing any
-	if decoder.Decode(&trailing) != io.EOF {
+	if !errors.Is(decoder.Decode(&trailing), io.EOF) {
 		return nil, NewProblem(400, "本文をJSONとして読めません。", "")
 	}
 	object, ok := value.(map[string]any)

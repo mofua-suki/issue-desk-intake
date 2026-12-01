@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -62,7 +63,7 @@ func scopeLimitHistory(ctx context.Context, tx *sql.Tx, job *Job) (int, bool, er
 	baseline := 0
 	var saved sql.NullInt64
 	err := tx.QueryRowContext(ctx, `SELECT (data->>'baseline')::integer FROM job_events WHERE job_id=$1 AND kind IN ('scope_widened','scope_wait','scope_over_limit') AND data ? 'baseline' ORDER BY seq LIMIT 1`, job.ID).Scan(&saved)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
 	}
 	if saved.Valid {
@@ -71,10 +72,10 @@ func scopeLimitHistory(ctx context.Context, tx *sql.Tx, job *Job) (int, bool, er
 		var original []string
 		var before []byte
 		err := tx.QueryRowContext(ctx, `SELECT data->'before' FROM job_events WHERE job_id=$1 AND kind='scope_narrowed' ORDER BY seq LIMIT 1`, job.ID).Scan(&before)
-		if err != nil && err != sql.ErrNoRows {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, false, err
 		}
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			original = job.Scope
 		} else {
 			// The first narrowing preserves the declaration before any additions.

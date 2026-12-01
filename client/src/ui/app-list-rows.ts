@@ -1,4 +1,4 @@
-// 受付画面の依頼一覧の行とタブの描画（Issue #2417、docs/web-ui.md）。client/src/ui/app.js の一部で、単独のモジュールでは
+// 受付画面の依頼一覧の行とタブの描画（Issue #2417）。client/src/ui/app.js の一部で、単独のモジュールでは
 // ない（client/scripts/build.ts の順に app.js とつないだ1つのモジュールとして /app.js を配信する）。
 // 表示中の行は種類と識別子から作るキーで照合し、変わらない行・タブのボタンのDOMは作り直さない。必要な行だけを挿入・削除・
 // 更新・並べ替え、スクロール位置は表示中の行を基準に補正する（フォーカス・選択・押下中の行を更新で失わない。動かした行の
@@ -25,7 +25,16 @@ const listRowTitle = (i: RequestRow) =>
   '新しい相談';
 // 行の2行目（プロジェクトと番号）。新しいプロジェクトの定義から起票したIssueは、定義の画面と同じく共通番号とGitea番号を並べる。
 const listRowSub = (i: RequestRow) =>
-  `${shownProject(i.project)}${i.kind === 'issue' ? ` · ${i.projectDefinition ? projectIssueLabel(i) : deskLabel(i)}` : i.kind === 'close' ? ` · ${deskLabel(i)} · ${giteaNumber(i.number)} · 依頼元PC ${i.pc}` : ''}`;
+  [
+    typeof i.project === 'string' && i.project ? shownProject(i.project) : '',
+    ...(i.kind === 'issue'
+      ? [i.projectDefinition ? projectIssueLabel(i) : deskLabel(i)]
+      : i.kind === 'close'
+        ? [deskLabel(i), giteaNumber(i.number), `依頼元PC ${i.pc}`]
+        : []),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 const scopeLimitRowMessage = (i: RequestRow) =>
   i.kind === 'issue' &&
   i.status === 'stopped' &&

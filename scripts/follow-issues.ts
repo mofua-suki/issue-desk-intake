@@ -15,7 +15,7 @@ import {
 const usage = `使い方: ~/.issue-desk/desk follow-issues.ts [--desk <共通番号,…>] [--draft <下書きID,…>] --state <絶対パス> [--interval <秒>] [--stall <分>] [--run <分>]
 
 Claude Code の Monitor で timeout_ms を 1800000 にして起動します。各行が通知です。
---interval 秒（既定1800）ごとに読み、変化が無ければ何も出しません。読み取りの失敗と判断待ちの確かめ直しは60秒後に読み直します。
+--interval 秒（既定120）ごとに読み、変化が無ければ何も出しません。読み取りの失敗と判断待ちの確かめ直しは60秒後に読み直します。
   【要対処】 保留・失敗・回答待ちなど、対処が要る状態になった
   【停滞】   待ち・実行中の状態のまま --stall 分（既定60）更新が無い
   【読取失敗】読み取りや相談の起票結果の照合が5回続けて失敗した（要対処なしの意味ではない）
@@ -49,6 +49,12 @@ const moving = new Set([
 ]);
 const finished = new Set(['completed', 'merged', 'closed']);
 const failuresBeforeNotice = 5;
+const submitUnknownReason =
+  '起票結果を照合中です。再投稿せず、保存済みの相談とIssueを確認してください';
+const submitUnknownNotice = JSON.stringify([
+  'submit_unknown',
+  submitUnknownReason,
+]);
 /** 読み取りの失敗と判断待ちの確かめ直しは、長い間隔を待たずに読み直す。 */
 const recheckMs = 60000;
 
@@ -62,6 +68,7 @@ export type Issue = {
   pr?: { merged?: boolean } | null;
   nextActor?: string;
   nextAction?: string;
+  error?: string;
   result?: { error?: unknown; message?: unknown } | null;
   pendingFinalApprovals?: { id: string; headSha: string }[] | null;
 };
@@ -76,7 +83,10 @@ type Tracked = {
 type FollowState = { issues: Record<string, Tracked> };
 
 const detail = (issue: Issue) => {
-  const text = issue.result?.error ?? issue.result?.message;
+  const text =
+    typeof issue.error === 'string' && issue.error.trim()
+      ? issue.error
+      : (issue.result?.error ?? issue.result?.message);
   return typeof text === 'string' && text.trim()
     ? ` 理由: ${text.trim().replace(/\s+/g, ' ').slice(0, 200)}`
     : '';
@@ -210,7 +220,7 @@ export function parseFollowArgs(argv: string[]): Options {
     desks,
     drafts,
     stateFile: out.state,
-    intervalMs: number('interval', 1800) * 1000,
+    intervalMs: number('interval', 120) * 1000,
     stallMs: number('stall', 60) * 60000,
     runMs: number('run', 28) * 60000,
   };
@@ -246,9 +256,20 @@ type Draft = {
   issue?: { project?: string; number?: number };
   issues?: { project?: string; number?: number }[];
   splitChildren?: string[];
+  consultationChildren?: string[];
   splitIssues?: unknown[];
+  hasChildren?: boolean;
+  executionActive?: boolean;
+  executionScheduled?: boolean;
+  retryAt?: string | null;
 };
-type DraftTracked = Tracked & { desks?: number[]; children?: string[] };
+type DraftTracked = Tracked & {
+  desks?: number[];
+  children?: string[];
+  creatingChildren?: string[];
+  missingBeforeParent?: boolean;
+  notice?: string;
+};
 type Runtime = {
   readDraft?: (id: string) => Promise<Draft>;
   resolve?: (project: string, number: number) => Promise<Issue>;
@@ -301,34 +322,62 @@ export async function follow(
     let readFailed = false;
     const queue = [...roots];
     const seen = new Set<string>();
+    const creatingChildren = new Set<string>();
+    const materialParentReadOrder = new Map<string, number>();
+    const missingDrafts = new Map<string, number>();
     for (let i = 0; i < queue.length; i++) {
       const id = queue[i];
       if (seen.has(id)) continue;
       seen.add(id);
       const previous = drafts[id];
+      const savedChildren = Array.isArray(previous?.children)
+        ? previous.children.filter(
+            (child) => typeof child === 'string' && !!child && child !== id,
+          )
+        : [];
       if (previous?.done) {
-        queue.push(...(previous.children ?? []));
+        queue.push(...savedChildren);
         continue;
       }
       try {
         if (!runtime.readDraft || !runtime.resolve)
           throw Error('相談の読取が利用できません');
         const draft = await runtime.readDraft(id);
-        const children = Array.isArray(draft.splitChildren)
+        const splitChildren = Array.isArray(draft.splitChildren)
           ? draft.splitChildren.filter(
               (v): v is string => typeof v === 'string' && !!v,
             )
           : [];
+        const consultationChildren = Array.isArray(draft.consultationChildren)
+          ? [
+              ...new Set(
+                draft.consultationChildren.filter(
+                  (v): v is string => typeof v === 'string' && !!v && v !== id,
+                ),
+              ),
+            ]
+          : [];
+        const children = [
+          ...new Set([...splitChildren, ...consultationChildren]),
+        ].filter((child) => child !== id);
         queue.push(...children);
+        for (const child of consultationChildren)
+          materialParentReadOrder.set(child, i);
+        const pendingChildren = ['thinking', 'error', 'stalled'].includes(
+          draft.status ?? '',
+        )
+          ? consultationChildren
+          : undefined;
+        for (const child of pendingChildren ?? []) creatingChildren.add(child);
         const refs = [
           ...(draft.issue ? [draft.issue] : []),
           ...(Array.isArray(draft.issues) ? draft.issues : []),
         ];
         const desks = [...(previous?.desks ?? [])];
         let unresolved =
-          (draft.splitIssues?.length ?? 0) > children.length ||
+          (draft.splitIssues?.length ?? 0) > splitChildren.length ||
           (Array.isArray(draft.splitChildren) &&
-            draft.splitChildren.length !== children.length);
+            draft.splitChildren.length !== splitChildren.length);
         for (const ref of refs) {
           if (!ref || typeof ref !== 'object') {
             unresolved = true;
@@ -364,28 +413,47 @@ export async function follow(
           since: changed ? since : (previous?.since ?? since),
           desks,
           children,
+          creatingChildren: pendingChildren?.length
+            ? pendingChildren
+            : undefined,
         };
-        const questions =
-          Array.isArray(draft.questions) && draft.questions.length > 0;
-        let reason = questions
-          ? `質問: ${JSON.stringify(draft.questions)}`
-          : ['submit_error', 'error', 'stalled'].includes(draft.status ?? '')
-            ? `状態=${draft.status} ${draft.error ?? ''}`
-            : '';
+        let reason = '';
+        if (Array.isArray(draft.questions) && draft.questions.length) {
+          reason = `質問: ${JSON.stringify(draft.questions)}`;
+        } else if (draft.status === 'submit_unknown') {
+          const hasChildren = draft.hasChildren === true || children.length > 0;
+          if (
+            !hasChildren &&
+            draft.executionActive !== true &&
+            draft.executionScheduled !== true &&
+            !draft.retryAt
+          )
+            reason = submitUnknownReason;
+        } else if (
+          ['submit_error', 'error', 'stalled'].includes(draft.status ?? '')
+        ) {
+          reason = `状態=${draft.status} ${draft.error ?? ''}`;
+        }
         if (
           !reason &&
           draft.status === 'draft' &&
+          !consultationChildren.length &&
           draft.ready !== true &&
           runtime.now() - next.since >= options.stallMs
         )
           reason = '未確定のまま停滞';
-        if (!reason && !changed)
-          (next as any).notice = (previous as any)?.notice;
         if (reason) {
-          const notice = JSON.stringify([draft.status, reason]);
-          (next as any).notice = notice;
-          if ((previous as any)?.notice !== notice)
+          next.notice = JSON.stringify([draft.status, reason]);
+          if (previous?.notice !== next.notice)
             lines.push(`【要対処】下書き${id}: ${reason.slice(0, 200)}`);
+        } else if (
+          !changed ||
+          (previous?.notice === submitUnknownNotice &&
+            (draft.status === 'submitting' ||
+              draft.status === 'submit_unknown'))
+        ) {
+          // 定期照合の間に submitting に戻っても同じ通知を繰り返さない。
+          next.notice = previous?.notice;
         }
         if (
           !unresolved &&
@@ -418,18 +486,19 @@ export async function follow(
           handoff = true;
           break;
         }
-        if (e?.status === 404 || e?.code === 'draft_returned_to_todo') {
+        queue.push(...savedChildren);
+        if (e?.code === 'draft_returned_to_todo') {
           drafts[id] = {
             ...(previous ?? { mark: '', since: runtime.now() }),
             done: true,
           };
-          if (e?.status === 404)
-            lines.push(
-              `【要対処】下書き${id}: 相談が見つからない（破棄されたか、この接続では読めない）`,
-            );
+        } else if (e?.status === 404) {
+          missingDrafts.set(id, i);
         } else {
           othersOpen = true;
           readFailed = true;
+          for (const child of previous?.creatingChildren ?? [])
+            creatingChildren.add(child);
           const failures = (previous?.failures ?? 0) + 1;
           const next: DraftTracked = {
             ...(previous ?? { mark: '', since: runtime.now() }),
@@ -443,6 +512,37 @@ export async function follow(
           }
           drafts[id] = next;
         }
+      }
+    }
+    if (!handoff) {
+      // 子のIDは作成前に保存される。先に子を読んだ場合も、同じ回の親の状態を確認してから404を確定する。
+      for (const [id, order] of missingDrafts) {
+        const previous = drafts[id];
+        if (!previous?.mark && creatingChildren.has(id)) {
+          othersOpen = true;
+          continue;
+        }
+        if (
+          !previous?.mark &&
+          !previous?.missingBeforeParent &&
+          (materialParentReadOrder.get(id) ?? -1) > order
+        ) {
+          // 404の後で親の分割が完了した可能性があるため、一度だけ読み直す。
+          drafts[id] = {
+            ...(previous ?? { mark: '', since: runtime.now() }),
+            missingBeforeParent: true,
+          };
+          othersOpen = true;
+          readFailed = true;
+          continue;
+        }
+        drafts[id] = {
+          ...(previous ?? { mark: '', since: runtime.now() }),
+          done: true,
+        };
+        lines.push(
+          `【要対処】下書き${id}: 相談が見つからない（破棄されたか、この接続では読めない）`,
+        );
       }
     }
     const allDesks = [

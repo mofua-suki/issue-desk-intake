@@ -30,7 +30,8 @@ func FilingMaterials(ctx context.Context, client *gitea.Client, config map[strin
 func HasFilingReferences(draft Record) bool {
 	hasOther := func(value string) bool {
 		for _, match := range handoffReference.FindAllStringSubmatch(value, -1) {
-			if match[1] != fleet.Text(draft["project"]) {
+			// A stack trace line has only digits in the path part and is not a material reference (as in prepareHandoff).
+			if match[1] != fleet.Text(draft["project"]) && !lineNumberOnly.MatchString(match[3]) {
 				return true
 			}
 		}

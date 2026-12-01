@@ -13,6 +13,7 @@ import (
 	"issue-desk-intake/server/internal/auth"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/models"
+	"issue-desk-intake/server/internal/readevidence"
 )
 
 // requireTier refuses a new consultation whose requester did not choose the
@@ -71,6 +72,9 @@ func (s *Service) createDraft(ctx context.Context, data Record, p auth.Principal
 			}
 			return current, nil
 		}
+		if err := s.checkConsultationProviderEnabled(request.consultationProvider); err != nil {
+			return nil, err
+		}
 		if err := checkDraftIDReusable(ctx, tx, request.id); err != nil {
 			return nil, err
 		}
@@ -81,6 +85,7 @@ func (s *Service) createDraft(ctx context.Context, data Record, p auth.Principal
 // draftCreation is the validated request to create a draft.
 type draftCreation struct {
 	id, provider, consultationProvider string
+	providerSpecified                  bool
 	unassigned                         bool
 	project, priority                  any
 }
@@ -99,13 +104,17 @@ func (s *Service) draftCreationRequest(ctx context.Context, data Record, script,
 			return draftCreation{}, err
 		}
 	}
-	provider, err := s.provider(text(data["provider"]))
+	rawProvider := text(data["provider"])
+	provider, err := s.provider(rawProvider)
 	if err != nil {
 		return draftCreation{}, err
 	}
-	cp, err := consultationProvider(text(data["consultationProvider"]))
+	cp, err := validateConsultationProvider(text(data["consultationProvider"]))
 	if err != nil {
 		return draftCreation{}, err
+	}
+	if cp == "antigravity" && len(fleet.Items(data["images"])) > 0 {
+		return draftCreation{}, refuse(400, antigravityImagesUnsupported)
 	}
 	id := text(data["id"])
 	if id == "" {
@@ -142,7 +151,7 @@ func (s *Service) draftCreationRequest(ctx context.Context, data Record, script,
 	if unassigned {
 		project = nil
 	}
-	return draftCreation{id: id, provider: provider, consultationProvider: cp, unassigned: unassigned, project: project, priority: priority}, nil
+	return draftCreation{id: id, provider: provider, consultationProvider: cp, providerSpecified: rawProvider != "", unassigned: unassigned, project: project, priority: priority}, nil
 }
 
 // existingDraftConflict refuses a repeated creation whose ID belongs to a different request.
@@ -151,7 +160,8 @@ func existingDraftConflict(current Record, request draftCreation, data Record, p
 	if oldCP == "" {
 		oldCP = "codex"
 	}
-	mismatch := current["project"] != request.project || text(current["provider"]) != request.provider || oldCP != request.consultationProvider || current["priority"] != request.priority || current["requestedTier"] != data["tier"] || current["requestedImplementationTier"] != data["implementationTier"] || (current["hold"] == true) != (data["hold"] == true) || (current["unassigned"] == true) != request.unassigned
+	providerMismatch := request.providerSpecified && text(current["provider"]) != request.provider
+	mismatch := current["project"] != request.project || providerMismatch || oldCP != request.consultationProvider || current["priority"] != request.priority || current["requestedTier"] != data["tier"] || current["requestedImplementationTier"] != data["implementationTier"] || (current["hold"] == true) != (data["hold"] == true) || (current["unassigned"] == true) != request.unassigned
 	if mismatch || owner(p) != "" && text(current["owner"]) != owner(p) {
 		return refuse(409, "下書きIDは別の依頼で使用済みです。")
 	}
@@ -172,7 +182,7 @@ func checkDraftIDReusable(ctx context.Context, tx *sql.Tx, id string) error {
 	}
 	var raw string
 	err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM todos WHERE id=?"), id).Scan(&raw)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {
@@ -254,8 +264,22 @@ func (s *Service) Chat(ctx context.Context, id string, data Record, p auth.Princ
 				return nil, refuse(400, "expectedRevisionは0以上の安全な整数で指定してください。")
 			}
 		}
+		if value, exists := data["readEvidence"]; exists {
+			if retry {
+				return nil, refuse(400, "retryにreadEvidenceは指定できません。")
+			}
+			normalized, err := readevidence.Validate(value, text(d["project"]))
+			if err != nil {
+				return nil, refuse(400, "readEvidenceが不正です。")
+			}
+			data = clone(data)
+			data["readEvidence"] = normalized
+		}
 		body, valid := data["text"].(string)
 		body = strings.TrimSpace(body)
+		if stopped := record(d["consultationBudget"])["stopped"]; stopped == true || record(stopped) != nil {
+			return nil, refuse(409, s.refusal(d, "chat"))
+		}
 		if !retry {
 			if repeated, err := repeatedChatMessage(d, data, suppliedID, requestID, body, valid); err != nil {
 				return nil, err
@@ -271,6 +295,9 @@ func (s *Service) Chat(ctx context.Context, id string, data Record, p auth.Princ
 					return nil, refuse(409, "会話・質問を読み直して回答してください。")
 				}
 			}
+		}
+		if !retry && d["consultationProvider"] == "antigravity" && len(fleet.Items(data["images"])) > 0 {
+			return nil, refuse(400, antigravityImagesUnsupported)
 		}
 		action := "chat"
 		if retry {
@@ -342,6 +369,11 @@ func repeatedChatMessage(d, data Record, suppliedID, requestID, body string, val
 			if left != right {
 				return false, refuse(409, "送信IDは別の画像で使用済みです。")
 			}
+			left, _ = canonicalJSON(m["readEvidence"])
+			right, _ = canonicalJSON(data["readEvidence"])
+			if left != right {
+				return false, refuse(409, "送信IDは別の資料で使用済みです。")
+			}
 			return true, nil
 		}
 	}
@@ -371,6 +403,9 @@ func (s *Service) appendChatMessage(ctx context.Context, tx *sql.Tx, id string, 
 		return err
 	}
 	message := Record{"id": messageID, "role": "user", "text": body, "at": now, "images": images, "source": string(p.Kind)}
+	if evidence, ok := data["readEvidence"]; ok {
+		message["readEvidence"] = evidence
+	}
 	if receipt != nil {
 		message["groupExceptionApproval"] = receipt
 	}
@@ -440,7 +475,7 @@ func (s *Service) draftImages(ctx context.Context, tx *sql.Tx, id, messageID str
 		var raw, scope, message string
 		var bound int
 		err := tx.QueryRowContext(ctx, bindSQL("SELECT json,scope,message,bound FROM images WHERE id=?"), image).Scan(&raw, &scope, &message, &bound)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, refuse(400, "添付画像がありません。")
 		}
 		if err != nil {

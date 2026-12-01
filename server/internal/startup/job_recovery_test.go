@@ -67,8 +67,8 @@ func TestRecoveryCycleIsRegisteredAndCloseCancelsItPostgres(t *testing.T) {
 	if err := a.startOperations(); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.backgroundPending) != 4 {
-		t.Fatal("有事、自動復旧、前提保留観測の周期が登録されていません", len(a.backgroundPending))
+	if len(a.backgroundPending) != 6 {
+		t.Fatal("有事、依頼の追跡、自動復旧、前提保留観測の周期が登録されていません", len(a.backgroundPending))
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
@@ -279,7 +279,7 @@ func TestUserWaitNoticeCycleRegistered(t *testing.T) {
 	if err = a.startOperationsWith(deps); err != nil {
 		t.Fatal(err)
 	}
-	expected := []string{"operations-monitor", "recover-jobs", "prerequisite-hold-observation", "user-wait-notice"}
+	expected := []string{"operations-monitor", "recover-jobs", "prerequisite-hold-observation", "user-wait-notice", "stopped-work-observation"}
 	if len(cycles) != len(expected) || reads != 1 {
 		t.Fatal(cycles, reads)
 	}
@@ -326,5 +326,38 @@ func TestUserWaitNoticeCycleRegistered(t *testing.T) {
 	}
 	if err = cycles[3].run(t.Context()); err != nil || calls != 2 {
 		t.Fatal(err, calls)
+	}
+}
+
+// 依頼の追跡は要対応の監視周期とは別の周期にする。追跡が終わらなくても、有事の判定は毎分動く。
+func TestIssueTrackingRunsOutsideOperationsMonitor(t *testing.T) {
+	a := reviewNotesApp(t)
+	service := &operations.Service{PostgreSQL: a.DB, DB: a.SQLite.DB()}
+	cycles := map[string]func(context.Context) error{}
+	tracked := 0
+	deps := operationDependencies{operations: func() (*operations.Service, error) { return service, nil },
+		notify:   func(context.Context, map[string]any) (map[string]any, error) { return nil, nil },
+		register: func(name string, _ time.Duration, f func(context.Context) error) { cycles[name] = f },
+		track: func(ctx context.Context, _ *operations.Service, _ func(context.Context, map[string]any) (map[string]any, error)) error {
+			tracked++
+			<-ctx.Done() // 終わらない追跡
+			return ctx.Err()
+		}}
+	if err := a.startOperationsWith(deps); err != nil {
+		t.Fatal(err)
+	}
+	monitor, track := cycles["operations-monitor"], cycles["issue-tracking"]
+	if monitor == nil || track == nil {
+		t.Fatal(cycles)
+	}
+	// 有事の判定の結果はこのテストの対象外。追跡を呼ばずに戻ることだけを確かめる。
+	_ = monitor(t.Context())
+	if tracked != 0 {
+		t.Fatalf("operations-monitor が追跡を呼びました: tracked=%d", tracked)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := track(ctx); err == nil || tracked != 1 {
+		t.Fatalf("issue-tracking: err=%v tracked=%d", err, tracked)
 	}
 }

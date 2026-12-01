@@ -292,7 +292,7 @@
           'post':
             {
               'operationId': 'permissionGrantsRegister',
-              'description': '利用者の発言を根拠に許可の付与を登録する。evidence（引用1〜2000文字・登録の7日以内の発言時刻）が必須。期限は ttlSeconds 60〜86400（既定3600）、恒久（permanent）は nas-claude-rule だけ。同じidの同じ内容は200で冪等、違えば409。有効な付与は10件まで、同じ種類と対象は1件。',
+              'description': '利用者の発言を根拠に許可の付与を登録する。evidence（引用1〜2000文字・登録の7日以内の発言時刻）が必須。implementation-limit-retry で有効な委任の記録（evidence.delegationId、種別一致・対象一致・未取消・委任のstatedAt以降）を参謀のPC別トークン（運用の代行は不要）か運用の代行を許したPC別トークンが添えたときだけ7日の制限を省く（未来の発言時刻は不可、画面・一時キーはdelegationId指定不可で400）。期限は ttlSeconds 60〜86400（既定3600）、恒久（permanent）は nas-claude-rule だけ。同じidの同じ内容は200で冪等（ただしdelegationId付きで委任が取消済みなら409）、違えば409。有効な付与は10件まで、同じ種類と対象は1件。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'parameters': [],
@@ -318,11 +318,11 @@
                     },
                   '400':
                     {
-                      'description': '根拠なし・形違い、一覧外の種類や対象、未知の項目、範囲外のTTL、許さない恒久。何も保存しない。',
+                      'description': '根拠なし・形違い、一覧外の種類や対象、未知の項目、範囲外のTTL、許さない恒久、対象外の種別や画面・一時キーからの delegationId 指定。何も保存しない。',
                     },
                   '401': { 'description': '未認証。' },
-                  '403': { 'description': '運用の代行を許していないPC別トークン、CSRFまたはOrigin不正。' },
-                  '409': { 'description': '同じidで内容が違う、有効な付与が10件、同じ種類と対象が有効。' },
+                  '403': { 'description': '運用の代行を許していないPC別トークン（delegationIdなしの参謀トークンを含む）、CSRFまたはOrigin不正。' },
+                  '409': { 'description': '同じidで内容が違う、委任の記録が無効（存在しない・取消済み・種別または対象不一致・許可の発言時刻が委任の発言時刻より前。同じidの再送でも取消済みなら409）、有効な付与が10件、同じ種類と対象が有効。' },
                   '503': { 'description': '共有DBが使えない。' },
                 },
             },
@@ -420,6 +420,152 @@
                   '403': { 'description': '画面、運用の代行を許していないPC別トークン、Origin不正。' },
                   '404': { 'description': '見つからない。' },
                   '409': { 'description': '取り消し済み・期限切れ、または対象が現在の方針で許可されていない。' },
+                  '503': { 'description': '共有DBが使えない。' },
+                },
+            },
+        },
+      '/api/strategist-delegations':
+        {
+          'get':
+            {
+              'operationId': 'strategistDelegationsList',
+              'description': '参謀の委任の記録の一覧。status=active（既定。取り消し済みを除く）かallで絞り込む。projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。画面・一時キー・hostd・代行なしの他のPC別トークンは403。',
+              'x-issue-desk-delegate': true,
+              'security': [{ 'pcToken': [] }],
+              'parameters':
+                [
+                  {
+                    'name': 'status',
+                    'in': 'query',
+                    'required': false,
+                    'schema': { 'type': 'string', 'enum': ['active', 'all'] },
+                  },
+                ],
+              'responses':
+                {
+                  '200':
+                    {
+                      'description': '委任の記録の一覧。',
+                      'content':
+                        {
+                          'application/json':
+                            {
+                              'schema':
+                                {
+                                  'type': 'object',
+                                  'properties':
+                                    {
+                                      'delegations':
+                                        {
+                                          'type': 'array',
+                                          'items': { '$ref': '#/components/schemas/StrategistDelegation' },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                  '400': { 'description': '絞り込みの指定不正。' },
+                  '401': { 'description': '未認証。' },
+                  '403': { 'description': '参謀以外の代行なしPC別トークン、画面、一時キー、hostd。' },
+                  '503': { 'description': '共有DBが使えない。' },
+                },
+            },
+          'post':
+            {
+              'operationId': 'strategistDelegationsRegister',
+              'description': '利用者の発言を根拠に撤回できる恒久の委任の記録を登録する。kindは implementation-limit-retry のみ、projectsは ["*"] または owner/repo の配列、evidence（引用1〜2000文字・未来でない発言時刻。古さの制限なし）が必須。同じidの同じ内容は200で冪等、違えば409、新規は201で監査（admin_audit）に残す。認証は参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。',
+              'x-issue-desk-delegate': true,
+              'security': [{ 'pcToken': [] }],
+              'parameters': [],
+              'requestBody':
+                {
+                  'required': true,
+                  'content':
+                    { 'application/json': { 'schema': { '$ref': '#/components/schemas/StrategistDelegationRequest' } } },
+                },
+              'responses':
+                {
+                  '200':
+                    {
+                      'description': '同じidで同じ内容の再送。',
+                      'content':
+                        { 'application/json': { 'schema': { '$ref': '#/components/schemas/StrategistDelegation' } } },
+                    },
+                  '201':
+                    {
+                      'description': '登録した委任の記録。',
+                      'content':
+                        { 'application/json': { 'schema': { '$ref': '#/components/schemas/StrategistDelegation' } } },
+                    },
+                  '400': { 'description': '入力不正、未知の項目、未来の発言時刻。' },
+                  '401': { 'description': '未認証。' },
+                  '403': { 'description': '参謀以外の代行なしPC別トークン、画面、一時キー、hostd。' },
+                  '409': { 'description': '同じidで内容が違う委任の記録が既にある。' },
+                  '503': { 'description': '共有DBが使えない。' },
+                },
+            },
+        },
+      '/api/strategist-delegations/{id}':
+        {
+          'get':
+            {
+              'operationId': 'strategistDelegationsDetail',
+              'description': '参謀の委任の記録1件（取り消し済みも読める。statusで区別）。認証は参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。',
+              'x-issue-desk-delegate': true,
+              'security': [{ 'pcToken': [] }],
+              'parameters':
+                [
+                  {
+                    'name': 'id',
+                    'in': 'path',
+                    'required': true,
+                    'schema': { 'type': 'string', 'pattern': '^[0-9a-f]{32}$' },
+                  },
+                ],
+              'responses':
+                {
+                  '200':
+                    {
+                      'description': '委任の記録。',
+                      'content':
+                        { 'application/json': { 'schema': { '$ref': '#/components/schemas/StrategistDelegation' } } },
+                    },
+                  '401': { 'description': '未認証。' },
+                  '403': { 'description': '参謀以外の代行なしPC別トークン、画面、一時キー、hostd。' },
+                  '404': { 'description': '見つからない。' },
+                  '503': { 'description': '共有DBが使えない。' },
+                },
+            },
+        },
+      '/api/strategist-delegations/{id}/revoke':
+        {
+          'post':
+            {
+              'operationId': 'strategistDelegationsRevoke',
+              'description': '参謀の委任の記録を取り消す。同じトランザクションで、その委任を根拠にした有効な許可の付与（permission_grants）も取り消す。取り消し済みは変えず200（冪等）。変えたときは監査（admin_audit）に委任IDと連鎖で取り消した許可IDを残す。認証は参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。',
+              'x-issue-desk-delegate': true,
+              'security': [{ 'pcToken': [] }],
+              'parameters':
+                [
+                  {
+                    'name': 'id',
+                    'in': 'path',
+                    'required': true,
+                    'schema': { 'type': 'string', 'pattern': '^[0-9a-f]{32}$' },
+                  },
+                ],
+              'responses':
+                {
+                  '200':
+                    {
+                      'description': '取り消し後の委任の記録。',
+                      'content':
+                        { 'application/json': { 'schema': { '$ref': '#/components/schemas/StrategistDelegation' } } },
+                    },
+                  '401': { 'description': '未認証。' },
+                  '403': { 'description': '参謀以外の代行なしPC別トークン、画面、一時キー、hostd。' },
+                  '404': { 'description': '見つからない。' },
                   '503': { 'description': '共有DBが使えない。' },
                 },
             },

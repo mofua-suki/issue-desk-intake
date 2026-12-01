@@ -3,6 +3,7 @@ package statistics
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/usage"
@@ -40,9 +41,12 @@ func (s *Service) Overview(ctx context.Context, values url.Values, repos []strin
 		return nil, err
 	}
 	excluded := tally.addJobs(records, p, consultationStarts(drafts), spans)
-	rows, _, err := (&usage.Store{DB: s.DB}).Read(ctx, q.Project, p.From, p.To)
+	rows, skipped, err := (&usage.Store{DB: s.DB}).Read(ctx, q.Project, p.From, p.To)
 	if err != nil {
 		return nil, err
+	}
+	if skipped > 0 {
+		unavailable = append(unavailable, fmt.Sprintf("読み取れなかった使用量の記録%d件を集計から除外しました。", skipped))
 	}
 	rows = canonicalUsageRows(rows)
 	spans.addReviews(rows)
@@ -349,15 +353,15 @@ func (s *Service) overviewTokens(rows []map[string]any) (map[string]any, []any) 
 		}
 		steps = append(steps, map[string]any{"step": g["step"], "weighted": g["weighted"], "unknown": fleet.Object(g["unknown"])["weighted"], "count": g["count"], "percent": percent})
 	}
+	// Count all rows, including unknown usage, with missing and empty steps kept distinct.
+	stepCounts := map[any]int{}
+	for _, row := range rows {
+		stepCounts[row["step"]]++
+	}
 	models := []any{}
 	for _, list := range groupRows(rows, "step", "provider", "model", "effort") {
 		base := list[0]
-		count := 0
-		for _, r := range rows {
-			if r["step"] == base["step"] {
-				count++
-			}
-		}
+		count := stepCounts[base["step"]]
 		models = append(models, map[string]any{"step": base["step"], "provider": base["provider"], "model": base["model"], "effort": base["effort"], "count": len(list), "percent": float64(len(list)) / float64(count) * 100})
 	}
 	return map[string]any{"weighted": total["weighted"], "unknown": fleet.Object(total["unknown"])["weighted"], "steps": steps}, models

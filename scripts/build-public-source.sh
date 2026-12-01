@@ -17,6 +17,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 node - "$SCRIPT_DIR/public-source-policy.json" "$@" <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const {createHash} = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const defaultPolicy = process.argv[2];
@@ -40,8 +41,8 @@ try {
     const target = options['--target'];
     if (!/^[a-z0-9][a-z0-9-]*$/.test(target) || !registry || !Object.hasOwn(registry, target)) throw Error('未登録の対象です');
     definition = registry[target];
-    const keys = ['repo', 'sha', 'paths', 'replacements', 'reject', 'ci', 'verify', 'image'];
-    const allowedKeys = [...keys, 'outputs'];
+    const keys = ['repo', 'sha', 'reject', 'ci', 'verify', 'image'];
+    const allowedKeys = [...keys, 'paths', 'replacements', 'terms', 'outputs', 'exclude'];
     if (!definition || typeof definition !== 'object' || Array.isArray(definition) || Object.keys(definition).some(k => !allowedKeys.includes(k)) || keys.some(k => !Object.hasOwn(definition, k))) throw Error('登録定義が不正です');
     if (typeof definition.repo !== 'string' || !path.isAbsolute(definition.repo) || typeof definition.sha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(definition.sha)) throw Error('入力定義が不正です');
     if (!['intake', 'worker'].includes(definition.ci) || !['intake', 'worker'].includes(definition.verify) || typeof definition.image !== 'string' || !/^(?:127\.0\.0\.1:5000\/)?[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$/.test(definition.image)) throw Error('検査方式が不正です');
@@ -58,12 +59,22 @@ try {
     definition = policy[options['--target']];
     ci = options['--target'];
   }
-  if (!definition || !Array.isArray(definition.paths) || !definition.paths.length || !Array.isArray(definition.replacements) || !Array.isArray(definition.reject)) throw Error('対象定義が不正か収録パスが未承認です');
+  const termsMode = registered && Object.hasOwn(definition, 'terms');
+  if (termsMode) {
+    if (!Array.isArray(definition.terms) || !Array.isArray(definition.paths ?? []) || !Array.isArray(definition.replacements ?? [])) throw Error('対応表が不正です');
+    const froms = definition.terms.map(t => t && t.from);
+    if (definition.terms.some(t => !t || typeof t !== 'object' || Array.isArray(t) || Object.keys(t).some(k => !['from', 'to'].includes(k)) || typeof t.from !== 'string' || !t.from || typeof t.to !== 'string') || new Set(froms).size !== froms.length || definition.terms.some(t => froms.some(f => t.to.includes(f)))) throw Error('対応表が不正です');
+    definition.paths ??= [];
+    definition.replacements ??= [];
+  }
+  if (!definition || !Array.isArray(definition.paths) || (!termsMode && !definition.paths.length) || !Array.isArray(definition.replacements) || !Array.isArray(definition.reject)) throw Error('対象定義が不正か収録パスが未承認です');
   const safePath = p => typeof p === 'string' && p.length > 0 && !p.startsWith('/') && !p.includes('\\') && p.split('/').every(s => s && s !== '.' && s !== '..' && s.toLowerCase() !== '.git');
   const blocked = p => /(^|\/)(\.env(?:\.|$)(?!example$)|\.ssh|\.aws|\.gnupg|node_modules|runtime|credentials?|secrets?)(\/|$)/i.test(p) || /(^|\/)(id_rsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$/i.test(p);
   const workerRuntime = p => ci === 'worker' && (!registered || verifier === 'worker') &&
     /^internal\/runtime\/(?:[A-Za-z0-9_-]+\.go|testdata\/[A-Za-z0-9_-]+\.json)$/.test(p) &&
     !blocked(p.slice('internal/runtime/'.length)) && !/^(?:credentials?|secrets?)(?:[._-]|$)/i.test(path.posix.basename(p));
+  const exclude = registered && definition.exclude !== undefined ? definition.exclude : [];
+  if (!Array.isArray(exclude) || exclude.some(p => typeof p !== 'string' || !safePath(p.endsWith('/') ? p.slice(0, -1) : p))) throw Error('除外定義が不正です');
   const paths = definition.paths;
   if (new Set(paths).size !== paths.length || paths.some(p => !safePath(p) || (blocked(p) && !workerRuntime(p)))) throw Error('収録パスが不正または禁止されています');
   const aliases = definition.outputs === undefined ? {} : definition.outputs;
@@ -86,9 +97,18 @@ try {
   if (!/^mv \(GNU coreutils\) /m.test(mvVersion)) throw Error('出力の確定には GNU coreutils の mv が必要です');
   temp = fs.mkdtempSync(path.join(path.dirname(output), '.public-source-'));
   const workflow = '.github/workflows/verify.yml';
-  const items = paths.map(name => ({name, dest: outputName(name)}));
-  if (!paths.includes('LICENSE') || outputName('LICENSE') !== 'LICENSE') items.push({name: 'LICENSE', dest: 'LICENSE', bundled: true});
+  const items = paths.filter(name => (!registered || tree.has(name)) && (!termsMode || !exclude.some(p => p.endsWith('/') ? name.startsWith(p) : name === p))).map(name => ({name, dest: outputName(name)}));
+  if (!items.some(item => item.name === 'LICENSE' && item.dest === 'LICENSE')) items.push({name: 'LICENSE', dest: 'LICENSE', bundled: !(termsMode && tree.has('LICENSE') && !exclude.some(p => p === 'LICENSE'))});
   items.push({name: workflow, dest: workflow, bundled: true});
+  let autoAddedCount = 0;
+  if (registered) {
+    const conflicts = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+    for (const [name, entry] of tree) {
+      if (paths.includes(name) || name === 'LICENSE' || name === workflow || entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode) || !safePath(name) || (blocked(name) && !workerRuntime(name)) || exclude.some(p => p.endsWith('/') ? name.startsWith(p) : name === p) || items.some(item => conflicts(name, item.dest))) continue;
+      items.push({name, dest: name});
+      autoAddedCount++;
+    }
+  }
   const outputPaths = items.map(item => item.dest);
   const seen = new Set();
   for (const p of outputPaths) {
@@ -96,7 +116,7 @@ try {
     seen.add(p);
   }
   const failCheck = (check, outputPath, legacy) => {
-    const confidential = [...definition.reject, ...definition.replacements.flatMap(r => [r.from, r.to])].filter(Boolean);
+    const confidential = [...definition.reject, ...definition.replacements.flatMap(r => [r.from, r.to]), ...(termsMode ? definition.terms.flatMap(t => [t.from, t.to]) : [])].filter(Boolean);
     if (!confidential.some(value => outputPath.includes(value)) && /^[A-Za-z0-9._/-]{1,200}$/.test(outputPath) && !outputPath.startsWith('/') && !outputPath.includes('..') && outputPath.split('/').every(part => part && part !== '.' && part.toLowerCase() !== '.git')) safeFailure = check + ': ' + outputPath;
     throw Error(legacy);
   };
@@ -111,10 +131,36 @@ try {
       : useBundledWorkflow
         ? fs.readFileSync(path.join(path.dirname(defaultPolicy), '../deploy/public', ci + '-verify.yml'))
         : git('cat-file', 'blob', entry.id);
+    if (termsMode && [...definition.reject, ...definition.terms.map(t => t.from)].some(s => outputPath.includes(s))) failCheck('公開前検査に失敗', outputPath, '公開前検査に失敗');
     const replacements = bundled ? [] : definition.replacements.filter(r => r.path === name);
+    if (termsMode && !replacements.length) {
+      let content;
+      try { content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(data); } catch {
+        if (definition.terms.some(t => data.includes(Buffer.from(t.from)))) failCheck('公開前検査に失敗', outputPath, '公開前検査に失敗');
+      }
+      if (content !== undefined && definition.terms.length) {
+        const ordered = [...definition.terms].sort((a, b) => b.from.length - a.from.length);
+        const pattern = new RegExp(ordered.map(t => t.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+        const mapping = new Map(ordered.map(t => [t.from, t.to]));
+        data = Buffer.from(content.replace(pattern, match => mapping.get(match)));
+      }
+    }
     if (replacements.length) {
       let content = new TextDecoder('utf-8', {fatal: true}).decode(data);
-      for (const r of replacements) { if (!content.includes(r.from)) failCheck('置換元がありません', outputPath, '置換元がありません: ' + name); content = content.split(r.from).join(r.to); }
+      for (const r of replacements) {
+        if (content.includes(r.from)) { content = content.split(r.from).join(r.to); continue; }
+        let mergeDir;
+        try {
+          mergeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'public-source-merge-'));
+          const files = ['ours', 'base', 'theirs'].map(file => path.join(mergeDir, file));
+          for (const [index, value] of [r.to, r.from, content].entries()) fs.writeFileSync(files[index], value);
+          content = execFileSync('git', ['merge-file', '-p', ...files], {cwd: mergeDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 128 * 1024 * 1024});
+        } catch {
+          failCheck('置換元と3方向マージが衝突', outputPath, '置換元と3方向マージが衝突: ' + name);
+        } finally {
+          if (mergeDir) fs.rmSync(mergeDir, {recursive: true, force: true});
+        }
+      }
       data = Buffer.from(content);
     }
     const content = data.toString('utf8');
@@ -125,7 +171,7 @@ try {
       /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
       /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
     ];
-    if (knownSecrets.some(pattern => pattern.test(content)) || definition.reject.some(s => data.includes(Buffer.from(s)))) failCheck('公開前検査に失敗', outputPath, '公開前検査に失敗: ' + name);
+    if (knownSecrets.some(pattern => pattern.test(content)) || [...definition.reject, ...(termsMode ? definition.terms.map(t => t.from) : [])].some(s => data.includes(Buffer.from(s)))) failCheck('公開前検査に失敗', outputPath, '公開前検査に失敗: ' + name);
     const dest = path.join(temp, outputPath);
     fs.mkdirSync(path.dirname(dest), {recursive: true});
     fs.writeFileSync(dest, data, {mode, flag: 'wx'});
@@ -134,13 +180,33 @@ try {
   const operationFile = 'host-ssh.json';
   const runnerFile = 'deploy/nas-host/install-github-actions-runner.sh';
   const operationName = 'install-github-actions-runner';
-  if (paths.includes(operationFile) && paths.includes(runnerFile)) {
+  if (items.some(item => item.name === operationFile) && items.some(item => item.name === runnerFile)) {
     let operation;
     try { operation = JSON.parse(fs.readFileSync(path.join(temp, outputName(operationFile)), 'utf8')).operations?.[operationName]; }
     catch { /* Report the same actionable error for malformed definitions. */ }
+    const operationText = fs.readFileSync(path.join(temp, outputName(operationFile)), 'utf8');
     const hashes = typeof operation === 'string' ? [...operation.matchAll(/(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])/g)].map(m => m[0]) : [];
+    if (termsMode && typeof operation !== 'string') failCheck('runnerの固定SHA-256が一致しません', outputName(runnerFile), 'runnerの固定SHA-256が不正です');
     const actual = createHash('sha256').update(fs.readFileSync(path.join(temp, outputName(runnerFile)))).digest('hex');
-    if (hashes.length !== 1 || hashes[0] !== actual) failCheck('runnerの固定SHA-256が一致しません', outputName(runnerFile), operationName + ': ' + operationFile + ' と ' + runnerFile + ' の固定 SHA-256 が一意でないか一致しません');
+    if (termsMode && hashes.length === 1) {
+      const operationPath = path.join(temp, outputName(operationFile));
+      const expected = JSON.parse(operationText);
+      expected.operations[operationName] = operation.replace(hashes[0], actual);
+      let updated;
+      for (const match of operationText.matchAll(/"(?:\\.|[^"\\])*"/g)) {
+        if (JSON.parse(match[0]) !== operation) continue;
+        const chars = [...match[0].slice(1, -1).matchAll(/\\u[0-9a-fA-F]{4}|\\.|[^\\]/g)];
+        const start = operation.indexOf(hashes[0]);
+        const from = match.index + 1 + chars[start].index;
+        const to = match.index + 1 + (chars[start + 64]?.index ?? match[0].length - 2);
+        const candidate = operationText.slice(0, from) + actual + operationText.slice(to);
+        if (JSON.stringify(JSON.parse(candidate)) === JSON.stringify(expected)) { updated = candidate; break; }
+      }
+      if (updated === undefined) failCheck('runnerの固定SHA-256が一致しません', outputName(runnerFile), 'runnerの固定SHA-256が不正です');
+      if ([...definition.reject, ...definition.terms.map(t => t.from)].some(s => updated.includes(s))) failCheck('公開前検査に失敗', outputName(operationFile), '公開前検査に失敗');
+      fs.writeFileSync(operationPath, updated);
+    }
+    if (hashes.length !== 1 || (termsMode ? !operation.includes(hashes[0]) : hashes[0] !== actual)) failCheck('runnerの固定SHA-256が一致しません', outputName(runnerFile), operationName + ': ' + operationFile + ' と ' + runnerFile + ' の固定 SHA-256 が一意でないか一致しません');
   }
   fs.chmodSync(temp, 0o755);
   let treeHash;
@@ -153,6 +219,7 @@ try {
   if (fs.existsSync(temp)) throw Error('出力先が既に存在します');
   temp = undefined;
   if (registered) {
+    console.log('auto-added: ' + autoAddedCount);
     console.log('input-sha: ' + commit);
     console.log('config-sha256: ' + configId);
     console.log('tree-sha256: ' + treeHash);

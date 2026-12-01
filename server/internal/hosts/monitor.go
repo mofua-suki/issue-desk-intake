@@ -3,6 +3,7 @@ package hosts
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"time"
@@ -37,7 +38,7 @@ func (s *Service) HomeMonitor(ctx context.Context, a *fleet.Assignments) (any, e
 	}
 	var at time.Time
 	e := s.DB.QueryRowContext(ctx, "SELECT heartbeat_at FROM hosts WHERE host=$1", host).Scan(&at)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return s.monitorSnapshot(a, nil, s.clock()), nil
 	}
 	if e != nil {

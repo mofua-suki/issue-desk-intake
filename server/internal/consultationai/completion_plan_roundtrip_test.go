@@ -43,7 +43,7 @@ func testCompletionRewriteRoundtrip(t *testing.T, proxy, auto, split bool) {
 			turn := 0
 			proxyCalls := 0
 			carriedQuestion := ""
-			s, _ := testService(t, func(_ context.Context, request ai.Request) (ai.Answer, error) {
+			s, _ := testService(t, func(ctx context.Context, request ai.Request) (ai.Answer, error) {
 				if filepath.Base(request.SchemaFile) == "proxy.schema.json" {
 					proxyCalls++
 					// The controller's approval question must never reach the proxy.
@@ -53,6 +53,9 @@ func testCompletionRewriteRoundtrip(t *testing.T, proxy, auto, split bool) {
 				value["ready"], value["title"], value["body"], value["questions"] = true, "接続の設定を変更する", "固定した受入条件で検証する", []any{}
 				if turn == 2 {
 					value["ready"], value["questions"], value["reply"] = false, []any{carriedQuestion}, "質問が残ります。起票案を確定しました。"
+				}
+				if detail, ok := ctx.Value(repairDetailKey{}).(repairDetail); ok && detail.kind == "completion_readiness" {
+					value["ready"], value["questions"] = true, []any{}
 				}
 				if proxy && turn == 1 {
 					value["questions"] = []any{"実装資料はどこですか"}

@@ -11,7 +11,7 @@ umask 077
 wait_attempts=${BOOTSTRAP_WAIT_ATTEMPTS:-60}
 poll=${BOOTSTRAP_POLL_SECONDS:-5}
 drain_reason='実装PCの導入（bootstrap-ubuntu）'
-# 認証の volume と段の対応（<段>:<volume>）。deploy/client/compose.yaml の /data/ 配下の認証 volume と一致させる（test/bootstrap-ubuntu-start.test.ts が照合する）。
+# 認証の volume と段の対応（<段>:<volume>）。Worker リポジトリ（mofua-suki/issue-desk-worker）の deploy/compose.yaml の /data/ 配下の認証 volume と一致させる。
 auth_stages=(codex:issue-desk-worker-codex claude:issue-desk-worker-cli antigravity:issue-desk-worker-agy)
 
 ok() { printf '[済み] %s\n' "$*"; }
@@ -28,8 +28,26 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 [[ $(id -u) -ne 0 ]] || stop 'root では実行しません。'
-[[ $# -eq 1 ]] || stop '使い方: bootstrap-ubuntu-start.sh <作業フォルダー>'
+[[ $# -ge 1 ]] || stop '使い方: bootstrap-ubuntu-start.sh <作業フォルダー> [--providers <ID,ID>] [--review-provider <ID|opposite>]'
 work=$(cd -- "$1" 2>/dev/null && pwd) || stop "作業フォルダーがありません: $1"
+shift
+provider_request=''
+reviewer_request=''
+while (($#)); do
+  case $1 in
+    --providers)
+      [[ -z $provider_request && $# -ge 2 && -n $2 ]] || stop '--providers にAIのIDを1回だけ指定してください。'
+      provider_request=$2
+      ;;
+    --review-provider)
+      [[ -z $reviewer_request && $# -ge 2 && $2 =~ ^(opposite|codex|claude|antigravity)$ ]] ||
+        stop '--review-provider には opposite、codex、claude、antigravity のいずれかを1回だけ指定してください。'
+      reviewer_request=$2
+      ;;
+    *) stop "未対応の引数です: $1" ;;
+  esac
+  shift 2
+done
 [[ $wait_attempts =~ ^[0-9]+$ && $poll =~ ^[0-9]+$ ]] || stop 'BOOTSTRAP_WAIT_ATTEMPTS と BOOTSTRAP_POLL_SECONDS は数字で指定してください。'
 compose=$work/compose.yaml
 [[ -f $compose && -f $work/.env ]] || stop "$work に compose.yaml と .env がありません。段③を先に済ませてください（入口の同じ1行を叩き直す）。"
@@ -159,9 +177,11 @@ serve_state() {
 
 step_network() {
   has_wired_ipv4 || ensure_dhcp
-  curl -4 --silent --show-error --connect-timeout 8 --max-time 15 --output /dev/null https://auth.openai.com/ ||
-    stop '段⑤の前 IPv4でauth.openai.comへ接続できません。有線LAN・DNS・経路を確認して入口を叩き直してください。'
-  ok '段⑤の前 有線LANのIPv4と外への接続を確認した'
+  if [[ ,$selected_providers, == *,codex,* ]]; then
+    curl -4 --silent --show-error --connect-timeout 8 --max-time 15 --output /dev/null https://auth.openai.com/ ||
+      stop '段⑤の前 IPv4でauth.openai.comへ接続できません。有線LAN・DNS・経路を確認して入口を叩き直してください。'
+    ok '段⑤の前 Codexの認証先へのIPv4接続を確認した'
+  fi
   local state
   state=$(serve_state) || stop 'Webhook の8790転送を確認できません。tailscale serveを確認してください。'
   if [[ $state == ready ]]; then
@@ -172,6 +192,73 @@ step_network() {
     ok 'Webhook の8790転送を設定した'
   fi
 }
+
+# Workerと同じ永続ボリュームに入出力する。選択値以外はコンテナから出さない。
+command -v node >/dev/null || stop 'Node.js がありません。Ubuntuの導入入口から段①を実行してください。'
+provider_helper="$(dirname -- "${BASH_SOURCE[0]}")/bootstrap-ubuntu-providers.mjs"
+[[ -r $provider_helper ]] || stop '段⑤のAI選択プログラムを読み取れません。'
+if [[ -n $provider_request ]]; then
+  provider_request=$(node "$provider_helper" normalize "$provider_request") || stop '--providers の指定を確認してください。'
+fi
+provider_store() {
+  dc run --rm --no-deps -T --entrypoint node issue-desk-client --input-type=module -e "$(<"$provider_helper")" -- "$provider_helper" "$@" </dev/null
+}
+
+choose_providers() {
+  local chosen=$provider_request saved reviewers_saved reviewer capabilities supported diagnostics diagnostic_file status=0
+  diagnostic_file=$(mktemp) || stop '段⑤のWorker機能を確認する一時ファイルを作れません。'
+  capabilities=$(dc run --rm --no-deps -T --entrypoint /usr/local/bin/worker issue-desk-client version --capabilities </dev/null 2>"$diagnostic_file") || status=$?
+  diagnostics=$(<"$diagnostic_file")
+  rm -f -- "$diagnostic_file"
+  if ((status == 0)); then
+    supported=$(node "$provider_helper" capabilities "$capabilities") || stop '段⑤のWorker機能の応答が不正です。導入するイメージの版を確認してください。'
+  elif [[ $status -eq 1 && $'\n'$diagnostics$'\n' == *$'\nflag provided but not defined: -capabilities\n'* ]]; then
+    supported=''
+  else
+    stop '段⑤のWorker機能を確認できません。Dockerと導入するイメージの状態を確認してください。'
+  fi
+  # 旧版でも保存済みの選択を見落とさないよう、共通のstateを読み取る。
+  saved=$(provider_store read) || stop '段⑤のAI選択を読み取れません。'
+  reviewers_saved=$(provider_store read-reviewer) || stop '段⑤のレビュー担当を読み取れません。'
+  reviewer=${reviewer_request:-$reviewers_saved}
+  if [[ -n $reviewer && ,$supported, != *,reviewer,* ]]; then
+    stop '段⑤のレビュー担当を使うには対応したWorkerイメージが必要です。導入するWorkerの版を確認してください。'
+  fi
+  [[ -z $reviewer_request || -z $reviewers_saved || $reviewer_request == "$reviewers_saved" ]] ||
+    stop '保存済みのレビュー担当と --review-provider が異なります。保存済みの担当を使うには --review-provider を省略してください。'
+
+  if [[ ,$supported, != *,providers,* ]]; then
+    [[ -z $chosen && -z $saved ]] || stop '段⑤のAI選択を使うには対応したWorkerイメージが必要です。導入するWorkerの版を確認してください。'
+    selected_providers=codex,claude,antigravity
+    skip '段⑤ このWorkerはAI選択に対応していないため、すべてのAIにログインします。'
+  else
+    if [[ -n $saved ]]; then
+      [[ -z $chosen || $chosen == "$saved" ]] || stop '保存済みのAI選択と --providers が異なります。既存の選択を使うには --providers を省略してください。'
+      chosen=$saved
+    elif [[ -z $chosen ]]; then
+      if [[ -n $reviewer && $reviewer != opposite ]]; then
+        printf 'レビュー担当の %s を含めてください。\n' "$reviewer" >&2
+      fi
+      printf '利用するAIの番号をカンマ区切りで入力してください（1 Codex、2 Claude、3 Antigravity）。\n' >&2
+      IFS= read -r chosen || stop '段⑤のAI選択が中断されました。'
+      chosen=$(node "$provider_helper" menu "$chosen") || stop '段⑤のAI選択を確認してください。'
+    fi
+    selected_providers=$chosen
+  fi
+
+  if [[ -n $reviewer && $reviewer != opposite ]]; then
+    [[ ,$selected_providers, == *",$reviewer,"* ]] || stop 'レビュー担当には選択したAIを指定してください。'
+  fi
+  if [[ ,$supported, == *,providers,* && -z $saved ]]; then
+    selected_providers=$(provider_store save "$chosen") || stop '段⑤のAI選択を保存できません。'
+    [[ $selected_providers == "$chosen" ]] || stop '別の導入が先にAI選択を保存しました。選択を確認して入口を叩き直してください。'
+  fi
+  if [[ -n $reviewer_request && -z $reviewers_saved ]]; then
+    reviewers_saved=$(provider_store save-reviewer "$reviewer") || stop '段⑤のレビュー担当を保存できません。'
+    [[ $reviewers_saved == "$reviewer" ]] || stop '別の導入が先にレビュー担当を保存しました。担当を確認して入口を叩き直してください。'
+  fi
+}
+
 
 # --- 段⑤: CLI のログイン（済みの判定は volume にある認証の有無。値は読まない） ---
 logged_in() {
@@ -200,7 +287,11 @@ login_stage() {
 
 step_logins() {
   local entry
-  for entry in "${auth_stages[@]}"; do login_stage "$entry"; done
+  for entry in "${auth_stages[@]}"; do
+    if [[ ,$selected_providers, == *",${entry%%:*},"* ]]; then
+      login_stage "$entry"
+    fi
+  done
 }
 
 # --- 受付の見え方（監視コンテナの中。PC の受付トークンで GET /api/hosts を読む） ---
@@ -320,6 +411,7 @@ step_resume() {
 }
 
 step_prerequisites
+choose_providers
 step_network
 step_logins
 step_drain

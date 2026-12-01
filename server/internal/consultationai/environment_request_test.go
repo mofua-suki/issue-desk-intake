@@ -95,7 +95,7 @@ func TestEnvironmentRequests(t *testing.T) {
 		{"past", "原因は git fetch を実行したこと", false},
 		{"paths", ".gitignore と .gitattributes と deploy/nas/git-hooks/ と git-sync-status.ts を確認する", false},
 		{"real test path", "node --test test/consultation-spec.test.ts で確認する", false},
-		{"real schema path", "api/schemas/intake.schema.json を確認する", false},
+		{"real schema path", "server/schemas/intake.schema.json を確認する", false},
 		{"schema filename", "intake.schema.json を検証する", false},
 		{"test filename", "server.test.ts を確認する", false},
 		{"main path", "server/cmd/intake/main.go の起動処理を更新する", false},

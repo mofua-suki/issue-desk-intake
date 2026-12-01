@@ -1,5 +1,5 @@
-// 稼働実績の「変更範囲の宣言の実績」（Issue #771。集計は server/src/scope-stats.mjs、定義は docs/parallel-implementation.md の
-// 「変更範囲の宣言の実績」）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。
+// 稼働実績の「変更範囲の宣言の実績」（Issue #771。集計は
+// server/internal/statistics/scope.go）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。
 // scope の無い応答（更新前の受付）では出さない。記録が無い・読めない・期間内に1件も無いときは、ゼロとせず「記録なし（理由）」。
 const scopeStateOrder = ['file', 'directory', 'absent', 'unknown', 'none'];
 const scopeNone = (x: { reason?: string } | undefined) =>

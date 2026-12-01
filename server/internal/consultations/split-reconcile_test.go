@@ -3,6 +3,7 @@ package consultations
 import (
 	"context"
 	"database/sql"
+	"issue-desk-intake/server/internal/auth"
 	"issue-desk-intake/server/internal/fleet"
 	"reflect"
 	"testing"
@@ -64,6 +65,22 @@ func TestSplitParentReconcileAfterLateFiling(t *testing.T) {
 	b, _ := integer(record(issues[1])["number"])
 	if a != 5 || b != 6 {
 		t.Fatalf("issues=%v", issues)
+	}
+}
+
+func TestSplitParentReconcilePreservesParentIssue(t *testing.T) {
+	s := reconcileSeed(t)
+	reconcilePut(t, s, todoID, func(d Record) {
+		d["issue"] = Record{"number": 4}
+		d["issues"] = []any{Record{"number": 4}, Record{"number": 3}}
+	})
+	var events []Record
+	if !reconcileCall(t, s, idleFiling, &events) {
+		t.Fatal("parent not reconciled")
+	}
+	issues := fleet.Items(reconcileGet(t, s, todoID)["issues"])
+	if len(issues) != 4 {
+		t.Fatalf("parent and child issue references were not retained: %v", issues)
 	}
 }
 func TestSplitParentReconcileNestedAndFinishedChildren(t *testing.T) {
@@ -220,62 +237,67 @@ func TestSplitParentReconcileKeepsGroupLinkFailure(t *testing.T) {
 	}
 }
 func TestSplitParentReconcileAtomicAndIdempotent(t *testing.T) {
-	t.Run("concurrent child change", func(t *testing.T) {
-		s := reconcileSeed(t)
-		ctx := context.Background()
-		tx, err := s.options.Records.DB.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		var pid int
-		if err = tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
-			t.Fatal(err)
-		}
-		var raw string
-		if err = tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=? FOR UPDATE"), sendID).Scan(&raw); err != nil {
-			t.Fatal(err)
-		}
-		before := reconcileGet(t, s, todoID)
-		type result struct {
-			changed bool
-			err     error
-			events  int
-		}
-		done := make(chan result, 1)
-		go func() {
-			events := 0
-			changed, err := s.ReconcileSplitParent(ctx, todoID, idleFiling, func(Record) { events++ })
-			done <- result{changed, err, events}
-		}()
-		// Wait for PostgreSQL to report the blocked reader, then commit the
-		// competing change before allowing reconciliation to continue.
-		for {
-			var blocked bool
-			if err = s.options.Records.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked); err != nil {
+	for _, family := range []string{"split", "consultation"} {
+		t.Run("concurrent child change/"+family, func(t *testing.T) {
+			s := reconcileSeed(t)
+			if family == "consultation" {
+				reconcileAsConsultation(t, s)
+			}
+			ctx := context.Background()
+			tx, err := s.options.Records.DB.BeginTx(ctx, nil)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if blocked {
-				break
+			defer tx.Rollback()
+			var pid int
+			if err = tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				t.Fatal(err)
 			}
-			select {
-			case r := <-done:
-				t.Fatalf("did not wait for child: %+v", r)
-			default:
-				time.Sleep(5 * time.Millisecond)
+			var raw string
+			if err = tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=? FOR UPDATE"), sendID).Scan(&raw); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if _, err = tx.ExecContext(ctx, bindSQL("UPDATE drafts SET json=jsonb_set(json::jsonb, '{status}', '\"submit_unknown\"')::text WHERE id=?"), sendID); err != nil {
-			t.Fatal(err)
-		}
-		if err = tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		r := <-done
-		if r.err != nil || r.changed || r.events != 0 || !reflect.DeepEqual(before, reconcileGet(t, s, todoID)) {
-			t.Fatalf("concurrent child change: %+v", r)
-		}
-	})
+			before := reconcileGet(t, s, todoID)
+			type result struct {
+				changed bool
+				err     error
+				events  int
+			}
+			done := make(chan result, 1)
+			go func() {
+				events := 0
+				changed, err := s.ReconcileSplitParent(ctx, todoID, idleFiling, func(Record) { events++ })
+				done <- result{changed, err, events}
+			}()
+			// Wait for PostgreSQL to report the blocked reader, then commit the
+			// competing change before allowing reconciliation to continue.
+			for {
+				var blocked bool
+				if err = s.options.Records.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				if blocked {
+					break
+				}
+				select {
+				case r := <-done:
+					t.Fatalf("did not wait for child: %+v", r)
+				default:
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			if _, err = tx.ExecContext(ctx, bindSQL("UPDATE drafts SET json=jsonb_set(json::jsonb, '{status}', '\"submit_unknown\"')::text WHERE id=?"), sendID); err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			r := <-done
+			if r.err != nil || r.changed || r.events != 0 || !reflect.DeepEqual(before, reconcileGet(t, s, todoID)) {
+				t.Fatalf("concurrent child change: %+v", r)
+			}
+		})
+	}
 	s := reconcileSeed(t)
 	reconcilePut(t, s, todoID, func(d Record) {
 		d["error"] = "failed"
@@ -315,5 +337,150 @@ func TestSplitParentReconcileAtomicAndIdempotent(t *testing.T) {
 	restarted := &Service{options: s.options}
 	if reconcileCall(t, restarted, idleFiling, &events) || !reflect.DeepEqual(after, reconcileGet(t, s, todoID)) || len(events) != 1 {
 		t.Fatal("再実行で重複更新")
+	}
+}
+
+func TestSplitParentReconcileConsultationFamily(t *testing.T) {
+	for _, state := range []string{"filed", "finished", "draft", "submitting", "submit_unknown", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			s := reconcileSeed(t)
+			reconcilePut(t, s, todoID, func(d Record) {
+				delete(d, "splitChildren")
+				delete(d, "splitIssues")
+				d["status"] = "draft"
+				d["consultationChildren"] = []any{photoID, sendID}
+				d["consultationParts"] = []any{"first", "second"}
+			})
+			for _, id := range []string{photoID, sendID} {
+				reconcilePut(t, s, id, func(d Record) { delete(d, "parentSplit"); d["parentConsultation"] = todoID })
+			}
+			if state == "missing" {
+				if _, err := s.options.Records.DB.Exec(bindSQL("DELETE FROM drafts WHERE id=?"), sendID); err != nil {
+					t.Fatal(err)
+				}
+			} else if state == "finished" {
+				reconcilePut(t, s, sendID, func(d Record) { delete(d, "issue"); d["finishedWithoutIssue"] = true })
+			} else if state != "filed" {
+				reconcilePut(t, s, sendID, func(d Record) { d["status"] = state })
+			}
+			before := reconcileGet(t, s, photoID)
+			var other Record
+			if state != "missing" {
+				other = reconcileGet(t, s, sendID)
+			}
+			var events []Record
+			changed := reconcileCall(t, s, idleFiling, &events)
+			expected := state == "filed" || state == "finished"
+			if changed != expected {
+				t.Fatalf("state=%s changed=%v", state, changed)
+			}
+			if !reflect.DeepEqual(before, reconcileGet(t, s, photoID)) {
+				t.Fatal("child changed")
+			}
+			if other != nil && !reflect.DeepEqual(other, reconcileGet(t, s, sendID)) {
+				t.Fatal("other child changed")
+			}
+			parent := reconcileGet(t, s, todoID)
+			if expected {
+				if parent["status"] != "submitted" || len(fleet.Items(parent["issues"])) == 0 {
+					t.Fatalf("parent=%v", parent)
+				}
+				if reconcileCall(t, s, idleFiling, &events) || len(events) != 1 {
+					t.Fatal("duplicate update")
+				}
+			} else if parent["status"] != "draft" || len(events) != 0 {
+				t.Fatalf("parent=%v", parent)
+			}
+		})
+	}
+}
+
+func reconcileAsConsultation(t *testing.T, s *Service) {
+	t.Helper()
+	reconcilePut(t, s, todoID, func(d Record) {
+		delete(d, "splitChildren")
+		delete(d, "splitIssues")
+		d["status"] = "draft"
+		d["consultationChildren"] = []any{photoID, sendID}
+		d["consultationParts"] = []any{"first", "second"}
+	})
+	for _, id := range []string{photoID, sendID} {
+		reconcilePut(t, s, id, func(d Record) { delete(d, "parentSplit"); d["parentConsultation"] = todoID })
+	}
+}
+
+func TestSplitParentReconcileConfirmedDiscard(t *testing.T) {
+	for _, family := range []string{"split", "consultation"} {
+		for _, mode := range []string{"discard", "legacy", "missing", "todo", "wrong-parent", "old", "unreadable"} {
+			t.Run(family+"/"+mode, func(t *testing.T) {
+				s := reconcileSeed(t)
+				if family == "consultation" {
+					reconcileAsConsultation(t, s)
+				}
+				reconcilePut(t, s, todoID, func(d Record) { d["createdAt"] = "2026-11-01T02:00:00Z" })
+				reconcilePut(t, s, sendID, func(d Record) { d["createdAt"] = "2026-11-01T02:30:00Z"; d["status"] = "draft"; delete(d, "issue") })
+				before := reconcileGet(t, s, photoID)
+				if family == "consultation" && mode == "discard" {
+					if _, err := s.Discard(context.Background(), sendID, Record{}, auth.Principal{Kind: auth.Screen}); err != nil {
+						t.Fatal(err)
+					}
+				} else if mode == "unreadable" {
+					if _, err := s.options.Records.DB.Exec(bindSQL("UPDATE drafts SET json=? WHERE id=?"), "invalid", sendID); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if _, err := s.options.Records.DB.Exec(bindSQL("DELETE FROM drafts WHERE id=?"), sendID); err != nil {
+						t.Fatal(err)
+					}
+					if mode != "missing" {
+						operation, parent, created := "discard", any(todoID), "2026-11-01T02:30:00Z"
+						if mode == "legacy" {
+							parent = nil
+						}
+						if mode == "todo" {
+							operation = "todo"
+						}
+						if mode == "wrong-parent" {
+							parent = "other"
+						}
+						if mode == "old" {
+							created = "2026-10-01T02:00:00Z"
+						}
+						if _, err := s.options.Records.DB.Exec(bindSQL("INSERT INTO draft_withdrawals(draft,operation,at,created_at,via,parent) VALUES(?,?,?,?,?,?)"), sendID, operation, "2026-11-01T03:00:00Z", created, "screen", parent); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				var events []Record
+				changed, err := s.ReconcileSplitParent(context.Background(), todoID, idleFiling, func(e Record) { events = append(events, e) })
+				if mode == "unreadable" {
+					if err == nil || changed || len(events) != 0 {
+						t.Fatalf("changed=%v err=%v", changed, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := mode == "discard"
+				if changed != expected {
+					t.Fatalf("changed=%v expected=%v", changed, expected)
+				}
+				if !reflect.DeepEqual(before, reconcileGet(t, s, photoID)) {
+					t.Fatal("filed child changed")
+				}
+				p := reconcileGet(t, s, todoID)
+				if expected {
+					if p["status"] != "submitted" || len(fleet.Items(p["issues"])) != 1 || len(events) != 1 {
+						t.Fatalf("parent=%v events=%v", p, events)
+					}
+					if reconcileCall(t, s, idleFiling, &events) || len(events) != 1 {
+						t.Fatal("duplicate update")
+					}
+				} else if len(events) != 0 || p["status"] == "submitted" {
+					t.Fatalf("parent=%v events=%v", p, events)
+				}
+			})
+		}
 	}
 }

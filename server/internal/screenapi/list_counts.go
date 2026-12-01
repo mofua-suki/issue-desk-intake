@@ -20,6 +20,7 @@ func listWorkGroups(snapshot Snapshot) Object {
 	groups := Object{"attention": []any{}, "running": []any{}, "waiting": []any{}, "stopped": []any{}}
 	core := attachAlertsToWork(rows, parents)
 	attention := []Object{}
+	stoppedRecords := indexStoppedWork(snapshot.Aux["attentionAlerts"])
 	for _, row := range core {
 		status := fleet.Text(row["status"])
 		if oneOf(status, "completed", "closed") && (!listUnfinishedExecution(row) || listAcceptanceOnlyCompleted(row)) {
@@ -33,6 +34,7 @@ func listWorkGroups(snapshot Snapshot) Object {
 			work = override
 		}
 		row["work"] = work
+		applyStoppedWork(row, work, stoppedRecords)
 		delete(row, "countWork")
 		state := fleet.Text(work["state"])
 		if state == "attention" {
@@ -67,6 +69,9 @@ func appendAlertListRows(rows []Object, snapshot Snapshot) []Object {
 			continue
 		}
 		kind := fleet.Text(a["kind"])
+		if kind == "stopped_work_record" {
+			continue
+		}
 		status := kind
 		if kind == "prerequisite_missing" {
 			status = "prerequisite_waiting"

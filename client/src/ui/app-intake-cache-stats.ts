@@ -1,5 +1,5 @@
-// 稼働実績の「受付AIのキャッシュ（Claude）」（Issue #880。集計は shared/src/intake-cache-stats.mjs、定義は docs/ai-usage.md の
-// 「集計」）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。
+// 稼働実績の「受付AIのキャッシュ（Claude）」（Issue #880。集計は
+// server/internal/statistics/usage_details.go の intakeCacheSummary）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。
 // 使用量の表（client/src/ui/app-stats.js の usageResult）の後に期間ごとの工程別の表を出す。intakeCache の無い応答（更新前の受付）では
 // 出さない。日別（intakeCache.days）は API にだけ載せる。不明はゼロと出さない。
 const intakeCacheHeaders = [

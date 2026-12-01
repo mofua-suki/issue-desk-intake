@@ -25,12 +25,6 @@
   },
   {
     "file": "test/chat-hook-distribution.test.ts",
-    "name": "NASとUbuntuの更新は正本を両常設指示へ配り管理範囲外を保持する",
-    "marker": "製品ファイルの文字列照合",
-    "reason": "実際のNASとUbuntuの更新を通し、正本の配布と管理範囲外の既存文の保持を検証する"
-  },
-  {
-    "file": "test/chat-hook-distribution.test.ts",
     "name": "実際の配布登録から優先度SkillをNASとPCへ配置する",
     "marker": "製品ファイルの文字列照合",
     "reason": "NASとPCに配布されたSkillが正本と一致することを検証する"

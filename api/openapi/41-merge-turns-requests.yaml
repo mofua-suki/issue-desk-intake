@@ -223,7 +223,7 @@
             {
               'operationId': 'post_api_v1_requests',
               'summary': '監視へのPR作成・マージ・クローズ依頼',
-              'description': '同じIDの同じ依頼は200、新規は201、別内容は409。pr_createはbranch/title/body、またはbranchなしのtitle/body/patch/base/patchSha256。パッチはUTF-8で200,000 bytes以内、空・NUL・GIT binary patch不可。baseは40桁SHA、patchSha256はUTF-8のSHA256一致が必要（不備400）。repositoriesがある構成で許可外のパッチ依頼は403、未設定は従来どおり受理。pr_createのapproval・instructionAtは事前承認（PR番号が決まる前の利用者の承認）で、merge_manualのapprovalRequestにその作成依頼のIDを指定すると、受付が照合して承認をマージ依頼へ写す。approvalDelegatedは送り手の値を捨て、運用代行を許したトークンの承認（pr_create・merge_manual）にだけ受付が付ける。pr_close は受付が閉じられなかったPRを監視へ依頼する（payload: number=PR番号、issue=閉じたIssue番号）。native_test は実装担当がそのrepoのnativeTestHostにだけ依頼する。payloadはhost・head・base・treeの4項目（各SHAは40桁）。test-onlyのPCは実装/PR操作を引き取れず、自分のtestRepositoriesにある自分宛てのnative_testだけを引き取る。full_test は受付内部だけが登録し、ホームの監視が空の payload でmainの全テストを実行する。',
+              'description': '同じIDの同じ依頼は200、新規は201、別内容は409。pr_createはbranch/title/body、またはbranchなしのtitle/body/patch/base/patchSha256。パッチはUTF-8で200,000 bytes以内、空・NUL・GIT binary patch不可。baseは40桁SHA、patchSha256はUTF-8のSHA256一致が必要（不備400）。repositoriesがある構成で許可外のパッチ依頼は403、未設定は従来どおり受理。pr_createのapproval・instructionAtは事前承認（PR番号が決まる前の利用者の承認）で、merge_manualのapprovalRequestにその作成依頼のIDを指定すると、受付が照合して承認をマージ依頼へ写す。approvalDelegatedは送り手の値を捨て、運用代行を許したトークンの承認（pr_create・merge_manual）にだけ受付が付ける。pr_close は監視へPRのクローズを依頼する。payloadのnumberは必須の正の安全整数、issueは省略可能で指定時は閉じたIssueの正の安全整数（null不可）。issue省略時の例は {"number": 123}。対象は同一リポジトリの未マージの空でないchat/枝のPR。依頼IDでGET /api/v1/requests/{id}を読み、doneとresult.statusを確認する。closedはクローズ完了、already_closedは既にクローズ済み、refused/failedは拒否・失敗であり、queued/claimedは未完了。native_test は実装担当がそのrepoのnativeTestHostにだけ依頼する。payloadはhost・head・base・treeの4項目（各SHAは40桁）。test-onlyのPCは実装/PR操作を引き取れず、自分のtestRepositoriesにある自分宛てのnative_testだけを引き取る。full_test は受付内部だけが登録し、ホームの監視が空の payload でmainの全テストを実行する。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':
@@ -362,11 +362,11 @@
                                             'type': 'object',
                                             'properties':
                                               {
-                                                'number': { 'type': 'integer', 'minimum': 1 },
-                                                'issue': { 'type': 'integer', 'minimum': 1 },
+                                                'number': { 'type': 'integer', 'minimum': 1, 'maximum': 9007199254740991 },
+                                                'issue': { 'type': 'integer', 'minimum': 1, 'maximum': 9007199254740991 },
                                               },
                                             'additionalProperties': false,
-                                            'required': ['number', 'issue'],
+                                            'required': ['number'],
                                           },
                                         ],
                                     },
@@ -468,7 +468,7 @@
             {
               'operationId': 'post_api_v1_requests_id_result',
               'summary': '監視への依頼をresult',
-              'description': 'native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/skipped/refused/failed。',
+              'description': 'native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/already_closed/skipped/refused/failed。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':
@@ -519,6 +519,9 @@
                                                 [
                                                   'created',
                                                   'merged',
+                                                  'closed',
+                                                  'already_closed',
+                                                  'skipped',
                                                   'refused',
                                                   'failed',
                                                   'passed',
@@ -545,7 +548,7 @@
             {
               'operationId': 'post_api_v1_requests_id_release',
               'summary': '監視への依頼をrelease',
-              'description': 'native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/skipped/refused/failed。',
+              'description': 'native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/already_closed/skipped/refused/failed。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':
@@ -580,7 +583,7 @@
             {
               'operationId': 'post_api_v1_requests_id_cancel',
               'summary': '監視への依頼をcancel',
-              'description': 'native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/skipped/refused/failed。',
+              'description': 'native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/already_closed/skipped/refused/failed。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':

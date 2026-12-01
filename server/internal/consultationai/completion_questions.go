@@ -89,6 +89,7 @@ func settledCompletionApproval(d, answer Record) (completionplan.Receipt, bool) 
 // their saved provenance. Model-written approval questions for the same plan are
 // retired only after the controller has verified the approval.
 func resolveConfirmedCompletionQuestions(d, answer Record) bool {
+	wasReady := answer["ready"] == true
 	receipt, ok := settledCompletionApproval(d, answer)
 	if !ok {
 		return false
@@ -116,6 +117,13 @@ func resolveConfirmedCompletionQuestions(d, answer Record) bool {
 		}
 	}
 	removed := false
+	approvalReplies := map[string]bool{}
+	for _, raw := range fleet.Elements(answer["questions"]) {
+		q := fleet.Text(raw)
+		if eligible[q] || completionApprovalQuestion(q) {
+			approvalReplies[strings.TrimSpace(q)] = true
+		}
+	}
 	questions := []any{}
 	for _, raw := range fleet.Elements(answer["questions"]) {
 		if eligible[fleet.Text(raw)] {
@@ -137,10 +145,26 @@ func resolveConfirmedCompletionQuestions(d, answer Record) bool {
 	if dropCompletionApprovalQuestions(answer, "") {
 		removed = true
 	}
-	if !removed {
-		return false
+	// A free-form explanation may describe an independent hold even when the
+	// structured question fields are empty. Never infer its removal from a
+	// receipt; only a bare approval question itself is attributable to it.
+	reply := fleet.Text(answer["reply"])
+	if plan, err := completionplan.Parse(answer["completionPlan"]); err == nil {
+		reply = strings.ReplaceAll(reply, plan.Section(), "")
 	}
-	answer["ready"] = len(fleet.Elements(answer["questions"])) == 0
+	reply = strings.TrimSpace(reply)
+	independentReply := reply != "" && !approvalReplies[reply]
+	if !removed {
+		// A verified saved receipt can already have retired the approval question
+		// in an earlier turn. Continue through the normal downstream checks only
+		// when no other question, reason, or material request remains.
+		if independentReply || answer["ready"] != false || len(fleet.Elements(answer["questions"])) != 0 || len(fleet.Elements(answer["questionReasons"])) != 0 || len(fleet.Elements(answer["readFiles"])) != 0 {
+			return false
+		}
+		answer["ready"] = true
+		return true
+	}
+	answer["ready"] = (wasReady || !independentReply) && len(fleet.Elements(answer["questions"])) == 0 && len(fleet.Elements(answer["questionReasons"])) == 0 && len(fleet.Elements(answer["readFiles"])) == 0
 	return true
 }
 
@@ -162,4 +186,23 @@ func reconcileCompletionReply(answer Record) {
 		message += "\n\n" + plan.Section()
 	}
 	answer["reply"] = message
+}
+
+// completionReadinessNeedsRecheck identifies model holds with no remaining
+// independent question for which a receipt alone cannot establish readiness.
+func completionReadinessNeedsRecheck(d, answer Record) bool {
+	if answer["ready"] != false || len(fleet.Elements(answer["readFiles"])) != 0 {
+		return false
+	}
+	candidate := copyRecord(answer)
+	prepareCompletionPlan(d, candidate)
+	if _, ok := settledCompletionApproval(d, candidate); !ok {
+		return false
+	}
+	resolveConfirmedCompletionQuestions(d, candidate)
+	return len(fleet.Elements(candidate["questions"])) == 0 && len(fleet.Elements(candidate["questionReasons"])) == 0
+}
+
+func completionReadinessNotice(answer Record) string {
+	return "コントローラーは保存済みの計画提示・回答・指紋を照合し、この計画への了承を確認しました。個別操作の承認は別途必要です。前の回答の保留理由を含め他の未確認事項を再評価し、了承照合だけが残る場合に限りreadyをtrueにしてください。独立した保留があればreadyをfalseに保ち、必要な質問を返してください。前の回答: " + fleet.Text(answer["reply"])
 }

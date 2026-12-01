@@ -1,4 +1,4 @@
-// 要対応の自動処理（Issue #1190。受付の GET /api/attention/alerts、docs/intake-attention.md）。client/src/ui/app.js の一部で、
+// 要対応の自動処理（Issue #1190。受付の GET /api/attention/alerts）。client/src/ui/app.js の一部で、
 // 単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。依頼一覧の分類（client/src/ui/request-list.js の
 // requestGroups）の後に要対応へ足す。扱っている件ごとに1行で、自動の処理の状態（調査中・再試行済み・止めた理由など）を出す。
 // 開いた画面から依頼と調査Issueを開け、運用の見張りの通知は確認済みにできる。
@@ -367,16 +367,21 @@ function rejectedProposalAlert(alert: RequestRow) {
   );
 }
 function proposalDismissalControl(alert: RequestRow) {
-  return el('button', {
+  const id = routeId;
+  const button: HTMLButtonElement = el('button', {
     type: 'button',
     text: '対応不要として整理',
-    onClick: () => proposalDismissalView(alert),
+    onClick: () => {
+      if (!isCurrent(id)) return;
+      return action(button, () => proposalDismissalView(alert, id));
+    },
   });
+  return button;
 }
 function invalidateProposalList() {
   if (listCache) keepList({ ...listCache, at: 0 });
 }
-async function proposalDismissalView(alert: RequestRow) {
+async function proposalDismissalView(alert: RequestRow, id: number) {
   const query = new URLSearchParams({
     project: alert.project ?? '',
     number: String(alert.number),
@@ -386,6 +391,7 @@ async function proposalDismissalView(alert: RequestRow) {
   const candidate = await api<ProposalDismissalCandidate>(
     '/api/proposals/dismissal?' + query,
   );
+  if (!isCurrent(id)) return;
   const reason = el('textarea', {
     id: 'proposal-dismissal-reason',
     placeholder: '対応不要とする理由',

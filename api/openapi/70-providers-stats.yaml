@@ -65,7 +65,7 @@
             {
               'operationId': 'continue_consultation_budget',
               'summary': '停止した相談の上限を足して続行する',
-              'description': 'Screen+CSRF, or a delegated PC token with statement (the chat approval by the user naming this consultation; issue-desk-issue-control Skillの相談続行手順). Local key and non-delegated PC:403; delegated PC without a meaningful statement or a valid instructionAt:400. The continuation records via (screen/chat), pc, statement and instructionAt. actions.continue_budget: stopped draft, idle, no child handoff; persist +20 calls/+3000000 weighted, resume. Stopped chat/retry refused. Successful operationId replay: before state check, current draft, no addition. Refetch on failure. See issue-desk-worker/docs/intake-input-budget.md#continuing-by-the-user-and-stats.',
+              'description': 'Screen+CSRF, or a delegated PC token with statement (the chat approval by the user naming this consultation; issue-desk-issue-control Skillの相談続行手順). Local key and non-delegated PC:403; delegated PC without a meaningful statement or a valid instructionAt:400. The continuation records via (screen/chat), pc, statement and instructionAt. actions.continue_budget: stopped draft, idle, no child handoff; persist +20 calls/+3000000 weighted, resume. Stopped chat/retry refused. Successful operationId replay: before state check, current draft, no addition. Refetch on failure.',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'pcToken': [] }],
               'parameters':
@@ -171,7 +171,7 @@
             {
               'operationId': 'post_api_provider_disables_step',
               'summary': '実行先の期限付き無効を設定',
-              'description': 'User instruction only; codex/claude. Default24h/max7d. Both disabled or unready alternative:400; save failure:503.',
+              'description': 'User instruction only; codex/claude/antigravity. Default24h/max7d. Both codex and claude disabled or unready alternative:400; save failure:503.',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -204,7 +204,7 @@
                     'name': 'provider',
                     'in': 'path',
                     'required': true,
-                    'schema': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                    'schema': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                   },
                   {
                     'name': 'Origin',
@@ -242,7 +242,7 @@
             {
               'operationId': 'post_api_provider_disables_step_cancel',
               'summary': '実行先の期限付き無効を取り消す',
-              'description': 'User instruction only; codex/claude. No disable:cancelled=false; save failure:503.',
+              'description': 'User instruction only; codex/claude/antigravity. No disable:cancelled=false; save failure:503.',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -275,7 +275,7 @@
                     'name': 'provider',
                     'in': 'path',
                     'required': true,
-                    'schema': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                    'schema': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                   },
                   {
                     'name': 'Origin',
@@ -433,8 +433,8 @@
             {
               'operationId': 'get_api_stats_overview',
               'summary': '運用の概要',
-              'description': 'JST today/7/30 days inclusive. Shared-DB aggregates only, no rows/bodies. Unreadable DB: aggregates=null, unavailable reason. PC tokens including delegation:403. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。',
-              'x-issue-desk-delegate': false,
+              'description': 'JST today/7/30 days inclusive. Aggregates from the shared database and consultation records, without individual records or bodies. A failure reading the shared database or consultation records returns HTTP 503. If no consultation reader is configured, unavailable includes a reason. Usage rows that cannot be decoded within the selected period and project are excluded, and unavailable reports their count. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。',
+              'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'parameters':
                 [
@@ -454,13 +454,16 @@
                 {
                   '200':
                     {
-                      'description': 'range/project/fromDate/toDate/implementations/implementationTiers/durations/tokens/models/consultTiers/roundTrips/daily(incl.tokens)/unavailable. Missing:null. See issue-desk-worker/docs/ops-overview.md.',
+                      'description': 'range/project/fromDate/toDate/implementations/implementationTiers/durations/tokens/models/consultTiers/roundTrips/daily(incl.tokens)/unavailable. Missing:null.',
                       'content':
                         { 'application/json': { 'schema': { 'type': 'object', 'additionalProperties': true } } },
                     },
                   '400': { '$ref': '#/components/responses/Error400' },
                   '401': { '$ref': '#/components/responses/Error401' },
                   '403': { '$ref': '#/components/responses/Error403' },
+                  '409': { '$ref': '#/components/responses/Error409' },
+                  '502': { '$ref': '#/components/responses/Error502' },
+                  '503': { '$ref': '#/components/responses/Error503' },
                 },
             },
         },
@@ -470,8 +473,8 @@
             {
               'operationId': 'get_api_stats_rework',
               'summary': '手戻りの内訳・実装終了理由・実装回数（共有DB）',
-              'description': 'Default summary omits breakdown.issues, breakdown.followups.groups[].issues and implementation.issues. details=true includes them. READ ONLY usage_rows/jobs/job_events; no runner.log/state. Merge-at JST inclusive from/to, default14/max92d. PC:delegation not required. Unreadable:200/unavailable, breakdown/implementation=null. Numbers/IDs only. Definitions: issue-desk-worker/docs/intake-api-stats.md#rework-breakdown-and-provider-comparison-get-apistatsrework and its implementation section. implementation.runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.reasons and days[].reasons count runs per end reason: success, fixed-test, checks, timeout, question, prerequisite, guard, usage-limit, review-hold, stopped, lease-expired, unknown. lease-expired requires a matching lease expiration without a known outcome. Clients show 0 for stopped or lease-expired when omitted by an older intake. Other missing keys stay missing. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。',
-              'x-issue-desk-delegate': false,
+              'description': 'Default summary omits breakdown.issues, breakdown.followups.groups[].issues and implementation.issues. details=true includes them. Read-only aggregation of usage_rows, jobs and job_events. JST from/to accept YYYY-MM-DD or YYYY-MM-DDTHH:MM; date ends include the day and minute ends are exclusive. Defaults cover 14 calendar days, with a 92-day maximum. Response from/to are UTC ISO timestamps for the actual period, including when the database is unavailable. breakdown uses the merge date and implementation uses the time of the final usage row for each run. If the shared database cannot be read, the response is HTTP 200 with a reason in unavailable and null breakdown and implementation. Entry failures such as an unreadable server configuration can return HTTP 503. Numbers and IDs only. implementation.runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.reasons and days[].reasons count runs per end reason: success, fixed-test, checks, timeout, question, prerequisite, guard, usage-limit, review-hold, stopped, lease-expired, unknown. lease-expired requires a matching lease expiration without a known outcome. Clients show 0 for stopped or lease-expired when omitted by an older intake. Other missing keys stay missing. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。',
+              'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'parameters':
                 [
@@ -479,13 +482,13 @@
                   {
                     'name': 'from',
                     'in': 'query',
-                    'description': 'JST YYYY-MM-DD; default:13 days before end.',
+                    'description': 'JST YYYY-MM-DD or YYYY-MM-DDTHH:MM; default: start of the calendar day 13 days before end.',
                     'schema': { 'type': 'string' },
                   },
                   {
                     'name': 'to',
                     'in': 'query',
-                    'description': 'JST YYYY-MM-DD inclusive; default:today.',
+                    'description': 'JST YYYY-MM-DD inclusive or YYYY-MM-DDTHH:MM exclusive; default:today inclusive.',
                     'schema': { 'type': 'string' },
                   },
                   {
@@ -499,13 +502,16 @@
                 {
                   '200':
                     {
-                      'description': 'fromDate/toDate/project/unavailable/breakdown: issue-desk-worker/docs/intake-api-stats.md.',
+                      'description': 'from/to (UTC ISO), fromDate/toDate/project/unavailable/breakdown/implementation.',
                       'content':
                         { 'application/json': { 'schema': { 'type': 'object', 'additionalProperties': true } } },
                     },
                   '400': { '$ref': '#/components/responses/Error400' },
                   '401': { '$ref': '#/components/responses/Error401' },
                   '403': { '$ref': '#/components/responses/Error403' },
+                  '409': { '$ref': '#/components/responses/Error409' },
+                  '502': { '$ref': '#/components/responses/Error502' },
+                  '503': { '$ref': '#/components/responses/Error503' },
                 },
             },
         },
@@ -515,14 +521,14 @@
             {
               'operationId': 'get_api_stats',
               'summary': '稼働実績',
-              'description': 'Default summary omits usage.before/after drafts, sessions, repairs, contextReadPaths, contextReadPathsOmitted, issues and omittedIssues; tiers and followups rows and omitted; implementation.before/after issues; inputBudget.before/after records. details=true includes them. tables retains its table selection semantics. Read-only: issue-desk-worker/docs/intake-api-stats.md, Period Parameters onward. Missing!=0; unreadable:200/reasons, others continue; invalid period/project:400. JST date/minute bounds: all4 or default7+7days, <=92d/period. tiers keeps implementation/implementationDecision. implementation.before/after runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.before/after reasons and days[].reasons use the same end reasons as /api/stats/rework, including stopped (absent from older intake responses: show 0; other missing keys stay missing). implementationTiers/runner.log steps: use /api/stats/overview.',
-              'x-issue-desk-delegate': false,
+              'description': 'Default summary omits usage.before/after drafts, sessions, repairs, contextReadPaths, contextReadPathsOmitted, issues and omittedIssues; tiers and followups rows and omitted; implementation.before/after issues; inputBudget.before/after records. details=true includes them. tables retains its table selection semantics. Read-only. If the database read needed for the base work summary fails, the response is HTTP 503. A failed selected table calculation returns null for that table and a reason in unavailable within an HTTP 200 response, with other results preserved. filingCheck reports any missing period as null in before or after and gives the reason in reasons. Missing!=0; invalid period/project:400. JST date/minute bounds: from and to together select after with the preceding equal duration as before; do not mix with comparison parameters. Alternatively specify all four comparison bounds, or omit all for default 7+7 days. Each period is at most 92 days; date end includes the day and minute end is exclusive. tiers keeps implementation/implementationDecision. implementation.before/after runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.before/after reasons and days[].reasons use the same end reasons as /api/stats/rework, including stopped and lease-expired. In daily comparisons, clients show 0 for stopped or lease-expired when omitted by an older intake. Other missing keys stay missing. implementationTiers and stage durations are available from /api/stats/overview.',
+              'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
                 {
                   '200':
                     {
-                      'description': 'usage.before/after.intakeTiming groups saved intake rows by step, provider, model, effort, tier and diagnosticKind; count and elapsedMs/firstOutputMs median, p90 and missing are included in summary. Missing dimensions and quantiles with no known values are null. See docs/ai-call-diagnostics.md. fixedTestUsage: issue-desk-worker/docs/parallel-implementation.md#fixed-test-deadline-usage-all-pcs (unreadable:200, reason, before/after=null; no samples:null). byStepProvider: issue-desk-worker/docs/intake-api-stats.md#ai-usage-across-all-pcs-and-usage-limits; intakeCache: issue-desk-worker/docs/ai-usage-aggregation.md#intake-ai-cache; toolErrors: issue-desk-worker/docs/ai-usage-detail.md#detail-statistics.',
+                      'description': 'usage.before/after.intakeTiming groups saved intake rows by step, provider, model, effort, tier and diagnosticKind; count and elapsedMs/firstOutputMs median, p90 and missing are included in summary. Missing dimensions and quantiles with no known values are null. See docs/ai-call-diagnostics.md. fixedTestUsage groups saved fixed test measurements by host, repository and scope. A read failure leaves the table null and adds a reason to unavailable. A readable period with no measurements has count=0 and an empty rows array.',
                       'content':
                         {
                           'application/json':
@@ -559,19 +565,21 @@
                                                           'last30Days': { 'type': ['integer', 'null'], 'minimum': 0, 'description': '集計時刻の30×24時間前から集計時刻までの発動数（両端を含む）。暦日単位ではない。' },
                                                           'blocked': { 'type': ['integer', 'null'], 'minimum': 0 },
                                                           'warned': { 'type': ['integer', 'null'], 'minimum': 0 },
+                                                          'period': { 'type': 'object', 'required': ['total', 'blocked', 'warned'], 'properties': { 'total': { 'type': ['integer', 'null'], 'minimum': 0 }, 'blocked': { 'type': ['integer', 'null'], 'minimum': 0 }, 'warned': { 'type': ['integer', 'null'], 'minimum': 0 } }, 'description': '明示期間内の発動数。集計対象外は各値がnull。' },
                                                           'lastFiredAt': { 'type': ['string', 'null'], 'format': 'date-time' },
                                                           'reviewResult': { 'type': ['string', 'null'], 'enum': ['残す', '直す', '外す', null], 'description': '最新の見直し結果。未見直しはnull。' },
                                                         },
                                                     },
                                                 },
+                                              'period': { 'type': 'object', 'required': ['from', 'to'], 'properties': { 'from': { 'type': 'string', 'format': 'date-time' }, 'to': { 'type': 'string', 'format': 'date-time' } }, 'description': '明示したafter期間。開始を含み終了を含まないUTC時刻。' },
                                               'unknownCheckIds': { 'type': 'array', 'items': { 'type': 'string' }, 'description': '台帳にない検査IDの記録。counted=falseの台帳IDに記録があってもここには含めず、行の発動数もnullとする。'  },
                                             },
                                         },
                                       'sizeEstimates': { '$ref': '#/components/schemas/SizeEstimateStats' },
                                       'inputBudget':
                                         {
-                                          'type': 'object',
-                                          'description': 'tables=inputBudget, included by default; inspection-at periods/project. store.query id/project/inputBudget only; safe numbers/IDs, no bodies/credentials/images/absolute paths. No timer/usage change. Details: issue-desk-worker/docs/intake-api-stats.md#input-limit-observations-inputbudget.',
+                                          'type': ['object', 'null'],
+                                          'description': 'tables=inputBudget, included by default; inspection-at periods/project. store.query id/project/inputBudget only; safe numbers/IDs, no bodies/credentials/images/absolute paths. No timer/usage change.',
                                           'properties':
                                             {
                                               'project': { 'type': 'string' },
@@ -596,7 +604,7 @@
                                       'storeLoad':
                                         {
                                           'type': ['object', 'null'],
-                                          'description': 'Local; period/project-independent; disabled:null; restart clears. Up to 5 completed observation-time 1-min buckets, including late reports. observed=false excluded from averages; delay average uses delay-observed buckets only (missing:null). >=3 observed minutes, >1000ms delay or >30 parses/min or >10000 parse-ms/min: intake-store-list-load. Clear after 10 consecutive below-threshold minutes; missing resets timer. See issue-desk-worker/docs/operations-stall.md#watching-full-store-parses.',
+                                          'description': 'Currently null.',
                                           'properties':
                                             {
                                               'minutes':
@@ -637,7 +645,7 @@
                                                 },
                                             },
                                         },
-                                      'fixedTestUsage': { 'type': 'object', 'additionalProperties': true },
+                                      'fixedTestUsage': { 'type': ['object', 'null'], 'additionalProperties': true },
                                       'implementation':
                                         {
                                           'oneOf':
@@ -795,7 +803,7 @@
                                         },
                                       'usage':
                                         {
-                                          'type': 'object',
+                                          'type': ['object', 'null'],
                                           'additionalProperties': true,
                                           'properties':
                                             {
@@ -814,11 +822,14 @@
                   '404': { '$ref': '#/components/responses/Error404' },
                   '409': { '$ref': '#/components/responses/Error409' },
                   '502': { '$ref': '#/components/responses/Error502' },
+                  '503': { '$ref': '#/components/responses/Error503' },
                 },
               'parameters':
                 [
                   { 'name': 'details', 'in': 'query', 'description': 'true includes detail arrays; default false. Combine with tables to select reports.', 'schema': { 'type': 'boolean', 'default': false } },
                   { 'name': 'project', 'in': 'query', 'schema': { 'type': 'string' } },
+                  { 'name': 'from', 'in': 'query', 'description': 'After start in JST, YYYY-MM-DD or YYYY-MM-DDTHH:MM; requires to.', 'schema': { 'type': 'string' } },
+                  { 'name': 'to', 'in': 'query', 'description': 'After end in JST, YYYY-MM-DD or YYYY-MM-DDTHH:MM; requires from.', 'schema': { 'type': 'string' } },
                   { 'name': 'beforeFrom', 'in': 'query', 'schema': { 'type': 'string' } },
                   { 'name': 'beforeTo', 'in': 'query', 'schema': { 'type': 'string' } },
                   { 'name': 'afterFrom', 'in': 'query', 'schema': { 'type': 'string' } },
@@ -827,7 +838,7 @@
                     'name': 'tables',
                     'in': 'query',
                     'schema': { 'type': 'string' },
-                    'description': 'Comma-separated tables incl.inputBudget and stopChecks; omitted:all; empty/unknown:400.',
+                    'description': 'Comma-separated table names: stopChecks, inputBudget, implementation, tiers, usage, usageLimits, fixedTestUsage, rework, reviewNotes, followups, usageReview, priorityReview, antigravity, scope, sizeEstimates, workTypes, testSelection, stalls, inventory, issueBody, waits, throughput, filingCheck, consultationBudget, giteaReads. Omitted: all tables, which can take tens of seconds; select only the tables you need. Empty/unknown: 400 (the message lists the valid names).',
                   },
                 ],
             },

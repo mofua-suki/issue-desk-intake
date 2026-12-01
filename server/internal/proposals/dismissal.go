@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/consultations"
 	"issue-desk-intake/server/internal/contract"
@@ -294,7 +295,7 @@ func repeatedDismissal(prior, data Object, reason string) (bool, error) {
 func notAdoptedTx(ctx context.Context, tx *sql.Tx, data Object) error {
 	var raw string
 	e := tx.QueryRowContext(ctx, bindSQL(`SELECT json FROM proposals WHERE id=?`), source(data)).Scan(&raw)
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
 	if e == nil {
@@ -311,7 +312,7 @@ func notAdoptedTx(ctx context.Context, tx *sql.Tx, data Object) error {
 	if e == nil {
 		return fail(409, "採用済みの相談です。")
 	}
-	if e != sql.ErrNoRows {
+	if !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
 	return nil

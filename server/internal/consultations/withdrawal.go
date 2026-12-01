@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
 
@@ -39,7 +40,13 @@ func (s *Service) withdrawal(ctx context.Context, tx *sql.Tx, d Record, operatio
 		}
 		reason = body
 	}
-	_, err := tx.ExecContext(ctx, bindSQL("INSERT INTO draft_withdrawals(draft,project,title,operation,at,created_at,via,token_name,reason,parent) VALUES(?,?,?,?,?,?,?,?,?,?)"), d["id"], d["project"], d["title"], operation, timestamp(s.options.Now()), d["createdAt"], via, token, reason, nil)
+	var parent any
+	if id := text(d["parentSplit"]); id != "" {
+		parent = id
+	} else if id := text(d["parentConsultation"]); id != "" {
+		parent = id
+	}
+	_, err := tx.ExecContext(ctx, bindSQL("INSERT INTO draft_withdrawals(draft,project,title,operation,at,created_at,via,token_name,reason,parent) VALUES(?,?,?,?,?,?,?,?,?,?)"), d["id"], d["project"], d["title"], operation, timestamp(s.options.Now()), d["createdAt"], via, token, reason, parent)
 	return err
 }
 func (s *Service) ReturnToTodo(ctx context.Context, id string, data Record, p auth.Principal) (Record, error) {
@@ -114,7 +121,7 @@ func (s *Service) ReturnToTodo(ctx context.Context, id string, data Record, p au
 func (s *Service) returnedTodoTx(ctx context.Context, tx *sql.Tx, id string, data Record, p auth.Principal) (Record, error) {
 	var raw string
 	err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM todos WHERE id=?"), id).Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, refuse(404, "下書きが見つかりません。")
 	}
 	if err != nil {
@@ -139,7 +146,7 @@ func moveFirstImagesToTodoTx(ctx context.Context, tx *sql.Tx, id string, first R
 		meta := record(entry)
 		var raw string
 		err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM images WHERE id=? AND scope=?"), meta["id"], "draft:"+id).Scan(&raw)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {

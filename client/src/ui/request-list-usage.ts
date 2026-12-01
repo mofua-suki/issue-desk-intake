@@ -3,8 +3,7 @@ import type { MetricKey, UsageTotal, UsagePeriod } from './stats-types.js';
 // 稼働実績のAIの使用量の表の文言と行。Issue #1489 で client/src/ui/request-list.js から分けた（既存の import は
 // client/src/ui/request-list.js の再エクスポートで保つ）。このファイルは他のモジュールを import しない。
 
-// --- AIの使用量（Issue #480。集計は shared/src/usage-stats.mjs） ------------------------------------------------
-// 画面と docs/ai-usage.md『Aggregation』で同じ定義を示す。区分の表示名は shared/src/usage-stats.mjs の usageKindNames と同じ。
+// --- AIの使用量（Issue #480。集計は server/internal/statistics/usage.go） ------------------------------------------------
 export const usageStatsNotes = [
   [
     '使用量の対象',

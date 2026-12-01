@@ -17,10 +17,23 @@ SEND_ISSUER_REGISTRY=/private/app-registry.json
 設定は次の形式で、例外がない場合は `exceptions` を空配列にする。例外は対象ID、候補内の正規相対パス、規則ID、検出行の実バイトのSHA-256をすべて照合する。行範囲の間の改行は含め、最後の行終端のLFは含めない（CRLFのCRは含む）。値を設定に書かず、例外ごとに公開済みのテスト値・生成値であることを運用担当が審査する。
 
 ```json
-{"exceptions":[{"target":"intake","path":"example.txt","rule":"github-pat","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}
+{
+  "exceptions": [
+    {
+      "target": "intake",
+      "path": "example.txt",
+      "rule": "github-pat",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
 ```
 
-未知の検出、設定・検査報告の不正、検査の失敗または準備証拠と候補の不一致があれば最新記録を作らない。検出値は出力しないため、運用担当が安全な環境で候補を確認し、原因を解消して準備から再実行する。`no-diff` は候補を検査し、候補のない `skipped` は検査を見送る。どちらも送信されない。
+未知の検出、設定・検査報告の不正、検査の失敗または準備証拠と候補の不一致があれば最新記録を作らない。検出値は出力しないため、運用担当が安全な環境で候補を確認し、原因を解消して準備から再実行する。`no-diff` は候補を検査し、候補のない `skipped` は検査を見送る。どちらも送信されない。全対象の検査が通ると、`prepared` と `no-diff` ごとに所有者限定の `<対象>.scan.json` を作る。記録には検査イメージ、候補木と準備証拠のSHA-256を保存し、候補と検査結果の対応を示す。既存の記録は上書きしない。記録の欠落や破損は準備から再実行して解消する。
+
+送信前に準備済み候補の差分をAIで検査する。NASの実行ユーザーでCodexまたはClaudeのCLIにログインし、運用の代行を許した `~/.issue-desk/desk-pc` のトークンを用意する。実行先は受付の無効設定に従い、両方使えない場合は送信しない。対象ごとの `*.ai-review.json` は所有者限定で保存され、候補のコミットとハッシュが一致する `clean` だけを発行・送信する。`flagged` は表示されたパスと種類を安全な環境で確認し修正する。`failed` や検査未完了はログイン、無効設定、トークンと候補を確認し、検査から再実行する。検査結果は個別承認に代わらない。
+
+手動で一巡送信する場合は、同じ準備ディレクトリに先に `node scripts/review-public-source-candidates.cjs --registry "$JOBS_REGISTRY" --prepared-dir "$SEND_PREPARED_DIR"` を実行する。手動の単独送信 `run-public-source-jobs.sh --send` はAI検査の対象外で、管理者のプレビュー確認と個別承認が必要。
 
 待ち対象を同じ候補で再確認するには、送信環境ファイルに `SEND_WAIT_SECONDS` を1〜3600の整数秒で指定する。全対象の初回処理後、待ち対象だけを約1秒ごとに再確認し、上限で待ち状態を残す。候補、登録、確認値や方針、プレビューが変化した対象は失敗として停止する。省略すると一巡のみ。
 
@@ -32,7 +45,16 @@ SEND_ISSUER_REGISTRY=/private/app-registry.json
 
 ```json
 {
-  "intake": {"repo": "/private/intake.git", "remote": "origin", "ref": "refs/heads/main", "public": {"repo": "/private/public.git", "remote": "origin", "ref": "refs/heads/main"}}
+  "intake": {
+    "repo": "/private/intake.git",
+    "remote": "origin",
+    "ref": "refs/heads/main",
+    "public": {
+      "repo": "/private/public.git",
+      "remote": "origin",
+      "ref": "refs/heads/main"
+    }
+  }
 }
 ```
 

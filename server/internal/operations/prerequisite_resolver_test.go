@@ -263,6 +263,8 @@ func TestPrerequisiteResolverHonorsRetryLimits(t *testing.T) {
 	})
 	t.Run("same missing limit", func(t *testing.T) {
 		r, _ := resolverFixture(t, "merged", 2)
+		at := r.Service.now()
+		r.Service.Now = func() time.Time { return at }
 		for attempt := 1; attempt <= 3; attempt++ {
 			if err := r.Resolve(t.Context()); err != nil {
 				t.Fatal(err)
@@ -274,6 +276,15 @@ func TestPrerequisiteResolverHonorsRetryLimits(t *testing.T) {
 			if _, err := r.Service.PostgreSQL.Exec(`UPDATE jobs SET status='held',hold_reason='question',view=jsonb_set(view,'{prerequisiteMissingGenerations}',(view->'prerequisiteMissingGenerations') || to_jsonb(generation)) WHERE id=1`); err != nil {
 				t.Fatal(err)
 			}
+			// 同じ不足でまた保留しても、前回の再試行から30分たつまでは再試行しない。
+			at = at.Add(29*time.Minute + 59*time.Second)
+			if err := r.Resolve(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if status, g, _, record := resolutionSnapshot(t, r); status != "held" || g != gen || fleet.Number(record["attempts"]) != float64(attempt) {
+				t.Fatalf("retried within 30 minutes: %s %d %v", status, g, record)
+			}
+			at = at.Add(time.Second)
 		}
 		if err := r.Resolve(t.Context()); err != nil {
 			t.Fatal(err)
@@ -366,6 +377,7 @@ func TestPrerequisiteResolverKeepsAttemptsWhenArtifactsReordered(t *testing.T) {
 	if _, err := r.Service.PostgreSQL.Exec(`UPDATE jobs SET status='held',hold_reason='question',result=$1::jsonb,view=jsonb_set(view,'{prerequisiteMissingGenerations}',(view->'prerequisiteMissingGenerations') || to_jsonb(generation)) WHERE id=1`, second); err != nil {
 		t.Fatal(err)
 	}
+	advanceResolverClock(r, 30*time.Minute)
 	if err := r.Resolve(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +401,7 @@ func TestPrerequisiteResolverKeepsAttemptsWhenArtifactTextChanges(t *testing.T) 
 	if _, err := r.Service.PostgreSQL.Exec(`UPDATE jobs SET status='held',hold_reason='question',result=$1::jsonb,view=jsonb_set(view,'{prerequisiteMissingGenerations}',(view->'prerequisiteMissingGenerations') || to_jsonb(generation)) WHERE id=1`, result("second wording")); err != nil {
 		t.Fatal(err)
 	}
+	advanceResolverClock(r, 30*time.Minute)
 	if err := r.Resolve(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -411,6 +424,12 @@ func TestPrerequisiteResolverAmbiguousRepoCaseStaysHeld(t *testing.T) {
 	if err := r.Service.PostgreSQL.QueryRow(`SELECT status,generation FROM jobs WHERE id=1`).Scan(&status, &generation); err != nil || status != "queued" || generation != 2 {
 		t.Fatalf("%s %d %v", status, generation, err)
 	}
+}
+
+// advanceResolverClock は解決器の時計を進める。同じ不足の再試行の間隔（30分）を越えるために使う。
+func advanceResolverClock(r *PrerequisiteResolver, d time.Duration) {
+	at := r.Service.now().Add(d)
+	r.Service.Now = func() time.Time { return at }
 }
 
 func holdAgain(t *testing.T, r *PrerequisiteResolver) {
@@ -537,6 +556,7 @@ func TestPrerequisiteResolverLimitKeepsImplementationRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 		holdAgain(t, r)
+		advanceResolverClock(r, 30*time.Minute)
 	}
 	calls := 0
 	r.retry = func(ctx context.Context, tx *sql.Tx, id, gen int64, opt jobs.ControlOptions, base ...bool) error {

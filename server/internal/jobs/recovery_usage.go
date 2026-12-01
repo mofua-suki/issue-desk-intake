@@ -18,3 +18,8 @@ func RecoveryUsageReason(ctx context.Context, db *sql.DB, job *Job, options Cont
 	}
 	return reason, nil
 }
+
+// RecoveryUsageReasonTx uses the caller's transaction when the job is locked.
+func RecoveryUsageReasonTx(ctx context.Context, tx *sql.Tx, job *Job, options ControlOptions) string {
+	return (&Store{}).controlUsage(ctx, tx, job, options)
+}

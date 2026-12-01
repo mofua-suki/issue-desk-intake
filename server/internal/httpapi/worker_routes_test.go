@@ -516,3 +516,134 @@ func TestWorkerNextCanRetryUndeliveredLeaseImmediately(t *testing.T) {
 		t.Fatalf("undelivered attempt counted as a lease expiration: %d", expirations)
 	}
 }
+
+func TestWorkerNextMatchesImplementationProvider(t *testing.T) {
+	t.Run("issue detail and summary", testProviderIssueDetail)
+	t.Run("existing gates", testProviderGates)
+	t.Run("eligible alternate", func(t *testing.T) {
+		otherToken := "idk_" + strings.Repeat("b", 43)
+		handler, db, token := workerFixtureOptions(t, false, func(o *WorkerRouteOptions) {
+			if _, err := o.AppDB.ExecContext(context.Background(), "INSERT INTO api_tokens(id,name,hash,issued_at) VALUES(?,?,?,?)", "other-token", "other", auth.Hash(otherToken), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+				t.Fatal(err)
+			}
+			fleetJSON := `{"version":1,"defaults":{},"hosts":{"nas":{"giteaUrl":"http://gitea.example","repositories":[{"name":"owner/repo"}]},"other":{"giteaUrl":"http://gitea.example","repositories":[{"name":"owner/repo"}]}}}`
+			assignJSON := `{"pollSeconds":300,"dispatch":{"preferenceSeconds":300},"hosts":{"nas":{"maxImplementations":2,"repositories":{"owner/repo":{"rank":1}}},"other":{"maxImplementations":2,"repositories":{"owner/repo":{"rank":2}}}},"repositories":{}}`
+			if err := os.WriteFile(o.FleetPath, []byte(fleetJSON), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(o.AssignmentsPath, []byte(assignJSON), 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
+		for _, h := range []struct{ token, host, providers string }{{token, "nas", `["codex"]`}, {otherToken, "other", `["codex"]`}} {
+			status, body := workerRequest(t, handler, h.token, "PUT", "/api/v1/hosts/"+h.host, `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":`+h.providers+`}}`)
+			if status != 200 {
+				t.Fatal(status, body)
+			}
+		}
+		if _, err := db.Exec(`INSERT INTO jobs(repo,issue,title,provider,scope,view) VALUES('owner/repo',1,'test','codex',ARRAY['server/a.go'],'{"reviewHolds":0,"reviewHoldsLowerBound":0,"reviewHoldsUnknown":false}')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE jobs SET view=jsonb_set(view,'{continuation}',jsonb_build_object('pending',true,'generation',0,'host','nas','at',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))) WHERE issue=1`); err != nil {
+			t.Fatal(err)
+		}
+		status, body := workerRequest(t, handler, otherToken, "PUT", "/api/v1/hosts/other", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":["claude"]}}`)
+		if status != 200 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "POST", "/api/v1/jobs/next", `{"host":"other","capacity":2}`)
+		if status != 204 {
+			t.Fatalf("incompatible continuation candidate: %d %v", status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "PUT", "/api/v1/hosts/other", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":["codex"]}}`)
+		if status != 200 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "POST", "/api/v1/jobs/next", `{"host":"other","capacity":2}`)
+		if status != 204 {
+			t.Fatalf("continuation host must retain preference: %d %v", status, body)
+		}
+		status, body = workerRequest(t, handler, token, "PUT", "/api/v1/hosts/nas", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":["claude"]}}`)
+		if status != 200 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, token, "POST", "/api/v1/jobs/next", `{"host":"nas","capacity":2}`)
+		if status != 204 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "PUT", "/api/v1/hosts/other", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":["claude"]}}`)
+		if status != 200 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "POST", "/api/v1/jobs/next", `{"host":"other","capacity":2}`)
+		if status != 204 {
+			t.Fatalf("continuation cannot bypass incompatible provider: %d %v", status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "PUT", "/api/v1/hosts/other", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":["codex"]}}`)
+		if status != 200 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, otherToken, "POST", "/api/v1/jobs/next", `{"host":"other","capacity":2}`)
+		if status != 200 || body["job"] == nil {
+			t.Fatal(status, body)
+		}
+		// An incompatible owner cannot lease, and its unpublished artifact cannot move to another PC.
+		if _, err := db.Exec(`INSERT INTO jobs(repo,issue,title,provider,scope,branch,head_sha,view) VALUES('owner/repo',2,'pinned','codex',ARRAY['client/b.ts'],'work',repeat('a',40),jsonb_build_object('continuation',jsonb_build_object('artifact',jsonb_build_object('generation',0,'owner','nas','branch','work','headSha',repeat('a',40)))))`); err != nil {
+			t.Fatal(err)
+		}
+		status, body = workerRequest(t, handler, otherToken, "POST", "/api/v1/jobs/next", `{"host":"other","capacity":2}`)
+		if status != 204 {
+			t.Fatalf("unpublished artifact assigned to another host: %d %v", status, body)
+		}
+		status, body = workerRequest(t, handler, token, "POST", "/api/v1/jobs/next", `{"host":"nas","capacity":2}`)
+		if status != 204 {
+			t.Fatalf("incompatible artifact owner: %d %v", status, body)
+		}
+		status, body = workerRequest(t, handler, token, "PUT", "/api/v1/hosts/nas", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"],"providers":["codex"]}}`)
+		if status != 200 {
+			t.Fatal(status, body)
+		}
+		status, body = workerRequest(t, handler, token, "POST", "/api/v1/jobs/next", `{"host":"nas","capacity":2}`)
+		if status != 200 || body["job"].(map[string]any)["issue"] != float64(2) {
+			t.Fatalf("owner: %d %v", status, body)
+		}
+	})
+	for _, tc := range []struct {
+		name, providers, provider string
+		want                      int
+	}{
+		{"mismatch", `,"providers":["claude"]`, "codex", 204},
+		{"empty", `,"providers":[]`, "codex", 204},
+		{"object", `,"providers":{}`, "codex", 204},
+		{"null", `,"providers":null`, "codex", 204},
+		{"mixed", `,"providers":["codex",1]`, "codex", 204},
+		{"matching", `,"providers":["codex"]`, "codex", 200},
+		{"unreported", ``, "codex", 200},
+		{"legacy job", `,"providers":[]`, "", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, db, token := workerFixture(t)
+			status, value := workerRequest(t, handler, token, "PUT", "/api/v1/hosts/nas", `{"ready":true,"capacity":2,"capabilities":{"repositories":["owner/repo"]`+tc.providers+`}}`)
+			if status != 200 {
+				t.Fatal(status, value)
+			}
+			var provider any
+			if tc.provider != "" {
+				provider = tc.provider
+			}
+			if _, err := db.Exec(`INSERT INTO jobs(repo,issue,title,provider,scope,view) VALUES('owner/repo',1,'test',$1,ARRAY['server/a.go'],'{"reviewHolds":0,"reviewHoldsLowerBound":0,"reviewHoldsUnknown":false}')`, provider); err != nil {
+				t.Fatal(err)
+			}
+			status, value = workerRequest(t, handler, token, "POST", "/api/v1/jobs/next", `{"host":"nas","capacity":2}`)
+			if status != tc.want {
+				t.Fatalf("next: %d %v, want %d", status, value, tc.want)
+			}
+			if tc.want == 204 {
+				var reason string
+				if err := db.QueryRow(`SELECT data->>'reason' FROM job_events WHERE kind='dispatch_skip' ORDER BY seq DESC LIMIT 1`).Scan(&reason); err != nil || reason != "provider" {
+					t.Fatalf("skip: %q %v", reason, err)
+				}
+			}
+		})
+	}
+}

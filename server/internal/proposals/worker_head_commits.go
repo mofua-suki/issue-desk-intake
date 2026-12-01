@@ -14,6 +14,10 @@ import (
 
 var errWorkerCommits = errors.New("PRのコミット一覧または投稿案を確認できません。再確認します。")
 
+// errWorkerCommitsEmpty は、PRのコミット一覧を読めたが1件も無かったこと（通信の失敗ではない）を表す。
+// マージ後に枝が消えたPRなどで毎回同じ結果になるので、走査は間隔をあけて読み直す。
+var errWorkerCommitsEmpty = fmt.Errorf("%w（コミット一覧が空です）", errWorkerCommits)
+
 // workerHead accepts an earlier posted head only when every subsequent PR
 // commit is a merge of an external parent and no newer head has a proposal.
 func (s *Service) workerHead(ctx context.Context, repo string, issue int64, p, pr Object) (bool, error) {
@@ -78,7 +82,7 @@ func (s *Service) pullCommits(ctx context.Context, repo string, n int64) ([]Obje
 		commits = append(commits, batch...)
 	}
 	if len(commits) == 0 {
-		return nil, errWorkerCommits
+		return nil, errWorkerCommitsEmpty
 	}
 	return commits, nil
 }
