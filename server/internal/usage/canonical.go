@@ -153,7 +153,7 @@ func Compact(raw []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err = decoder.Token(); err != io.EOF {
+	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
 		return "", errors.New("trailing JSON value")
 	}
 	return result, nil

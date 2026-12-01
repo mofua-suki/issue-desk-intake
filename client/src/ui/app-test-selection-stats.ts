@@ -1,5 +1,5 @@
-// 稼働実績の「テストの選び方の前後比較」（Issue #791。集計は server/src/test-selection-stats.mjs、定義は docs/test-selection.md の
-// 「稼働実績での前後比較（3/3）」）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。
+// 稼働実績の「テストの選び方の前後比較」（Issue #791。集計は
+// server/internal/statistics/test_selection.go の TestSelection）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。
 // testSelection の無い応答（更新前の受付）では出さない。記録の無い欄は、ゼロとせず「記録なし（理由）」。
 const selectionStatsNone = (x: { reason?: string } | undefined) =>
   `記録なし（${x?.reason || '理由不明'}）`;
@@ -175,7 +175,7 @@ function testSelectionStatsResult(r: StatsReport) {
     statsTable(headers, rows, 'test-selection-stats'),
     el('p', {
       class: 'stats-coverage',
-      text: '漏れは、main の全部のテストで失敗したテストファイルのうち、前の全部の実行からその実行までにマージしたIssueの固定テストで選び方が省いていたものの件数です（定義は下の注記と docs/test-selection.md）。このPCの runner.log だけを読みます。',
+      text: '漏れは、main の全部のテストで失敗したテストファイルのうち、前の全部の実行からその実行までにマージしたIssueの固定テストで選び方が省いていたものの件数です（定義は下の注記）。このPCの runner.log だけを読みます。',
     }),
     ...(items.length
       ? [

@@ -66,7 +66,7 @@ d=$(mktemp -d) && git clone -q --depth 1 http://192.168.0.10:3000/mofua-suki/iss
 
 MacBook Proでは、トークンを置いた後に `sh ~/Workspace/issue-desk-intake/deploy/clients/macbook-pro-runner-setup.sh` を実行する。接続設定（`~/.issue-desk/apple/apple-k2.json`）を書き、Workerを `~/Workspace/issue-desk-worker` からDarwin向けにビルドして `~/.issue-desk/apple/bin/worker` に置き、`worker apple check` が通ったときだけ `prepare.sh --start --role test-only` でLaunchAgentに常駐させ、同じ定義を `~/Library/LaunchAgents` にも置いてログイン時に起動させる。2回目からは、Workerをビルドし直して常駐中のrunnerを再起動する（再起動などで登録だけが消えていれば、準備済みの定義を読み込み直す）。このスクリプトはトークンを読まない。Giteaの資格情報は `fleet.json` の `workerTokenFile`（`read:user`・`read:repository`）に置く。
 
-PC別トークンの発行は受付の画面ではできず、NASの管理コマンド（`sh ~/Workspace/issue-desk-intake/deploy/nas/intake.sh exec -T /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app pc-token issue <ID>`）で行う。値は1回だけ標準出力に出るので、MacからNASへSSHして実行し、その出力をMacの `~/.issue-desk/apple/private/pc-token`（所有者だけが読める）へ直接保存する。ネイティブテストIDと実装用IDに別々のものを使う。受付設定は `serverUrl`・`serverTokenFile`・`workerId` の3項目。秘密は引数やGitへ入れず、所有者だけが読めるファイルに置く。
+PC別トークンの発行は受付の画面ではできず（受付の設定で指名した参謀のトークンは `/api/tokens` で発行できる）、NASの管理コマンド（`sh ~/Workspace/issue-desk-intake/deploy/nas/intake.sh exec -T /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app pc-token issue <ID>`）で行う。値は1回だけ標準出力に出るので、MacからNASへSSHして実行し、その出力をMacの `~/.issue-desk/apple/private/pc-token`（所有者だけが読める）へ直接保存する。ネイティブテストIDと実装用IDに別々のものを使う。受付設定は `serverUrl`・`serverTokenFile`・`workerId` の3項目。秘密は引数やGitへ入れず、所有者だけが読めるファイルに置く。
 
 ネイティブrunnerには `assignments.workerAccounts` に生成したテスト専用アカウントと、そのアカウントの対象リポジトリを読み取れるGitea資格情報も必要。実装用には別のアカウントを使う。配置先は生成したfleet設定の `workerTokenFile`。テストする作業ツリーとは別に置く。実装用IDには通常Workerと同じGit・AI認証・状態volumeが必要。WorkerリポジトリのMac導入手順を使い、ネイティブrunnerと実装用コンテナを別々に起動する。
 

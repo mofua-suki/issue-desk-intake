@@ -51,7 +51,7 @@ func TestOpenAppMissingProjectAdminKeepsIntakeAvailablePostgres(t *testing.T) {
 	}
 	admin := filepath.Join(dir, "private", "absent-admin-token")
 	file := filepath.Join(dir, "config.local.json")
-	values := map[string]any{"workerId": "nas", "giteaUrl": git.URL, "runtimeDir": "runtime", "tokenFile": admin, "intakeTokenFile": token, "intakeAccount": "intake", "gitUser": "owner", "projectCreation": map[string]any{"owner": "owner"}, "codex": "/missing-fixture-codex", "repositories": []any{map[string]any{"name": "owner/repo"}}, "intake": map[string]any{"publicUrl": "http://localhost:8787", "port": 8787, "aiConcurrency": 1}}
+	values := map[string]any{"workerId": "nas", "giteaUrl": git.URL, "runtimeDir": "runtime", "tokenFile": admin, "intakeTokenFile": token, "intakeAccount": "intake", "gitUser": "owner", "projectCreation": map[string]any{"owner": "owner", "strategyOfficer": "officer", "strategyOfficerCredentialFile": filepath.Join(dir, "strategy-officer", "issue-desk-token")}, "codex": "/missing-fixture-codex", "repositories": []any{map[string]any{"name": "owner/repo"}}, "intake": map[string]any{"publicUrl": "http://localhost:8787", "port": 8787, "aiConcurrency": 1}}
 	writeConfig(t, file, values)
 	writeConfig(t, filepath.Join(dir, "fleet.json"), map[string]any{"version": 1, "defaults": map[string]any{}, "hosts": map[string]any{"nas": map[string]any{"giteaUrl": git.URL, "repositories": []any{map[string]any{"name": "owner/repo"}}}}})
 	writeConfig(t, filepath.Join(dir, "assignments.json"), map[string]any{"pollSeconds": 300, "hosts": map[string]any{"nas": map[string]any{"maxImplementations": 1, "repositories": map[string]any{"owner/repo": map[string]any{"rank": 1}}}}, "repositories": map[string]any{}})
@@ -76,6 +76,12 @@ func TestOpenAppMissingProjectAdminKeepsIntakeAvailablePostgres(t *testing.T) {
 	if e = app.SQLite.CreateSession(ctx, auth.Hash("fixture-session"), auth.Session{CSRF: "fixture-csrf", ExpiresAt: now.Add(time.Hour)}, now); e != nil {
 		t.Fatal(e)
 	}
+	// 作成系の操作は設定で指名した参謀のトークンだけが送れる。そのトークンは起動時に書き出し先へ用意される。
+	officerFile, e := os.ReadFile(filepath.Join(dir, "strategy-officer", "issue-desk-token"))
+	if e != nil {
+		t.Fatal("起動時に参謀のトークンを書き出していない", e)
+	}
+	officer := strings.TrimSpace(string(officerFile))
 	id := "11111111-1111-4111-8111-111111111111"
 	definition := map[string]any{"name": "new-project"}
 	record := map[string]any{"id": id, "status": "create_approved", "definition": definition, "approval": map[string]any{"fingerprint": projects.Fingerprint(definition)}, "revision": 1}
@@ -91,9 +97,11 @@ func TestOpenAppMissingProjectAdminKeepsIntakeAvailablePostgres(t *testing.T) {
 	} {
 		req := httptest.NewRequest(tc.method, "http://localhost:8787"+tc.path, strings.NewReader(`{}`))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.AddCookie(&http.Cookie{Name: "desk_session", Value: "fixture-session"})
-		req.Header.Set("Origin", "http://localhost:8787")
-		req.Header.Set("X-CSRF-Token", "fixture-csrf")
+		if tc.method == "POST" {
+			req.Header.Set("Authorization", "Bearer "+officer)
+		} else {
+			req.AddCookie(&http.Cookie{Name: "desk_session", Value: "fixture-session"})
+		}
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
 		app.Mux.ServeHTTP(res, req)

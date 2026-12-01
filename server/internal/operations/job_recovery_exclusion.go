@@ -2,6 +2,7 @@ package operations
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"issue-desk-intake/server/internal/fleet"
@@ -129,6 +130,10 @@ func (r *JobRecovery) recoveryContext(ctx context.Context) (map[string]bool, map
 }
 
 func (r *JobRecovery) recoveryExcluded(ctx context.Context, j *jobs.Job, cause string, configured, waits, abandoned map[string]bool, runLimit int64) (bool, error) {
+	return r.recoveryExcludedTx(ctx, j, cause, configured, waits, abandoned, runLimit, nil)
+}
+
+func (r *JobRecovery) recoveryExcludedTx(ctx context.Context, j *jobs.Job, cause string, configured, waits, abandoned map[string]bool, runLimit int64, tx *sql.Tx) (bool, error) {
 	if j.Status == "held" && j.HoldReason != nil && *j.HoldReason == "review_held" && recoveryReviewLimitReached(j.View, r.ReviewLimit) {
 		return true, nil
 	}
@@ -148,12 +153,22 @@ func (r *JobRecovery) recoveryExcluded(ctx context.Context, j *jobs.Job, cause s
 	}
 	if j.LeaseHost != nil {
 		var stop bool
-		err := r.Service.PostgreSQL.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_commands WHERE target_host=$1 AND repo=$2 AND issue=$3 AND kind='stop' AND status IN ('queued','acked'))`, *j.LeaseHost, j.Repo, j.Issue).Scan(&stop)
+		var err error
+		if tx != nil {
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_commands WHERE target_host=$1 AND repo=$2 AND issue=$3 AND kind='stop' AND status IN ('queued','acked'))`, *j.LeaseHost, j.Repo, j.Issue).Scan(&stop)
+		} else {
+			err = r.Service.PostgreSQL.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_commands WHERE target_host=$1 AND repo=$2 AND issue=$3 AND kind='stop' AND status IN ('queued','acked'))`, *j.LeaseHost, j.Repo, j.Issue).Scan(&stop)
+		}
 		if err != nil || stop {
 			return stop, err
 		}
 	}
-	usage, err := jobs.RecoveryUsageReason(ctx, r.Service.PostgreSQL, j, jobs.ControlOptions{UsageLimit: r.UsageLimit, UsageWeights: r.UsageWeights})
+	options := jobs.ControlOptions{UsageLimit: r.UsageLimit, UsageWeights: r.UsageWeights}
+	if tx != nil {
+		usage := jobs.RecoveryUsageReasonTx(ctx, tx, j, options)
+		return usage != "" || abandoned[fmt.Sprintf("%s#%d:%s", j.Repo, j.Issue, cause)], nil
+	}
+	usage, err := jobs.RecoveryUsageReason(ctx, r.Service.PostgreSQL, j, options)
 	if err != nil {
 		return false, err
 	}

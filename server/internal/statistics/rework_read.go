@@ -32,20 +32,24 @@ func ReworkQuery(values url.Values, now time.Time, repositories []string) (strin
 	if end == "" {
 		end = now.In(JST).Format("2006-01-02")
 	}
-	to, e := time.ParseInLocation("2006-01-02", end, JST)
-	if e != nil || to.Format("2006-01-02") != end {
-		return "", Period{}, contract.NewProblem(400, "期間は実在するYYYY-MM-DDで指定してください。", "")
-	}
 	start := values.Get("from")
 	if start == "" {
+		// Preserve the inclusive 14-calendar-day default, even for a timed end.
+		endDay := end
+		if len(endDay) == 16 {
+			endDay = endDay[:10]
+		}
+		to, err := time.ParseInLocation("2006-01-02", endDay, JST)
+		if err != nil || to.Format("2006-01-02") != endDay {
+			return "", Period{}, contract.NewProblem(400, "期間の形式が不正です。", "")
+		}
 		start = to.Add(-13 * 24 * time.Hour).Format("2006-01-02")
 	}
-	from, e := time.ParseInLocation("2006-01-02", start, JST)
-	to = to.Add(24 * time.Hour)
-	if e != nil || from.Format("2006-01-02") != start || !from.Before(to) || to.Sub(from) > 92*24*time.Hour {
-		return "", Period{}, contract.NewProblem(400, "期間は開始日から終了日を含め1〜92日です。", "")
+	q, err := Parse(url.Values{"from": {start}, "to": {end}}, now, nil)
+	if err != nil {
+		return "", Period{}, err
 	}
-	return project, Period{From: from, To: to}, nil
+	return project, q.After, nil
 }
 func readJSONRows(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]AccountRecord, error) {
 	rows, e := tx.QueryContext(ctx, query, args...)
@@ -138,7 +142,7 @@ func (s *Service) reworkBreakdown(ctx context.Context, values url.Values, reposi
 	if e != nil {
 		return nil, e
 	}
-	result := AccountRecord{"project": project, "fromDate": period.From.In(JST).Format("2006-01-02"), "toDate": period.To.Add(-time.Millisecond).In(JST).Format("2006-01-02"), "breakdown": nil, "implementation": nil}
+	result := AccountRecord{"project": project, "fromDate": period.From.In(JST).Format("2006-01-02"), "toDate": period.To.Add(-time.Millisecond).In(JST).Format("2006-01-02"), "from": ISO(period.From), "to": ISO(period.To), "breakdown": nil, "implementation": nil}
 	unavailable := func(reason string) (any, error) {
 		if !full {
 			return nil, fmt.Errorf("%s", reason)

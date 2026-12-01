@@ -2,6 +2,7 @@ package projects
 
 import (
 	"context"
+	"issue-desk-intake/server/internal/contract"
 	"time"
 )
 
@@ -13,7 +14,16 @@ func (s *Service) RunRecovery(ctx context.Context) error {
 
 func (s *Service) runRecovery(ctx context.Context, closeOnCancel bool, ready func()) error {
 	if e := s.Recover(ctx); e != nil {
-		return e
+		if ctx.Err() != nil {
+			if closeOnCancel {
+				s.Close()
+			}
+			return nil
+		}
+		if s.ctx.Err() != nil {
+			return nil
+		}
+		contract.LogFailure("プロジェクトの周期復旧", e)
 	}
 	if ready != nil {
 		ready()
@@ -31,7 +41,16 @@ func (s *Service) runRecovery(ctx context.Context, closeOnCancel bool, ready fun
 			return nil
 		case <-ticker.C:
 			if e := s.Recover(ctx); e != nil {
-				return e
+				if ctx.Err() != nil {
+					if closeOnCancel {
+						s.Close()
+					}
+					return nil
+				}
+				if s.ctx.Err() != nil {
+					return nil
+				}
+				contract.LogFailure("プロジェクトの周期復旧", e)
 			}
 		}
 	}

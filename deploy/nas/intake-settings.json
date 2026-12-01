@@ -1,5 +1,7 @@
 {
   "projectCreation": {
-    "owner": "mofua-suki"
+    "owner": "mofua-suki",
+    "strategyOfficer": "strategy-officer",
+    "strategyOfficerCredentialFile": "/strategy-officer/issue-desk-token"
   }
 }

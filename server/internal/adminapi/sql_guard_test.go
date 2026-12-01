@@ -23,6 +23,14 @@ const (
 	pragmaLine    = "\trows, e := s.AppDB.QueryContext(ctx, statement)"
 )
 
+// tokenDeletions are the only deletions in tokens.go: removing a delegation, and the
+// strategy officer's revocation of a token with its delegation (revokeToken).
+var tokenDeletions = map[string]bool{
+	tokenDeletion: true,
+	"\tif _, e = tx.ExecContext(r.Context(), bindSQL(\"DELETE FROM api_token_grants WHERE token_id=?\"), id); e != nil {": true,
+	"\tif _, e = tx.ExecContext(r.Context(), bindSQL(\"DELETE FROM api_tokens WHERE id=?\"), id); e != nil {":             true,
+}
+
 func TestSQLGuard(t *testing.T) {
 	forbidden := regexp.MustCompile(`(?i)\b(INSERT\s+OR\s+IGNORE|rowid|BLOB|AUTOINCREMENT|json_extract|COLLATE|PRAGMA)\b`)
 	destructive := regexp.MustCompile(`(?i)\b(DELETE|DROP|TRUNCATE)\b`)
@@ -31,18 +39,23 @@ func TestSQLGuard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deletions := 0
+		deletions := map[string]int{}
 		for _, line := range strings.Split(string(raw), "\n") {
 			if destructive.MatchString(line) {
-				if name == "tokens.go" && line == tokenDeletion {
-					deletions++
+				if name == "tokens.go" && tokenDeletions[line] {
+					deletions[line]++
 				} else {
 					t.Errorf("%s: 許可されていない削除文の追加・変更: %s", name, line)
 				}
 			}
 		}
-		if want := map[bool]int{true: 1, false: 0}[name == "tokens.go"]; deletions != want {
-			t.Errorf("%s: 削除行 %d、期待 %d", name, deletions, want)
+		// Each allowed deletion appears exactly once, so a copy of one cannot hide another.
+		if name == "tokens.go" {
+			for line := range tokenDeletions {
+				if deletions[line] != 1 {
+					t.Errorf("%s: 許可した削除行が %d 回（期待 1）: %s", name, deletions[line], line)
+				}
+			}
 		}
 		fs := token.NewFileSet()
 		f, err := parser.ParseFile(fs, name, raw, 0)

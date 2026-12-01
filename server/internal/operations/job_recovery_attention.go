@@ -3,6 +3,7 @@ package operations
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -79,7 +80,7 @@ func (s *Service) currentRecoveryJob(ctx context.Context, row RecoveryRecord, ca
 	job := jobs.Job{Repo: row.Repo, Issue: row.Issue}
 	var raw []byte
 	err := s.PostgreSQL.QueryRowContext(ctx, `SELECT id,title,kind,status,hold_reason,generation,result FROM jobs WHERE repo=$1 AND issue=$2`, row.Repo, row.Issue).Scan(&job.ID, &job.Title, &job.Kind, &job.Status, &job.HoldReason, &job.Generation, &raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return jobs.Job{}, false, nil
 	}
 	if err != nil {

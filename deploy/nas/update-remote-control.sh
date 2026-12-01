@@ -1,6 +1,6 @@
 # deploy/nas/update.sh が . で読み込む: remote-control の起動定義（deploy/nas/claude-rc@.service）と許可一覧
-# （deploy/nas/remote-control-settings.json）を NAS の本体のホームへ配る（docs/chat-deploy.md の
-# 「NAS の remote-control の起動定義と許可一覧」）。単独では実行しない。定義だけで、読み込んでも何もしない。
+# （deploy/nas/remote-control-settings.json）を NAS の本体のホームへ配る（docs/chat-operations.md の
+# 「Skill・指示・フック」）。単独では実行しない。定義だけで、読み込んでも何もしない。
 # update.sh の say・plan・DIR・DRY_RUN を使う。
 #
 # - ~/.config/systemd/user/claude-rc@.service が既にあるホストだけで働く。無ければ何も書かず、何も出さない。

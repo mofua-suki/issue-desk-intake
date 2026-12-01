@@ -21,6 +21,18 @@ export interface HostHold {
   syscall?: string;
   path?: string;
 }
+export interface HostIntakeHoldReason {
+  kind?: string;
+  since?: string;
+  detail?: string;
+  provider?: string;
+  until?: string;
+  source?: string;
+  limitKind?: string;
+}
+interface HostIntakeHold {
+  reasons?: HostIntakeHoldReason[];
+}
 interface HostActivity {
   phase?: { name?: string; project?: string; issue?: number; at?: string };
   skip?: { reason?: string; at?: string };
@@ -58,6 +70,8 @@ export interface Host {
   protocol?: number;
   config?: string;
   drain?: { until?: string; indefinite?: boolean };
+  intakeHold?: HostIntakeHold | null;
+  intakeHoldVersion?: number | null;
   environmentHold?: HostHold;
   driftHold?: { current?: string; desired?: string; since?: string };
   activity?: HostActivity;

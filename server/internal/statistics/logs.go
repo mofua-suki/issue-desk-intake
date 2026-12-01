@@ -3,6 +3,7 @@ package statistics
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,7 +72,7 @@ func (s *Service) logs(ctx context.Context) ([]logLine, bool, time.Time, error) 
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].At.Before(lines[j].At) })
 	var heartbeat sql.NullTime
 	e = s.DB.QueryRowContext(ctx, "SELECT heartbeat_at FROM hosts WHERE host='nas'").Scan(&heartbeat)
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return nil, false, time.Time{}, e
 	}
 	alive := heartbeat.Valid && !heartbeat.Time.Before(now.Add(-15*time.Minute))

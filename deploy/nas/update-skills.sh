@@ -1,4 +1,4 @@
-# NASの更新処理からsourceし、chat-deploy.jsonで指定したSkill・常設指示・フックを配る。
+# NASの更新処理からsourceし、chat-deploy.jsonで指定したSkill・フックを配り、共通設定に残る常設指示の目印の範囲を消す。
 # 内容が違うときだけ原子的に置き換え、配布先だけにあるファイルは消さない。
 # NASのNode launcherは受付イメージのNodeを使う。UbuntuはホストNode24を使う。Server本体は起動しない。
 # say・plan・NL・DIR・DRY_RUNを受け取る。失敗は固定の理由で報告し更新の終了状態を変えない。
@@ -305,7 +305,7 @@ skills_listed() {
     done
   fi
   if [ "$DRY_RUN" = 1 ]; then
-    plan "予定（最後に）: $SKILLS_LIST の Skill を $HOME/.claude/skills・$HOME/.codex/skills へ配り、$HOME/.issue-desk/node を置き、scripts/chat-stop-hook.ts を $HOME/.claude/hooks/chat-stop-hook.ts へ配り、scripts/guard-gitea.sh を $HOME/.claude/hooks/guard-gitea.sh へ配り、$CI_SOURCE を $HOME/.claude/CLAUDE.md・$HOME/.codex/AGENTS.md の目印の範囲へ配る（内容が同じなら書かない）${SK_ERROR:+。今の一覧では配れません: $SK_ERROR}${SK_SKIPPED:+。飛ばす項目: $SK_SKIPPED}"
+    plan "予定（最後に）: $SKILLS_LIST の Skill を $HOME/.claude/skills・$HOME/.codex/skills へ配り、$HOME/.issue-desk/node を置き、scripts/chat-stop-hook.ts を $HOME/.claude/hooks/chat-stop-hook.ts へ配り、scripts/guard-gitea.sh を $HOME/.claude/hooks/guard-gitea.sh へ配り、$HOME/.claude/CLAUDE.md・$HOME/.codex/AGENTS.md に残る常設の指示の目印の範囲があれば消す${SK_ERROR:+。今の一覧では配れません: $SK_ERROR}${SK_SKIPPED:+。飛ばす項目: $SK_SKIPPED}"
     return 0
   fi
   SK_CREATED=0

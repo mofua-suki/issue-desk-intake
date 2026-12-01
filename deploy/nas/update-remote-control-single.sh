@@ -1,5 +1,5 @@
 # deploy/nas/update.sh が . で読み込む: NAS の remote-control をシステムごとに1つ（代表 claude-rc@issue-desk-intake と
-# RC_KEEP の各システム）にそろえる（docs/chat-operations.md の「Remote Control は NAS にシステムごとに1つ」）。単独では実行しない。定義だけで、読み込んでも何もしない。
+# RC_KEEP の各システム）にそろえる（docs/chat-operations.md の「Skill・指示・フック」）。単独では実行しない。定義だけで、読み込んでも何もしない。
 # update.sh の say・plan・DRY_RUN と、update-remote-control.sh の remote_control_env・remote_control_wait を使う。
 #
 # - ~/.config/systemd/user/claude-rc@.service と ~/rc/issue-desk-intake（リンクでないフォルダー）があるホストだけで働く。
@@ -12,7 +12,8 @@
 #   信頼済み・有効にして起動する。フォルダーが無い・起動しないときは1行出し、ほかの窓口の停止は見送る。
 
 RC_PRIMARY=issue-desk-intake
-RC_KEEP='issue-desk-worker demo-image-generator image-review-client'
+# strategy-officer は参謀の窓口。issue-desk の相談先ではないので Codex の相談用フォルダーは作らない（update-consultations.sh）。
+RC_KEEP='issue-desk-worker demo-image-generator image-review-client second-opinion strategy-officer'
 
 # 代表のフォルダーを信頼済みにする。書いた・変わらないは 0、触れなかったは 1。
 remote_control_single_trust() {

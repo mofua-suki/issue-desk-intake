@@ -207,7 +207,7 @@ func (s *Store) executionMergedHead(ctx context.Context, current *Job, report Re
 	}
 	object := func(value any) map[string]any { v, _ := value.(map[string]any); return v }
 	source, target := object(pull["head"]), object(pull["base"])
-	branchMatches := current.Branch == nil || source["ref"] == *current.Branch
+	branchMatches := current.Branch == nil || contract.PullHeadIs(source, *number, *current.Branch)
 	return pull["merged"] == true && pull["merge_commit_sha"] == head && source["sha"] == tested && branchMatches && object(source["repo"])["full_name"] == current.Repo && object(target["repo"])["full_name"] == current.Repo, nil
 }
 

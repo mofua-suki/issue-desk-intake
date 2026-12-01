@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 test(
-  'NAS prepares the same four consultation projects for Codex and routes image consultations in both clients',
+  'NAS prepares the same five consultation projects for Codex and routes image consultations in both clients',
   { skip: process.platform === 'win32' },
   (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nas-consultations-'));
@@ -53,6 +53,7 @@ test(
       'image-review-client',
       'issue-desk-intake',
       'issue-desk-worker',
+      'second-opinion',
     ]);
     for (const name of fs.readdirSync(root)) {
       assert.deepEqual(fs.readdirSync(path.join(root, name)), ['AGENTS.md']);

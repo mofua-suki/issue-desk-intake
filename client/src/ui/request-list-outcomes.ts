@@ -17,8 +17,7 @@ import type {
 // 相談画面の難易度の行（client/src/ui/request-list-rows.js）も使うのでここに置く。import するのは client/src/ui/request-list-stats.js だけ。
 import { jstTime } from './request-list-stats.js';
 
-// --- 相談の難易度（server/src/intake-tiers.mjs。Issue #430） ----------------------------------------------------------
-// 表示名は server/src/intake-tiers.mjs の tierNames・tierSourceNames と同じ。
+// --- 相談の難易度（Issue #430） ----------------------------------------------------------
 export const tierNames: Record<string, string> = {
   light: '低',
   standard: '中',
@@ -39,10 +38,7 @@ export const pendingTierLevelText = '高（始めの判定の廃止前に保存�
 export const pendingTierSettingText = '難易度「高」の設定で続けます';
 export const pendingTierReasonText =
   '始めの判定を廃止したため、難易度「高」で続けます';
-// --- 相談の難易度と結末（Issue #433。組み立ては server/src/intake-tiers.mjs の tierReport） ------------------------------
-// 画面と docs/intake.md『Consultation plus implementation totals』で同じ定義を示す。表示名は server/src/intake-tiers.mjs の tierOutcomeNames と同じ。
-// 「結末」「履歴が無いときの扱い」の文は docs/intake-tiers.md『Raising the tier during a consultation』にも同じ文で載せ、固定テスト
-// （server/test/tier-outcome-notes.test.mjs）で照合する（Issue #438）。
+// --- 相談の難易度と結末（Issue #433。組み立ては server/internal/statistics/tier.go の Tiers） ------------------------------
 export const tierOutcomeNames: Record<string, string> = {
   passed: 'そのまま通った',
   review_held: 'レビュー保留',
@@ -87,7 +83,7 @@ export const tierOutcomeHeaders = [
   '結末',
   '往復／費用の目安',
 ];
-// 表の1行（server/src/intake-tiers.mjs の tierReport の rows の1件）。
+// 表の1行（server/internal/statistics/tier.go の Tiers の rows の1件）。
 export function tierOutcomeCells(
   r: TierOutcomeRow,
   projects: readonly unknown[] = [],
@@ -131,8 +127,8 @@ export function tierOutcomeCells(
     }${Number.isSafeInteger(r.usage?.count) ? `（${r.usage?.count}件）` : ''}`,
   ];
 }
-// --- フォローアップの実績（Issue #486。集計は server/src/followup-stats.mjs） ----------------------------------------
-// 画面と docs/followup-proposals.md『Follow-up Statistics』で同じ定義を示す。結末の区分と表示名は
+// --- フォローアップの実績（Issue #486。集計は server/internal/statistics/tier.go の Followups） ----------------------------------------
+// 結末の区分と表示名は
 // 相談の難易度と結末（tierOutcomeNames）と同じ。種類の表示名は shared/src/proposal-comment.ts の proposalKinds と同じ。
 export const followupKindNames: Record<string, string> = {
   followup: 'レビュー由来のフォローアップ',
@@ -234,7 +230,7 @@ export const followupRowHeaders = [
   '期間',
   '結末',
 ];
-// 行の一覧の1行（server/src/followup-stats.mjs の rows の1件）。
+// 行の一覧の1行（server/internal/statistics/tier.go の Followups の rows の1件）。
 export function followupRowCells(
   r: FollowupRow,
   projects: readonly unknown[] = [],
@@ -256,7 +252,6 @@ export function followupRowCells(
   ];
 }
 // --- AIのモデルの一時的な切り替え（API は server/internal/httpapi/model_routes.go。Issue #442・#443） ----------------------
-// 表示名は監視（issue-desk-worker）の shared/src/model-overrides.mjs の overrideStepNames・overrideScopeNote と同じ。
 export const overrideStepNames: Record<string, string> = {
   intake: '受付の相談',
   review: '独立レビュー',
@@ -265,6 +260,7 @@ export const overrideStepNames: Record<string, string> = {
 export const overrideProviderNames: Record<string, string> = {
   codex: 'Codex',
   claude: 'Claude',
+  antigravity: 'Antigravity',
 };
 // 受付が返す note が無い古い受付のときだけ使う。
 export const overrideScopeNote =
@@ -304,11 +300,55 @@ export function overrideDefaultRows(step: string, defaults: ModelDefaults) {
   if (step === 'review' && d.mode === 'opposite')
     return [
       [
-        '今の設定',
+        '受付設定（PC・旧Worker・実行中のジョブでは異なる場合があります）',
         '実装の反対側（Issueごとに、実装した実行先と異なる実行先でレビュー）',
       ],
       ['Claudeで実装したIssue', overrideSettingText(d.opposite?.claude)],
       ['Codexで実装したIssue', overrideSettingText(d.opposite?.codex)],
+      ...(d.opposite?.antigravity
+        ? [
+            [
+              'Antigravityで実装したIssue',
+              overrideSettingText(d.opposite.antigravity),
+            ],
+          ]
+        : []),
+      ...['light', 'standard', 'heavy'].flatMap((level) => {
+        const tier = d.oppositeTiers?.[level];
+        return tier
+          ? [
+              [
+                `${tierName(level)}・Claudeで実装`,
+                overrideSettingText(tier.claude),
+              ],
+              [
+                `${tierName(level)}・Codexで実装`,
+                overrideSettingText(tier.codex),
+              ],
+              ...(tier.antigravity
+                ? [
+                    [
+                      `${tierName(level)}・Antigravityで実装`,
+                      overrideSettingText(tier.antigravity),
+                    ],
+                  ]
+                : []),
+            ]
+          : [];
+      }),
+    ];
+  if (step === 'review')
+    return [
+      [
+        '受付設定（PC・旧Worker・実行中のジョブでは異なる場合があります）',
+        overrideSettingText(d),
+      ],
+      ...['light', 'standard', 'heavy']
+        .filter((level) => d.tiers?.[level])
+        .map((level) => [
+          `${tierName(level)}のレビュー設定`,
+          overrideSettingText(d.tiers?.[level]),
+        ]),
     ];
   if (step !== 'intake' || !d.tiers)
     return [['今の設定', overrideSettingText(d)]];

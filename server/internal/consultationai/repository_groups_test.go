@@ -98,38 +98,7 @@ func TestRepositoryGroupsConsultation(t *testing.T) {
 			}
 		}
 	})
-	t.Run("Turn", func(t *testing.T) {
-		for _, parent := range []string{"owner/a", "owner/b"} {
-			var input string
-			s, d := testService(t, func(_ context.Context, request ai.Request) (ai.Answer, error) {
-				input = request.Input
-				value := reply()
-				value["ready"], value["title"], value["body"], value["questions"] = true, "題名", "実装内容", []any{}
-				value["reviewedFiles"] = []any{parent + ":README.md"}
-				return measuredAnswer(value), nil
-			})
-			fixture, _, _ := groupFixture(t, parent, "")
-			s.options.Gitea = fixture.options.Gitea
-			original := s.options.Config
-			s.options.Config = func(ctx context.Context) (map[string]any, error) {
-				config, err := original(ctx)
-				config["repositories"] = []any{Record{"name": "owner/a"}, Record{"name": "owner/b"}}
-				fleet.Object(config["assignments"])["repositoryGroups"] = [][]string{{"owner/a", "owner/b"}}
-				return config, err
-			}
-			d["project"] = parent
-			result, err := s.Turn(context.Background(), d)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result["ready"] != false || len(fleet.Elements(result["questions"])) == 0 {
-				t.Fatalf("Turn accepted incomplete group: %v", result)
-			}
-			if !strings.Contains(input, `"repositoryGroup":["owner/a","owner/b"]`) || !strings.Contains(input, "fixed repository body owner/a") || !strings.Contains(input, "fixed repository body owner/b") {
-				t.Fatalf("group documents not delivered: %s", input)
-			}
-		}
-	})
+
 	for _, parent := range []string{"owner/a", "owner/b"} {
 		t.Run(parent, func(t *testing.T) {
 			s, d, m := groupFixture(t, parent, "")
@@ -174,6 +143,42 @@ func TestRepositoryGroupsConsultation(t *testing.T) {
 		t.Fatal("ungrouped behavior changed")
 	}
 }
+func TestInstructionsForbidApprovalRecordInReason(t *testing.T) {
+	for _, parent := range []string{"owner/a", "owner/b"} {
+		var input string
+		s, d := testService(t, func(_ context.Context, request ai.Request) (ai.Answer, error) {
+			input = request.Input
+			value := reply()
+			value["ready"], value["title"], value["body"], value["questions"] = true, "題名", "実装内容", []any{}
+			value["reviewedFiles"] = []any{parent + ":README.md"}
+			return measuredAnswer(value), nil
+		})
+		fixture, _, _ := groupFixture(t, parent, "")
+		s.options.Gitea = fixture.options.Gitea
+		original := s.options.Config
+		s.options.Config = func(ctx context.Context) (map[string]any, error) {
+			config, err := original(ctx)
+			config["repositories"] = []any{Record{"name": "owner/a"}, Record{"name": "owner/b"}}
+			fleet.Object(config["assignments"])["repositoryGroups"] = [][]string{{"owner/a", "owner/b"}}
+			return config, err
+		}
+		d["project"] = parent
+		result, err := s.Turn(context.Background(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result["ready"] != false || len(fleet.Elements(result["questions"])) == 0 {
+			t.Fatalf("Turn accepted incomplete group: %v", result)
+		}
+		if !strings.Contains(input, "了承の記録（日時・発言）を reason・scopes に書かないでください。記録は受付が別に保存します。") {
+			t.Fatal("了承の記録を記載しない固定指示が送信されていない")
+		}
+		if !strings.Contains(input, `"repositoryGroup":["owner/a","owner/b"]`) || !strings.Contains(input, "fixed repository body owner/a") || !strings.Contains(input, "fixed repository body owner/b") {
+			t.Fatalf("group documents not delivered: %s", input)
+		}
+	}
+}
+
 func TestRepositoryGroupsConsultationCoverage(t *testing.T) {
 	s, d, m := groupFixture(t, "owner/a", "")
 	groupRead(t, m, "owner/a")
@@ -343,5 +348,85 @@ func TestRepositoryGroupsConsultationApproval(t *testing.T) {
 	}
 	if changed["ready"] != false {
 		t.Fatal("changed external scope reused consent")
+	}
+}
+
+func approvedGroupForNoteTest(t *testing.T) (*Service, Record, *materials, string) {
+	t.Helper()
+	s, d, m := groupFixture(t, "owner/a", "")
+	groupRead(t, m, "owner/a")
+	first := groupReady()
+	first["splitIssues"] = []any{Record{"project": "owner/a"}}
+	fleet.Object(first["crossProject"])["scopes"] = []any{Record{"project": "owner/a", "scope": "API変更"}, Record{"project": "owner/b", "scope": "除外: 対応不要の条件"}}
+	if err := s.crossApproval(context.Background(), d, first, m); err != nil {
+		t.Fatal(err)
+	}
+	fp := fleet.Text(fleet.Object(first["crossProposal"])["fingerprint"])
+	d["messages"] = []any{Record{"role": "assistant", "crossProposal": fp}, Record{"role": "user", "id": "yes", "text": "了承します", "groupExceptionApproval": Record{"fingerprint": fp, "via": "screen"}}}
+	next := groupReady()
+	next["splitIssues"] = first["splitIssues"]
+	fleet.Object(next["crossProject"])["scopes"] = fleet.Object(first["crossProject"])["scopes"]
+	fleet.Object(next["crossProject"])["approvalMessageId"] = "yes"
+	if err := s.crossApproval(context.Background(), d, next, m); err != nil {
+		t.Fatal(err)
+	}
+	if next["ready"] != true || fleet.Object(next["crossProposal"])["approved"] != true {
+		t.Fatalf("approval not saved: %v", next)
+	}
+	return s, d, m, fp
+}
+
+func TestGroupApprovalSurvivesApprovalNote(t *testing.T) {
+	for _, field := range []string{"reason", "scope"} {
+		t.Run(field, func(t *testing.T) {
+			s, d, m, fp := approvedGroupForNoteTest(t)
+			next := groupReady()
+			next["splitIssues"] = []any{Record{"project": "owner/a"}}
+			cross := fleet.Object(next["crossProject"])
+			cross["scopes"] = []any{Record{"project": "owner/a", "scope": "API変更"}, Record{"project": "owner/b", "scope": "除外: 対応不要の条件"}}
+			note := " 利用者が了承済み（2026-11-25T20:43:53.738Z）"
+			if field == "reason" {
+				cross["reason"] = fleet.Text(cross["reason"]) + note
+			} else {
+				fleet.Object(fleet.Elements(cross["scopes"])[1])["scope"] = "除外: 対応不要の条件" + note
+			}
+			if err := s.crossApproval(context.Background(), d, next, m); err != nil {
+				t.Fatal(err)
+			}
+			proposal := fleet.Object(next["crossProposal"])
+			if proposal["fingerprint"] != fp || proposal["approved"] != true || next["ready"] != true || len(fleet.Elements(next["questions"])) != 0 || proposal["reason"] != "契約を整合する" {
+				t.Fatalf("approval lost: %v", next)
+			}
+		})
+	}
+}
+
+func TestGroupApprovalAsksAgainOnScopeChange(t *testing.T) {
+	for _, change := range []string{"condition", "scope", "reason", "target"} {
+		t.Run(change, func(t *testing.T) {
+			s, d, m, fp := approvedGroupForNoteTest(t)
+			next := groupReady()
+			next["splitIssues"] = []any{Record{"project": "owner/a"}}
+			cross := fleet.Object(next["crossProject"])
+			scopes := []any{Record{"project": "owner/a", "scope": "API変更"}, Record{"project": "owner/b", "scope": "除外: 対応不要の条件"}}
+			switch change {
+			case "condition":
+				fleet.Object(scopes[1])["scope"] = "除外: 別の条件"
+			case "scope":
+				fleet.Object(scopes[0])["scope"] = "APIと画面の変更"
+			case "reason":
+				cross["reason"] = "別の理由"
+			case "target":
+				scopes = append(scopes, Record{"project": "owner/c", "scope": "追加のテスト"})
+				next["splitIssues"] = append(fleet.Elements(next["splitIssues"]), Record{"project": "owner/c"})
+			}
+			cross["scopes"] = scopes
+			if err := s.crossApproval(context.Background(), d, next, m); err != nil {
+				t.Fatal(err)
+			}
+			if fleet.Object(next["crossProposal"])["fingerprint"] == fp || next["ready"] != false || fleet.Object(next["crossProposal"])["approved"] != false || len(fleet.Elements(next["questions"])) == 0 {
+				t.Fatalf("changed proposal accepted: %v", next)
+			}
+		})
 	}
 }

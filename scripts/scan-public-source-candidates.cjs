@@ -261,7 +261,13 @@ function main(configFile, jobsFile, output) {
         !safeFile(record).equals(evidenceBytes)
       )
         throw Error();
-      snapshots.push({ record, evidenceBytes, tree, treeSha256: e.treeSha256 });
+      snapshots.push({
+        target,
+        record,
+        evidenceBytes,
+        tree,
+        treeSha256: e.treeSha256,
+      });
     }
     for (const s of snapshots)
       if (
@@ -275,6 +281,33 @@ function main(configFile, jobsFile, output) {
       !fs.readFileSync(jobsFile).equals(jobsBytes)
     )
       throw Error();
+    const created = [];
+    try {
+      for (const s of snapshots) {
+        if (!s.tree) continue;
+        const file = path.join(output, s.target + '.scan.json');
+        const fd = fs.openSync(file, 'wx', 0o600);
+        created.push(file);
+        try {
+          fs.fchmodSync(fd, 0o600);
+          fs.writeFileSync(
+            fd,
+            JSON.stringify({
+              target: s.target,
+              status: 'clean',
+              image: IMAGE,
+              treeSha256: s.treeSha256,
+              candidateSha256: digest(s.evidenceBytes),
+            }) + '\n',
+          );
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+    } catch (err) {
+      for (const file of created) fs.unlinkSync(file);
+      throw err;
+    }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

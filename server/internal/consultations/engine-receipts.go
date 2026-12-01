@@ -237,11 +237,11 @@ const legacyReceiptTierReason = "難易度の指定を必須にする前に受�
 
 func (s *Service) createReceiptDraft(ctx context.Context, input Record, p auth.Principal) (Record, error) {
 	if input["tier"] != nil && input["tier"] != "" {
-		return s.CreateDraft(ctx, input, p, true)
+		return s.createDraft(ctx, input, p, true, true)
 	}
 	legacy := clone(input)
 	legacy["tier"] = "heavy"
-	d, err := s.CreateDraft(ctx, legacy, p, true)
+	d, err := s.createDraft(ctx, legacy, p, true, true)
 	if err != nil || d == nil || d["requestedTier"] != "heavy" || record(d["tier"])["source"] != "user" {
 		return d, err
 	}

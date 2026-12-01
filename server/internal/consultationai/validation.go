@@ -75,6 +75,13 @@ func controllerQuestion(answer Record, question, reason string) {
 	reasons := append([]any{}, fleet.Elements(answer["questionReasons"])...)
 	answer["questionReasons"] = append(reasons, Record{"question": question, "reason": reason, "controller": true})
 }
+
+type groupScopeError struct{ project string }
+
+func (e *groupScopeError) Error() string {
+	return "組の対象 " + e.project + " に対象範囲が必要です"
+}
+
 func (s *Service) crossApproval(ctx context.Context, d, answer Record, m *materials) error {
 	parent := fleet.Text(d["project"])
 	targets := map[string]bool{}
@@ -89,6 +96,24 @@ func (s *Service) crossApproval(ctx context.Context, d, answer Record, m *materi
 		targets[parent] = true
 	}
 	cross := fleet.Object(answer["crossProject"])
+	// Work on a copy: the AI response is also retained for other processing.
+	cleanCross := Record{}
+	for key, value := range cross {
+		cleanCross[key] = value
+	}
+	cleanCross["reason"] = withoutApprovalRecord(fleet.Text(cross["reason"]))
+	cleanScopes := []any{}
+	for _, raw := range fleet.Elements(cross["scopes"]) {
+		entry := fleet.Object(raw)
+		clean := Record{}
+		for key, value := range entry {
+			clean[key] = value
+		}
+		clean["scope"] = withoutApprovalRecord(fleet.Text(entry["scope"]))
+		cleanScopes = append(cleanScopes, clean)
+	}
+	cleanCross["scopes"] = cleanScopes
+	cross = cleanCross
 	scopes, seen, exception, err := crossScopes(cross, m)
 	if err != nil {
 		return err
@@ -100,12 +125,20 @@ func (s *Service) crossApproval(ctx context.Context, d, answer Record, m *materi
 		return err
 	}
 	outside := false
+	orderedTargets := make([]string, 0, len(targets))
 	for target := range targets {
 		if !m.allowed[target] {
 			return errors.New("許可対象外のプロジェクトを提案しています")
 		}
+		orderedTargets = append(orderedTargets, target)
+	}
+	sort.Strings(orderedTargets)
+	for _, target := range orderedTargets {
 		outside = outside || target != parent
 		if target != parent && !seen[target] {
+			if len(m.group) > 0 {
+				return &groupScopeError{project: target}
+			}
 			return errors.New("分割先が明示した変更対象の集合にありません")
 		}
 	}
@@ -113,9 +146,9 @@ func (s *Service) crossApproval(ctx context.Context, d, answer Record, m *materi
 		return nil
 	}
 	if len(m.group) > 0 {
-		for target := range targets {
+		for _, target := range orderedTargets {
 			if !seen[target] {
-				return errors.New("組の変更対象すべてに対象範囲が必要です")
+				return &groupScopeError{project: target}
 			}
 		}
 	}

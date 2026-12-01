@@ -27,7 +27,7 @@ func TestReviewNotesHandoffAndIncompleteTokens(t *testing.T) {
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	lines := []logLine{{base, "起動 monitor"}, {base.Add(time.Second), "レビュー保留 o/r#1: 自動差し戻し 1/2"}, {base.Add(2 * time.Second), "マージ完了 o/r#1 url"}, {base.Add(3 * time.Second), "引き渡しを受け取りました o/r#2: other"}, {base.Add(4 * time.Second), "マージ完了 o/r#2 url"}, {base.Add(5 * time.Second), "注意点を添付 o/r#1 30 bytes"}}
 	events := parseNotes(lines)
-	report := notesPeriod(events, base, Period{base, base.Add(time.Minute)}, "o/r", nil, nil)
+	report := notesPeriod(events, base, true, Period{base, base.Add(time.Minute)}, "o/r", nil, nil)
 	if report["reviewed"] != 2 || report["local"] != 1 || report["otherHost"] != 1 || report["returns"] != 1 || fleet.Object(report["notes"])["tokens"] != float64(10) {
 		t.Fatal(report)
 	}
@@ -37,5 +37,20 @@ func TestReviewNotesHandoffAndIncompleteTokens(t *testing.T) {
 	}
 	if value := notesTokens(map[string]any{"provider": "codex", "inputTokens": float64(0), "outputTokens": float64(0)}); value != float64(0) {
 		t.Fatal(value)
+	}
+}
+
+// 期間に監視の行が無ければ、古い行が残っていても0件ではなく記録なしとして返す。Go版の Worker は
+// runner.log の行を送らないので、「レビュー0件」という欠測が実数に見えていた。
+func TestReviewNotesWithoutLinesInPeriodAreMissing(t *testing.T) {
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	lines := []logLine{{base, "起動 monitor"}, {base.Add(time.Second), "レビュー保留 o/r#1: 自動差し戻し 1/2"}}
+	later := Period{base.Add(time.Hour), base.Add(2 * time.Hour)}
+	if logRecordedIn(lines, later) || !logRecordedIn(lines, Period{base, base.Add(time.Minute)}) {
+		t.Fatal("期間の行の有無を取り違えました")
+	}
+	report := notesPeriod(parseNotes(lines), base, logRecordedIn(lines, later), later, "o/r", nil, nil)
+	if report["reason"] == nil || report["reviewed"] != nil || report["returns"] != nil {
+		t.Fatal(report)
 	}
 }

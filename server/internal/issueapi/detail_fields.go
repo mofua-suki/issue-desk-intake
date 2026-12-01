@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/filing"
 	"issue-desk-intake/server/internal/fleet"
@@ -69,7 +70,7 @@ func (s *Service) commentImage(ctx context.Context, id, repo string, n int64, or
 	}
 	var raw, scope string
 	e := s.o.AppDB.QueryRowContext(ctx, bindSQL(`SELECT json,scope FROM images WHERE id=?`), id).Scan(&raw, &scope)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {

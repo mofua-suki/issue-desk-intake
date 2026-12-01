@@ -30,7 +30,7 @@ func (s *Service) cliAndChecks(ctx context.Context) ([]any, error) {
 	for _, r := range rows {
 		host := fleet.Text(r["host"])
 		if assigned[host] && fleet.Object(r["capabilities"])["workerTokenKind"] == "legacy" {
-			out = append(out, map[string]any{"id": "worker-token-" + host, "kind": "monitor", "status": "worker_token_legacy", "project": fleet.SystemProject, "host": host, "title": "従来トークンで監視しています（" + host + "）", "detail": "PC: " + host + "\n最新の生存報告では従来のGiteaトークンを使用しています。監視用アカウント以外の案コメントは拒否されます。\n管理者が監視用トークンを安全に配置し、監視を起動し直してください（skills/add-implementer-pc/SKILL.md の手順5）。監視用トークンで次の生存報告が届くと自動で消えます。\nmofua-suki を intake.proposalWriters に追加しないでください。"})
+			out = append(out, map[string]any{"id": "worker-token-" + host, "kind": "monitor", "status": "worker_token_legacy", "project": fleet.SystemProject, "host": host, "title": "従来トークンで監視しています（" + host + "）", "detail": "PC: " + host + "\n最新の生存報告では従来のGiteaトークンを使用しています。監視用アカウント以外の案コメントは拒否されます。\n管理者が監視用トークンを安全に配置し、監視を起動し直してください（skills/check-gitea-issues/SKILL.md の監視用Giteaトークンの配置）。監視用トークンで次の生存報告が届くと自動で消えます。\nmofua-suki を intake.proposalWriters に追加しないでください。"})
 		}
 		out = append(out, cliVersionAlerts(host, r)...)
 		if alert := s.hostCheckAlert(host, r); alert != nil {

@@ -407,13 +407,16 @@ func TestAcceptanceAfterCompletionApproval(t *testing.T) {
 		calls++
 		v := reply()
 		v["ready"], v["title"], v["body"], v["questions"], v["completionPlan"] = false, "題名", "## 受入条件\n- 不足", []any{q}, p.Record()
+		if r.RepairKind == "completion_readiness" || r.RepairKind == "acceptance" {
+			v["ready"], v["questions"] = true, []any{}
+		}
 		return measuredAnswer(v), nil
 	})
 	s.options.Reference = nil
 	d["completionPlan"], d["completionProposal"], d["questions"], d["questionReasons"] = p.Record(), p.Fingerprint(), first["questions"], first["questionReasons"]
 	d["messages"] = []any{Record{"role": "assistant", "completionProposal": p.Fingerprint(), "completionPlan": p.Record()}, Record{"id": "u", "role": "user", "text": "1-A", "at": "2026-11-07T10:00:00+09:00", "source": "screen-session"}}
 	out, err := s.Turn(context.Background(), d)
-	if err != nil || out["ready"] != false || len(fleet.Elements(out["questionReasons"])) == 0 || calls != 2 || !strings.Contains(fleet.Text(fleet.Object(fleet.Elements(out["questionReasons"])[0])["reason"]), "本文 2行") {
+	if err != nil || out["ready"] != false || len(fleet.Elements(out["questionReasons"])) == 0 || calls != 3 || !strings.Contains(fleet.Text(fleet.Object(fleet.Elements(out["questionReasons"])[0])["reason"]), "本文 2行") {
 		t.Fatal(calls, out, err)
 	}
 }

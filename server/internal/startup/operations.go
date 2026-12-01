@@ -18,7 +18,7 @@ func (a *App) startOperations() error {
 		track: func(ctx context.Context, source *operations.Service, notify func(context.Context, map[string]any) (map[string]any, error)) error {
 			tracker := operations.IssueTracking{Service: source, List: a.Jobs.List, ReadJob: a.Jobs.ByIssue, Pull: a.executionPull, ReadTarget: a.Issues.ReadIncidentTarget, Detail: func(ctx context.Context, repo string, issue int64) (map[string]any, error) {
 				return a.Issues.Detail(ctx, repo, issue, false, false)
-			}, PendingStop: func(ctx context.Context, job *jobs.Job) (bool, error) {
+			}, CloseState: a.Issues.CloseState, PendingStop: func(ctx context.Context, job *jobs.Job) (bool, error) {
 				if source.PostgreSQL == nil {
 					return false, errors.New("停止指示を照合できません")
 				}
@@ -44,7 +44,7 @@ func (a *App) startOperations() error {
 		},
 		sender: a.Filing,
 		notify: func(ctx context.Context, notice map[string]any) (map[string]any, error) {
-			result := adminapi.NotifyPhone(ctx, a.CurrentConfig().RuntimeDir, adminapi.PhoneNotice{Title: fleet.Text(notice["title"]), Body: fleet.Text(notice["body"]), URL: fleet.Text(notice["url"])}, nil)
+			result := adminapi.NotifyPhoneLogged(ctx, a.CurrentConfig().RuntimeDir, adminapi.PhoneNotice{Title: fleet.Text(notice["title"]), Body: fleet.Text(notice["body"]), URL: fleet.Text(notice["url"])}, nil, a.Log)
 			return map[string]any{"sent": result.Sent, "failed": result.Failed, "subscriptions": result.Subscriptions}, nil
 		},
 	})
@@ -105,11 +105,7 @@ func (a *App) startOperationsWith(d operationDependencies) error {
 			return errors.Join(err, ctx.Err())
 		}
 		slowErr := reconcileSlowIncidents(ctx, source, monitor.Actions, d.sender, d.answer, err == nil && sourcesChecked)
-		var trackErr error
-		if d.track != nil && ctx.Err() == nil {
-			trackErr = d.track(ctx, source, d.notify)
-		}
-		return errors.Join(err, slowErr, trackErr)
+		return errors.Join(err, slowErr)
 	})
 	register("recover-jobs", time.Minute, a.recoverJobs)
 	register("prerequisite-hold-observation", time.Minute, func(ctx context.Context) error {
@@ -120,5 +116,13 @@ func (a *App) startOperationsWith(d operationDependencies) error {
 		return current.ObservePrerequisiteHoldCycle(ctx)
 	})
 	a.registerUserWaitNotice(register, d)
+	register("stopped-work-observation", time.Minute, a.observeStoppedWork)
+	// 依頼の追跡は数千件のIssueを読むので1周が1分に収まらない。有事の判定（15分期限）を巻き添えにしない
+	// よう、別の周期にする。前の回が終わるまで次を始めないのは周期ごとに同じ。
+	if d.track != nil {
+		register("issue-tracking", time.Minute, func(ctx context.Context) error {
+			return d.track(ctx, source, d.notify)
+		})
+	}
 	return nil
 }

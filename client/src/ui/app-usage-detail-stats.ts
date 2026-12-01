@@ -1,5 +1,5 @@
 // 稼働実績の「AIの使用量」の呼び出し・文脈・道具・ファイル・プロンプトの構成・利用上限の表（Issue #571。集計は
-// shared/src/usage-detail-stats.mjs、定義は docs/ai-usage-detail.md『Detail statistics』と「画面（4/4）」）。client/src/ui/app.js の一部で、単独の
+// server/internal/statistics/usage_details.go）。client/src/ui/app.js の一部で、単独の
 // モジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。使用量の表（client/src/ui/app-stats.js の usageResult）の後に
 // 期間ごとに出す。tools の無い応答（更新前の受付）では出さない。値の無い項目は「不明（N件）」で、ゼロと出さない。
 const usageDetailResetRows = 20;

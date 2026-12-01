@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -53,7 +54,7 @@ func Parse(value any) (Plan, error) {
 	if err = d.Decode(&p); err != nil {
 		return p, fmt.Errorf("完了計画の形式が不正です: %w", err)
 	}
-	if err = d.Decode(new(any)); err != io.EOF {
+	if err = d.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return p, fmt.Errorf("完了計画を読み切れません")
 	}
 	if p.Version != 1 || !meaningful(p.Basis) || len(p.Steps) != 4 || p.Approvals == nil || len(p.Approvals) > 20 {

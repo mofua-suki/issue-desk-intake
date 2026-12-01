@@ -124,7 +124,7 @@ type relayResponseBody struct {
 
 func (b *relayResponseBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		kind := "response_interrupted"
 		if errors.Is(context.Cause(b.ctx), errRelayStopped) {
 			kind = "stopped"

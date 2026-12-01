@@ -42,10 +42,14 @@ func ValidatePayload(kind, repo string, payload map[string]any) (map[string]any,
 			out[key] = payload[key]
 		}
 	case "pr_close":
-		if !positive(payload["number"]) || !positive(payload["issue"]) {
+		issue, hasIssue := payload["issue"]
+		if !positive(payload["number"]) || (hasIssue && !positive(issue)) {
 			return nil, problem(400, "PRとIssueは正の整数です。")
 		}
-		out["number"], out["issue"] = payload["number"], payload["issue"]
+		out["number"] = payload["number"]
+		if hasIssue {
+			out["issue"] = issue
+		}
 	case "full_test":
 		if len(payload) != 0 {
 			return nil, problem(400, "main確認の対象が不正です。")
@@ -150,7 +154,7 @@ func ValidateResult(kind string, result map[string]any) error {
 			return problem(400, "Mac検証結果のmessageは3000文字以内です。")
 		}
 	}
-	allowed := map[string][]string{"native_test": {"passed", "failed", "unrunnable", "interrupted"}, "pr_close": {"closed", "skipped", "refused", "failed"}, "full_test": {"passed", "failed", "unrunnable", "interrupted"}, "pr_create": {"created", "refused", "failed"}, "merge_manual": {"merged", "refused", "failed"}}
+	allowed := map[string][]string{"native_test": {"passed", "failed", "unrunnable", "interrupted"}, "pr_close": {"closed", "already_closed", "skipped", "refused", "failed"}, "full_test": {"passed", "failed", "unrunnable", "interrupted"}, "pr_create": {"created", "refused", "failed"}, "merge_manual": {"merged", "refused", "failed"}}
 	for _, status := range allowed[kind] {
 		if result["status"] == status {
 			return nil

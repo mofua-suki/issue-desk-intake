@@ -157,10 +157,11 @@ func notesTime(steps []*loggedStep, keys map[string]bool, p Period) map[string]a
 	}
 	return map[string]any{"averageMs": avg, "count": count, "missing": missing, "noImplementation": len(per) - implemented, "noRecord": len(keys) - len(per)}
 }
-func notesPeriod(events []notesEvent, first time.Time, p Period, repo string, steps []*loggedStep, rows []map[string]any) map[string]any {
+func notesPeriod(events []notesEvent, first time.Time, recorded bool, p Period, repo string, steps []*loggedStep, rows []map[string]any) map[string]any {
 	out := p.Dates()
 	out["reason"], out["since"] = nil, nil
-	if first.IsZero() || !first.Before(p.To) {
+	// 期間に監視の行が1つも無ければ、0件ではなく記録なしとして返す（古い行が残っているだけの場合を含む）。
+	if first.IsZero() || !first.Before(p.To) || !recorded {
 		out["reason"] = "この期間の監視の記録がありません"
 		for _, k := range strings.Fields("reviewed otherHost local returnedPrs rate returns usage time notes") {
 			out[k] = nil
@@ -303,7 +304,18 @@ func (s *Service) ReviewNotes(ctx context.Context, q Query) (any, error) {
 	if len(lines) > 0 {
 		first = lines[0].At
 	}
-	before, after := notesPeriod(events, first, q.Before, q.Project, steps, mine), notesPeriod(events, first, q.After, q.Project, steps, mine)
+	before := notesPeriod(events, first, logRecordedIn(lines, q.Before), q.Before, q.Project, steps, mine)
+	after := notesPeriod(events, first, logRecordedIn(lines, q.After), q.After, q.Project, steps, mine)
 	per := notesReturnUsage(mine, q)
 	return map[string]any{"project": q.Project, "unavailable": []any{}, "bytesPerToken": 3, "skipped": skipped, "before": before, "after": after, "perReturn": per, "net": notesNet(before, after, per, skipped)}, nil
+}
+
+// logRecordedIn は、期間 [From, To) に監視の行が1つでもあるかを返す。
+func logRecordedIn(lines []logLine, p Period) bool {
+	for _, l := range lines {
+		if !l.At.Before(p.From) && l.At.Before(p.To) {
+			return true
+		}
+	}
+	return false
 }

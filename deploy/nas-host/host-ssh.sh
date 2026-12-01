@@ -170,6 +170,8 @@ case "$operation" in verify-sample-expense-server|verify-sample-expense-client) 
 [ "$operation" != verify ] || ssh_timeout=5600
 [ "$operation" != verify-pytest-6357 ] || ssh_timeout=2750
 [ "$operation" != verify-docker-6293-6358 ] || ssh_timeout=5500
+# 顔の候補のページ出しは99枚ずつ順に確認用NASへ送るため、接続先の3300秒の打ち切りより後に切る
+[ "$operation" != faces-colab-1127-publish ] || ssh_timeout=3500
 # MacのiOSシミュレーターのテストはビルドと端末テストを含み、初回はiOSの実行環境・依存の取得とビルドで長くかかる
 [ "$operation" != verify-sample-expense-client-ios ] || ssh_timeout=3500
 [ "$operation" != probe-worker-apple-ios ] || ssh_timeout=3500

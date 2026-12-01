@@ -87,6 +87,7 @@ func (a *App) registerScreen() error {
 	}
 	ops := &operations.Service{PublicLink: a.Link, SystemAlerts: a.systemAlerts, AIAlerts: a.AIFailures.Alerts, ContractMismatches: a.ContractMismatches, Fleet: a.Fleet.Load, Gitea: a.Gitea, Drift: a.Drift, DraftStallAlerts: a.draftStallAlerts, ReadComments: a.Gitea.Comments, TrustedWriter: a.TrustedWriter, LiveAIAlerts: a.liveAIAlerts, Now: time.Now, Statistics: stats, Assignments: assignments, StartedAt: startedAt, DraftAlerts: a.draftAlerts, DB: a.SQLite.DB(), PostgreSQL: a.DB, RuntimeDir: a.Config.RuntimeDir, Repositories: func() ([]string, error) { return a.Repositories(), nil }, Desk: a.DeskNumber}
 	ops.InitUrgentIssueCache()
+	ops.InitSystemTreeCache()
 	ops.InitHeavyReworkCache()
 	loadOps := func() (*operations.Service, error) {
 		_, assignments, e := a.Fleet.Load()
@@ -109,7 +110,8 @@ func (a *App) registerScreen() error {
 	a.Screen, e = screenapi.Register(a.Mux, screenapi.Options{
 		Auth: a.Auth, AppDB: a.SQLite.DB(), Postgres: a.DB, RuntimeDir: a.Config.RuntimeDir, RepoRoot: a.Config.ApplicationDir,
 		RuntimeMeasurements: a.RuntimeMeasurements.View, Config: a.Values, Lists: lists, Entries: entries, UsageWeights: fleet.Object(config["usageWeights"]),
-		Providers: func(ctx context.Context) (any, error) { return a.Providers(ctx) },
+		Providers:         func(ctx context.Context) (any, error) { return a.Providers(ctx) },
+		IntakeAntigravity: a.consultationAntigravityRow,
 		Aux: map[string]func(context.Context) (any, error){"reviews": func(ctx context.Context) (any, error) {
 			source, e := loadOps()
 			if e != nil {
@@ -133,7 +135,7 @@ func (a *App) registerScreen() error {
 			if e != nil {
 				return nil, e
 			}
-			return source.AttentionWithTiming(ctx, func(name string, duration time.Duration) {
+			return source.AttentionForList(ctx, func(name string, duration time.Duration) {
 				screenapi.ReportAttentionTiming(ctx, name, duration)
 			})
 		}, "hosts": func(ctx context.Context) (any, error) {

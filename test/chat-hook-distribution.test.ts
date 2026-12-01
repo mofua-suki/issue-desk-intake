@@ -5,15 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-test('NASとUbuntuの更新は正本を両常設指示へ配り管理範囲外を保持する', () => {
+test('NASとUbuntuの更新は両共通設定の常設指示の目印の範囲だけを消しほかの部分を残す', () => {
   const root = fs.mkdtempSync(
     path.join(os.tmpdir(), 'desk-instructions-distribution-'),
   );
   const repo = path.resolve(import.meta.dirname, '..');
   const begin = '<!-- issue-desk:chat-instructions:begin -->';
   const end = '<!-- issue-desk:chat-instructions:end -->';
-  const note =
-    'この範囲は issue-desk の監視が chat-instructions.md から書き換える（編集は正本で）';
   try {
     const bin = path.join(root, 'bin');
     fs.mkdirSync(bin);
@@ -21,20 +19,21 @@ test('NASとUbuntuの更新は正本を両常設指示へ配り管理範囲外�
       fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 0\n', {
         mode: 0o755,
       });
-    const source = fs
-      .readFileSync(path.join(repo, 'chat-instructions.md'), 'utf8')
-      .replace(/\n+$/, '');
     for (const kind of ['nas', 'pc']) {
       const home = path.join(root, kind);
-      const files = ['.claude/CLAUDE.md', '.codex/AGENTS.md'];
-      for (const file of files) {
-        const destination = path.join(home, file);
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        fs.writeFileSync(
-          destination,
-          `前の利用者設定\n${begin}\n古い管理内容\n${end}\n後の利用者設定\n`,
-        );
-      }
+      const claudeFile = path.join(home, '.claude/CLAUDE.md');
+      const codexFile = path.join(home, '.codex/AGENTS.md');
+      fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
+      fs.mkdirSync(path.dirname(codexFile), { recursive: true });
+      fs.writeFileSync(
+        claudeFile,
+        `前の利用者設定\n${begin}\n古い管理内容\n${end}\n後の利用者設定\n`,
+      );
+      // BOM と CRLF を含むファイルでも目印の範囲だけを消し、元の形式を保つ。
+      fs.writeFileSync(
+        codexFile,
+        `\uFEFF前の利用者設定\r\n${begin}\r\n古い管理内容\r\n${end}\r\n後の利用者設定\r\n`,
+      );
       const env = {
         ...process.env,
         HOME: home,
@@ -46,18 +45,111 @@ test('NASとUbuntuの更新は正本を両常設指示へ配り管理範囲外�
         kind === 'nas'
           ? [
               '-c',
-              'DIR=$REPO; DRY_RUN=0; NL="\n"; say() { :; }; plan() { :; }; . "$DIR/deploy/nas/update-skills.sh"; skills_listed',
+              'DIR=$REPO; DRY_RUN=0; NL="\n"; say() { printf "%s\\n" "$*"; }; plan() { :; }; . "$DIR/deploy/nas/update-skills.sh"; skills_listed',
             ]
           : [path.join(repo, 'deploy/clients/remote-control/rc-update.sh')];
-      execFileSync('/bin/sh', args, { env, encoding: 'utf8' });
-      for (const file of files) {
-        assert.equal(
-          fs.readFileSync(path.join(home, file), 'utf8'),
-          `前の利用者設定\n${begin}\n${note}\n\n${source}\n${end}\n後の利用者設定\n`,
-          `${kind}: ${file}`,
-        );
-      }
+      const firstOutput = execFileSync('/bin/sh', args, {
+        env,
+        encoding: 'utf8',
+      });
+      assert.equal(
+        fs.readFileSync(claudeFile, 'utf8'),
+        '前の利用者設定\n後の利用者設定\n',
+        `${kind}: CLAUDE.md`,
+      );
+      assert.equal(
+        fs.readFileSync(codexFile, 'utf8'),
+        '\uFEFF前の利用者設定\r\n後の利用者設定\r\n',
+        `${kind}: AGENTS.md`,
+      );
+      const removedLines = firstOutput
+        .split('\n')
+        .filter((line) => line.includes('常設の指示の目印の範囲を消しました'));
+      assert.equal(removedLines.length, 2, `${kind}: ${firstOutput}`);
+      assert.ok(
+        removedLines.some((line) => line.includes(claudeFile)),
+        firstOutput,
+      );
+      assert.ok(
+        removedLines.some((line) => line.includes(codexFile)),
+        firstOutput,
+      );
+
+      // 目印が無くなった2回目は何も書き換えず、削除の記録も出さない。
+      const secondOutput = execFileSync('/bin/sh', args, {
+        env,
+        encoding: 'utf8',
+      });
+      assert.equal(
+        fs.readFileSync(claudeFile, 'utf8'),
+        '前の利用者設定\n後の利用者設定\n',
+        `${kind}: second CLAUDE.md`,
+      );
+      assert.equal(
+        fs.readFileSync(codexFile, 'utf8'),
+        '\uFEFF前の利用者設定\r\n後の利用者設定\r\n',
+        `${kind}: second AGENTS.md`,
+      );
+      assert.doesNotMatch(secondOutput, /常設の指示/, `${kind}: second`);
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('目印の無い共通設定や未作成の共通設定には何もしない、不正な目印は書き換えない', () => {
+  const root = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'desk-instructions-noop-'),
+  );
+  const repo = path.resolve(import.meta.dirname, '..');
+  const begin = '<!-- issue-desk:chat-instructions:begin -->';
+  try {
+    const run = (home: string) =>
+      execFileSync(
+        '/bin/sh',
+        [
+          '-c',
+          'DIR=$REPO; DRY_RUN=0; NL="\n"; say() { printf "%s\\n" "$*"; }; plan() { :; }; . "$DIR/deploy/nas/update-skills-instructions.sh"; skills_instructions',
+        ],
+        {
+          env: { ...process.env, HOME: home, REPO: repo },
+          encoding: 'utf8',
+        },
+      );
+
+    // 未作成のときはファイルを作らず何も出さない。
+    const emptyHome = path.join(root, 'empty');
+    fs.mkdirSync(emptyHome);
+    assert.equal(run(emptyHome), '');
+    assert.equal(
+      fs.existsSync(path.join(emptyHome, '.claude/CLAUDE.md')),
+      false,
+    );
+    assert.equal(
+      fs.existsSync(path.join(emptyHome, '.codex/AGENTS.md')),
+      false,
+    );
+
+    // 目印が無い既存ファイルは変更せず何も出さない。
+    const plainHome = path.join(root, 'plain');
+    const plainClaude = path.join(plainHome, '.claude/CLAUDE.md');
+    fs.mkdirSync(path.dirname(plainClaude), { recursive: true });
+    fs.writeFileSync(plainClaude, '利用者だけの設定\n');
+    assert.equal(run(plainHome), '');
+    assert.equal(fs.readFileSync(plainClaude, 'utf8'), '利用者だけの設定\n');
+
+    // 開始の目印だけの不正なファイルは書き換えず失敗を1行出す。
+    const brokenHome = path.join(root, 'broken');
+    const brokenClaude = path.join(brokenHome, '.claude/CLAUDE.md');
+    const brokenContent = `前の設定\n${begin}\n途中まで\n`;
+    fs.mkdirSync(path.dirname(brokenClaude), { recursive: true });
+    fs.writeFileSync(brokenClaude, brokenContent);
+    const brokenOutput = run(brokenHome);
+    assert.match(
+      brokenOutput,
+      /\[update:skills-failed\].*常設の指示を消しません/,
+    );
+    assert.equal(fs.readFileSync(brokenClaude, 'utf8'), brokenContent);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

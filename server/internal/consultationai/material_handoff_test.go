@@ -97,6 +97,25 @@ func TestHandoffReadFailuresStopBeforeFiling(t *testing.T) {
 	}
 }
 
+func TestHandoffSkipsStackTraceLine(t *testing.T) {
+	s, _ := blobFixture(t, func(*http.Request) (string, string) { return "base64", encoded("one\n") })
+	// A test file path with a line and a column matches the owner/repo:path:range shape with digits as the path.
+	body := "失敗の記録: at TestContext (test/pick.test.ts" + ":623:20) と (test/pick.test.ts" + ":603:1)、資料 owner/no:docs/a.md:1"
+	d := Record{"_ephemeral": true, "id": "11111111-1111-4111-8111-111111111111", "project": "owner/repo", "provider": "codex", "title": "Test", "body": body, "ready": true, "questions": []any{}, "changeScope": Record{"known": true, "paths": []any{"a.go"}}}
+	m := &materials{service: s, draft: d, allowed: map[string]bool{"owner/repo": true, "owner/other": true}, state: contextState{Projects: map[string]*projectState{}}}
+	fresh, problem := m.prepareHandoff(context.Background(), d, Record{"ready": true, "body": body})
+	if HasFilingReferences(Record{"project": "owner/repo", "body": "失敗の記録: at TestContext (test/pick.test.ts" + ":623:20)"}) {
+		t.Fatal("a stack trace line was treated as a material reference")
+	}
+	if !HasFilingReferences(Record{"project": "owner/repo", "body": body}) {
+		t.Fatal("a material reference next to a stack trace line was missed")
+	}
+	// Only the unregistered material reference is reported; the stack trace lines are not.
+	if fresh || !strings.Contains(problem, "owner/no:docs/a.md:1") || strings.Contains(problem, "test/pick.test.ts") || len(m.handoff) != 0 {
+		t.Fatal(fresh, problem, m.handoff)
+	}
+}
+
 func TestHandoffReadsRequestedHistoricalRevision(t *testing.T) {
 	const body = "old one\nold two\n"
 	old, current := strings.Repeat("b", 40), strings.Repeat("a", 40)

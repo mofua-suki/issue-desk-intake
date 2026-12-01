@@ -7,6 +7,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('../scripts/verify.sh', import.meta.url));
+const nasHealthTest =
+  'TestNASBoundedHealthVerifierPreservesPipeAndStrictMeaning';
+
 function fixture(t, fail = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-script-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -34,6 +37,10 @@ function fixture(t, fail = '') {
     path.join(path.dirname(source), 'with-run-tmpdir.sh'),
     path.join(dir, 'scripts/with-run-tmpdir.sh'),
   );
+  fs.copyFileSync(
+    path.join(path.dirname(source), 'verify-nas-node.ts'),
+    path.join(dir, 'scripts/verify-nas-node.ts'),
+  );
   fs.writeFileSync(path.join(dir, 'client/test/client-a.test.ts'), '');
   fs.writeFileSync(path.join(dir, 'test/root-a.test.ts'), '');
   fs.writeFileSync(path.join(dir, 'client/test/root-b.test.ts'), '');
@@ -46,15 +53,29 @@ const args = process.argv.slice(2), exe = path.basename(process.argv[1]);
 if (exe === 'node' && args[0] === '-e') process.exit(0);
 if (exe === 'go' && args[0] === 'list') {
  if (process.env.FAIL_STAGE === 'list') process.exit(3);
- if (process.env.FAIL_STAGE !== 'empty') console.log('issue-desk-intake/server/internal/consultations\\nissue-desk-intake/server/internal/other\\nissue-desk-intake/server/internal/consultations/sub');
+ if (process.env.FAIL_STAGE !== 'empty') console.log('issue-desk-intake/server/internal/consultations\\nissue-desk-intake/server/internal/other\\nissue-desk-intake/server/internal/consultations/sub\\nissue-desk-intake/server/internal/startup');
  else console.log('issue-desk-intake/server/internal/consultations');
  process.exit(0);
 }
 if (exe === 'node' && args[0].endsWith('verify-review-notes.ts') && args[1] === '--normal-go') { require('child_process').spawnSync(process.env.GO, ['test', '-json', '-count=1', '-timeout', '8m', ...args.slice(2)], {stdio:'inherit'}); process.exit(process.env.FAIL_STAGE === 'go-test' ? 3 : 0); }
 if (exe === 'node' && args[0].endsWith('verify-review-notes.ts') && args[1] === '--consultations-race') { const race = require('child_process').spawnSync(process.env.GO, ['test', '-json', '-count=1', '-race', './internal/consultations'], {stdio:'inherit'}); process.exit(race.status ?? 1); }
-const key = exe === 'node' ? (args[0] === '--test' ? (process.cwd().endsWith('/client') ? 'client-test' : 'root-test') : args[0].endsWith('check-ts-quality.ts') ? 'ts-' + args[1] : path.basename(args[0])) : exe === 'go' ? (args[0] === 'run' ? (args[1].includes('/deadcode@') ? 'deadcode' : 'staticcheck') : args[0] === 'vet' ? 'vet' : args.includes('-race') ? 'consultations-race' : args.includes('^TestNASCaddyHandoff$') ? 'nas-caddy' : 'go-test') : exe;
+const key = exe === 'node' ? (args[0] === '--test' ? (process.cwd().endsWith('/client') ? 'client-test' : 'root-test') : args[0].endsWith('check-ts-quality.ts') ? 'ts-' + args[1] : path.basename(args[0])) : exe === 'go' ? (args[0] === 'run' ? (args[1].includes('/deadcode@') ? 'deadcode' : 'staticcheck') : args[0] === 'vet' ? 'vet' : args.includes('-race') ? 'consultations-race' : args.includes('-run') ? (args.includes('-json') ? 'nas-node' : 'nas-caddy') : 'go-test') : exe;
 const dir = process.env.EVENTS, start = Date.now();
 fs.writeFileSync(path.join(dir, key + '.start'), JSON.stringify({args, cwd: process.cwd(), env: {GODEBUG: process.env.GODEBUG, CGO_ENABLED: process.env.CGO_ENABLED, CC: process.env.CC}, start}));
+if (args.includes('./internal/startup') || args.includes('issue-desk-intake/server/internal/startup')) {
+ const nasHealth = '${nasHealthTest}';
+ const run = args.includes('-run') ? new RegExp(args[args.indexOf('-run') + 1]) : /./;
+ const skip = args.includes('-skip') ? new RegExp(args[args.indexOf('-skip') + 1]) : /$^/;
+ for (const name of ['TestNASCaddyHandoff', 'TestNASCaddyHandoffConfig', nasHealth, nasHealth + 'Config', 'TestRelay']) {
+  if (!run.test(name) || skip.test(name)) continue;
+  fs.appendFileSync(path.join(dir, 'startup-tests'), key + ' ' + name + '\\n');
+  if (key === 'nas-node' && name === nasHealth) console.log(JSON.stringify({Action: 'pass', Test: name + '/sh/node'}));
+ }
+}
+if (key === 'verify-nas-node.ts') {
+ const verified = require('child_process').spawnSync(process.execPath, args, {stdio:'inherit'});
+ if (verified.status !== 0) process.exit(verified.status ?? 1);
+}
 if ((key === 'api-manifest.ts' || key === 'pnpm') && process.env.FAIL_STAGE !== 'invalid-node-targets') {
  const other = key === 'pnpm' ? 'api-manifest.ts' : 'pnpm';
  const limit = Date.now() + 10000;
@@ -70,7 +91,7 @@ if (['go-test', 'consultations-race'].includes(key) && !['list', 'empty'].includ
 if (key === 'deadcode' && process.env.FAIL_STAGE === 'deadcode-report') { console.log('fixture.go:1:1: unreachable func: abandoned'); fs.writeFileSync(path.join(dir, key + '.end'), String(Date.now())); process.exit(0); }
 if (key === 'client-test' && process.env.FAIL_STAGE === 'client-hang') setInterval(() => {}, 1000);
 if (key === process.env.FAIL_STAGE) { console.log('STAGE-FAIL-MARKER'); fs.writeFileSync(path.join(dir, key + '.end'), String(Date.now())); process.exit(3); }
-if (!['gofmt', 'deadcode'].includes(key)) console.log('MARKER-' + key);
+if (!['gofmt', 'deadcode', 'nas-node'].includes(key)) console.log('MARKER-' + key);
 fs.writeFileSync(path.join(dir, key + '.end'), String(Date.now()));`,
   );
   for (const name of ['node', 'go', 'gofmt', 'pnpm']) {
@@ -133,6 +154,7 @@ test('全検査のコマンドと条件を保ち独立系統を並列に実行�
     'vet',
     'pnpm',
     'generate-desk-contract.ts',
+    'check-references.ts',
     'ts-format',
     'ts-lint',
     'ts-exports',
@@ -162,6 +184,7 @@ test('全検査のコマンドと条件を保ち独立系統を並列に実行�
   for (const key of [
     'pnpm',
     'generate-desk-contract.ts',
+    'check-references.ts',
     'ts-format',
     'ts-lint',
     'ts-exports',
@@ -172,6 +195,19 @@ test('全検査のコマンドと条件を保ち独立系統を並列に実行�
   ])
     assert.equal(event(key).cwd, dir);
   assert.equal(event('client-test').cwd, path.join(dir, 'client'));
+  assert.deepEqual(
+    fs
+      .readFileSync(path.join(dir, 'events/startup-tests'), 'utf8')
+      .trim()
+      .split('\n'),
+    [
+      'nas-node ' + nasHealthTest,
+      'nas-caddy TestNASCaddyHandoff',
+      'go-test TestNASCaddyHandoffConfig',
+      'go-test ' + nasHealthTest + 'Config',
+      'go-test TestRelay',
+    ],
+  );
   assert.deepEqual(event('nas-caddy').args, [
     'test',
     './internal/startup',
@@ -186,8 +222,11 @@ test('全検査のコマンドと条件を保ち独立系統を並列に実行�
     '-count=1',
     '-timeout',
     '8m',
+    '-skip',
+    `^TestNASCaddyHandoff$|^${nasHealthTest}$`,
     'issue-desk-intake/server/internal/other',
     'issue-desk-intake/server/internal/consultations/sub',
+    'issue-desk-intake/server/internal/startup',
   ]);
   assert.deepEqual(event('deadcode').args, [
     'run',
@@ -260,7 +299,8 @@ test('全検査のコマンドと条件を保ち独立系統を並列に実行�
   );
   for (const [before, after] of [
     ['pnpm', 'generate-desk-contract.ts'],
-    ['generate-desk-contract.ts', 'ts-format'],
+    ['generate-desk-contract.ts', 'check-references.ts'],
+    ['check-references.ts', 'ts-format'],
     ['ts-format', 'ts-lint'],
     ['ts-lint', 'ts-exports'],
     ['ts-exports', 'typecheck.ts'],
@@ -325,6 +365,7 @@ test('品質検査の失敗を無視せず後続の同系統を開始しない',
     'staticcheck',
     'nas-caddy',
     'generate-desk-contract.ts',
+    'check-references.ts',
     'ts-format',
     'ts-lint',
     'ts-exports',
@@ -340,7 +381,9 @@ test('品質検査の失敗を無視せず後続の同系統を開始しない',
       );
     }
     const downstream =
-      failed.startsWith('ts-') || failed === 'generate-desk-contract.ts'
+      failed.startsWith('ts-') ||
+      failed === 'generate-desk-contract.ts' ||
+      failed === 'check-references.ts'
         ? 'build.ts'
         : 'go-test';
     assert.equal(

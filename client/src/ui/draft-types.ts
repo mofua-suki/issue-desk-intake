@@ -108,6 +108,7 @@ export interface Draft {
   waitStartedAt?: string;
   waitSource?: string;
   provider?: string;
+  consultationProvider?: string;
   implementationTier?: TierRecord;
   priority?: string;
   priorityChangeable?: boolean;

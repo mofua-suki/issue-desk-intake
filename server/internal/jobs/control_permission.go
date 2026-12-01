@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 	"reflect"
 	"strings"
@@ -30,7 +31,7 @@ func (s *Store) PermissionApproval(ctx context.Context, id int64, identity, hold
 		if e == nil {
 			return controlProblem(409, "送信IDは別の承認で使用済みです。")
 		}
-		if e != sql.ErrNoRows {
+		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
 		previous, replayed, e := previousPermissionApproval(job, operation, identity)

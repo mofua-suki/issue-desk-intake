@@ -31,12 +31,23 @@ test('規則が呼ぶコンテナ内のファイルは配置物に実在する',
   }
 });
 
+test('規則が呼ぶホストのファイルはこのリポジトリの配置先に実在する', () => {
+  for (const [id, rule] of rules) {
+    for (const [, repo, file] of rule.matchAll(
+      /~\/Workspace\/([^/\s]+)\/([^\s)]+)/g,
+    )) {
+      assert.equal(repo, 'issue-desk-intake', `${id}: 配置先の外 ${repo}`);
+      assert.ok(fs.existsSync(path.join(root, file)), `${id}: ${file}`);
+    }
+  }
+});
+
 test('usage-per-issue の規則は依頼別使用量レポートの引数だけを任意にする', () => {
   const rule = rules.get('usage-per-issue');
   assert.ok(rule);
   const body = rule.slice('Bash('.length, -1);
   const prefix =
-    'sh ~/Workspace/issue-desk-worker/deploy/nas/intake.sh exec -T ';
+    'sh ~/Workspace/issue-desk-intake/deploy/nas/intake.sh exec -T ';
   assert.ok(body.startsWith(prefix), body);
   assert.equal(body.indexOf('*'), body.length - 1, '* は末尾の1か所だけ');
   assert.ok(body.endsWith(' usage-per-issue report --from *'), body);

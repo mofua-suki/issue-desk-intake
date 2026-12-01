@@ -49,7 +49,7 @@
               'parameters':
                 [{ 'name': 'x-issue-desk-contract', 'in': 'header', 'required': false, 'schema': { 'type': 'string' } }],
               'summary': '仕事を1件受け取る',
-              'description': 'hostは送り手と同じ。lease={epoch,expiresAt}。停止印・ready・依存・範囲・PCの枠を受付が判定。unknown_host・drain・not_readyの後でdispatch.loadLimitとdispatch.leaseMinutesによる過負荷を判定し、新規配布を見送る（内部結果job=null・reason=load、HTTP応答は本文なしの204）。判定は/api/hostsのoverloadedと共通。非超過標本などで回復後は次の配布要求から通常判定へ戻り、既存ジョブは変更しない。x-issue-desk-contractが受付の版と違えば409 CONTRACT_MISMATCH（ヘッダーの欠落では断らない）。実行中のlease・報告は継続。',
+              'description': 'hostは送り手と同じ。lease={epoch,expiresAt}。保存済みの実装先がある仕事はheartbeatのcapabilities.providersに含まれるPCへ配布する。providers省略は旧Worker互換として許可し、空配列・不正な値・不一致は見送る。providerDisable.antigravityが有効な間はantigravityの仕事を見送る（dispatch_skipのreasonはprovider）。実装先が未設定の仕事は従来どおり配布する。停止印・ready・依存・範囲・PCの枠を受付が判定。unknown_host・drain・not_readyの後でdispatch.loadLimitとdispatch.leaseMinutesによる過負荷を判定し、新規配布を見送る（内部結果job=null・reason=load、HTTP応答は本文なしの204）。判定は/api/hostsのoverloadedと共通。非超過標本などで回復後は次の配布要求から通常判定へ戻り、既存ジョブは変更しない。x-issue-desk-contractが受付の版と違えば409 CONTRACT_MISMATCH（ヘッダーの欠落では断らない）。実行中のlease・報告は継続。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':

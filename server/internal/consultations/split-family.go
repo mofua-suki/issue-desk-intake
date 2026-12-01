@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 
 	"issue-desk-intake/server/internal/auth"
@@ -19,7 +20,7 @@ type familyReader interface {
 func familyRead(ctx context.Context, db familyReader, id string) (Record, error) {
 	var raw string
 	err := db.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=?"), id).Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

@@ -1,0 +1,17 @@
+{
+  "allowNonWorkspaceAccess": false,
+  "enableTerminalSandbox": true,
+  "toolPermission": "strict",
+  "useG1Credits": false,
+  "permissions": {
+    "deny": [
+      "read_file(*)",
+      "write_file(*)",
+      "command(*)",
+      "unsandboxed(*)",
+      "mcp(*)",
+      "read_url(*)",
+      "execute_url(*)"
+    ]
+  }
+}

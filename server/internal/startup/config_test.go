@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func configFixture(t *testing.T) (string, string, map[string]any) {
@@ -270,5 +271,62 @@ func TestFleetRepositoriesReadFailure(t *testing.T) {
 		if _, err := Load(file, dir, ""); err == nil {
 			t.Fatalf("fleet accepted: %q", data)
 		}
+	}
+}
+
+func TestNoticeRetentionConfigDrivesCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   any
+		present bool
+		hours   time.Duration
+		invalid bool
+	}{
+		{name: "default", hours: 24}, {name: "configured", present: true, value: 48, hours: 48},
+		{name: "zero", present: true, value: 0, invalid: true}, {name: "negative", present: true, value: -1, invalid: true}, {name: "fraction", present: true, value: 1.5, invalid: true}, {name: "string", present: true, value: "24", invalid: true}, {name: "null", present: true, value: nil, invalid: true}, {name: "overflow", present: true, value: 3000000, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, dir, value := configFixture(t)
+			if tc.present {
+				value["intake"].(map[string]any)["noticeRetentionHours"] = tc.value
+			}
+			writeConfig(t, file, value)
+			config, err := Load(file, dir, "")
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("invalid retention accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			local := newAppStore(t)
+			app := App{Config: config, SQLite: local}
+			cleanup := app.noticeCleanup()
+			now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
+			cleanup.Service.Now = func() time.Time { return now }
+			ctx := context.Background()
+			_, err = cleanup.Service.Receive(ctx, "nas", map[string]any{"kind": "ops-watch", "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "text": "check", "reason": "failed", "issues": []any{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(tc.hours*time.Hour - time.Millisecond)
+			if err = cleanup.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			alerts, err := cleanup.Service.Alerts(ctx)
+			if err != nil || len(alerts) != 1 {
+				t.Fatalf("before: %v %v", alerts, err)
+			}
+			now = now.Add(10 * time.Minute)
+			if err = cleanup.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			alerts, err = cleanup.Service.Alerts(ctx)
+			if err != nil || len(alerts) != 0 {
+				t.Fatalf("after: %v %v", alerts, err)
+			}
+		})
 	}
 }

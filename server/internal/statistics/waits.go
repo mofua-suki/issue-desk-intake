@@ -210,7 +210,7 @@ func prepareWait(ctx context.Context, all map[int64]*waitJob, cache *waitScopeCa
 			j.stateIndex = index
 		}
 	}
-	if !cache.legacyCuts && !cache.timelineReady {
+	if !cache.timelineReady {
 		var err error
 		cache.timeline, err = waitTimeline(ctx, all)
 		if err != nil {
@@ -258,7 +258,7 @@ func waitEntries(ctx context.Context, all map[int64]*waitJob, p Period, project 
 			if valid {
 				duration := float64(end.Sub(begin)) / float64(time.Millisecond)
 				entry.Duration = &duration
-				cuts, err := waitCuts(ctx, mode, j, all, cache, begin, end)
+				cuts, err := waitCuts(ctx, mode, j, cache, begin, end)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -331,28 +331,10 @@ func implementerSlots(a *fleet.Assignments, repo string) bool {
 }
 
 // waitCuts lists the times within the wait where its cause may change, unsorted.
-func waitCuts(ctx context.Context, mode string, j *waitJob, all map[int64]*waitJob, cache *waitScopeCache, begin, end time.Time) ([]time.Time, error) {
+func waitCuts(ctx context.Context, mode string, j *waitJob, cache *waitScopeCache, begin, end time.Time) ([]time.Time, error) {
 	cuts := []time.Time{begin, end}
-	if mode == "start" && !cache.legacyCuts {
+	if mode == "start" {
 		cuts = append(cuts, waitTimelineCuts(cache.timeline, begin, end)...)
-	} else if mode == "start" {
-		for _, other := range all {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if other.Filed.After(begin) && other.Filed.Before(end) {
-				cuts = append(cuts, other.Filed)
-			}
-			for _, e := range other.Events {
-				countWaitEvent(ctx)
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				if _, ok := waitTransition(e); (ok || e.Kind == "scope_narrowed" || e.Kind == "scope_widened") && e.At.After(begin) && e.At.Before(end) {
-					cuts = append(cuts, e.At)
-				}
-			}
-		}
 	} else {
 		for _, e := range j.Events {
 			countWaitEvent(ctx)
@@ -412,17 +394,19 @@ func waitSummary(entries []waitEntry, names []string) map[string]any {
 	causes := map[string]any{}
 	for _, name := range names {
 		measurable := name != "slotFull" || slots
-		ms := float64(0)
+		ms, longest := float64(0), float64(0)
 		count := 0
 		for _, e := range entries {
 			ms += e.Parts[name]
+			longest = max(longest, e.Parts[name])
 			if e.Parts[name] > 0 {
 				count++
 			}
 		}
-		part := map[string]any{"ms": nil, "share": nil, "jobs": nil}
+		// maxMs は1件の最長。合計（ms・share）が1件の外れ値で決まっているかを読み分けるため。
+		part := map[string]any{"ms": nil, "share": nil, "jobs": nil, "maxMs": nil}
 		if measurable {
-			part["ms"], part["jobs"] = ms, count
+			part["ms"], part["jobs"], part["maxMs"] = ms, count, longest
 			if total > 0 {
 				part["share"] = ms / total
 			}
@@ -454,10 +438,6 @@ func waitReport(entries []waitEntry, names []string) map[string]any {
 	return out
 }
 func (s *Service) Waits(ctx context.Context, q Query) (any, error) {
-	return s.waitsWithLegacyCuts(ctx, q, false)
-}
-
-func (s *Service) waitsWithLegacyCuts(ctx context.Context, q Query, legacy bool) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	to := q.Before.To
@@ -468,14 +448,13 @@ func (s *Service) waitsWithLegacyCuts(ctx context.Context, q Query, legacy bool)
 	if e != nil {
 		return nil, e
 	}
-	return s.calculateWaits(ctx, q, all, legacy)
+	return s.calculateWaits(ctx, q, all)
 }
 
-func (s *Service) calculateWaits(ctx context.Context, q Query, all map[int64]*waitJob, legacy bool) (_ any, err error) {
+func (s *Service) calculateWaits(ctx context.Context, q Query, all map[int64]*waitJob) (_ any, err error) {
 	stage := "timeline"
 	defer func() { logWaitCancellation(stage, err) }()
 	cache := newWaitScopeCache(s.Assignments)
-	cache.legacyCuts = legacy
 	if err := waitStage(ctx, stage); err != nil {
 		return nil, err
 	}

@@ -16,7 +16,12 @@ const evidenceRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func evidenceFixture(t *testing.T) (*materials, *projectState) {
 	t.Helper()
-	files := map[string]string{"src/example.go": "first\nsecond\nthird\n", "AGENTS.md": "instructions\n", "README.md": "intro\n"}
+	return evidenceSourceFixture(t, "first\nsecond\nthird\n")
+}
+
+func evidenceSourceFixture(t *testing.T, source string) (*materials, *projectState) {
+	t.Helper()
+	files := map[string]string{"src/example.go": source, "AGENTS.md": "instructions\n", "README.md": "intro\n"}
 	contents := map[string]string{}
 	entries := map[string]treeEntry{}
 	for name, body := range files {
@@ -53,23 +58,26 @@ func TestRestoreLegacyAliasesKeepsDeliveredRequest(t *testing.T) {
 			if len(p.Reads) != 2 || documentKey(p.Reads[1]) != key || p.Reads[1].Text != first.Text {
 				t.Fatalf("restored reads: %+v", p.Reads)
 			}
-			// Keep the restored aliases out of the compacted prompt so delivery
-			// must come from the persisted or session history, never current input.
+			// A saved delivery belongs to the earlier conversation; an active session
+			// can omit aliases it has already received.
 			if _, _, err := m.read(context.Background(), ReadRequest{File: "AGENTS.md", Mode: "full", Context: 5}); err != nil {
 				t.Fatal(err)
 			}
 			for _, history := range []string{"saved", "session"} {
 				t.Run(history, func(t *testing.T) {
-					m.state.Delivered = map[string]bool{}
-					session := &sessionState{ID: "session", Sent: map[string]bool{}}
+					m.state.Delivered = map[string]bool{documentKey(first): true}
+					session := &sessionState{ID: "session", Sent: map[string]bool{documentKey(first): true}}
 					if history == "saved" {
 						m.state.Delivered[key] = true
 					} else {
 						session.Sent[key] = true
 					}
-					_, shown, bodies := m.data(true)
-					if shown[key] || bodies[p.Name+":README.md"] {
-						t.Fatal("alias body remained in compacted input")
+					_, shown, bodies := m.data(true, session)
+					if history == "session" && (shown[key] || bodies[p.Name+":README.md"]) {
+						t.Fatal("session-sent alias remained in compacted input")
+					}
+					if history == "saved" && (!shown[key] || !bodies[p.Name+":README.md"]) {
+						t.Fatal("earlier-session alias missing from current input")
 					}
 					m.addDeliveredBodies(session, bodies)
 					if !bodies[p.Name+":README.md"] || !m.state.InitialDocuments[key] {
@@ -200,7 +208,7 @@ func TestReadEvidenceDeliveryBoundary(t *testing.T) {
 		file        string
 		wantProblem bool
 	}{{"src/example.go:2-2", false}, {"src/example.go:1-2", true}, {"src/example.go（全文）", true}, {"src/example.go", true}} {
-		problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{tc.file}}, shown, nil)
+		problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{tc.file}}, m.evidenceReviewDelivery(shown, nil))
 		if (problem != "") != tc.wantProblem {
 			t.Fatalf("%s: %q", tc.file, problem)
 		}
@@ -209,11 +217,11 @@ func TestReadEvidenceDeliveryBoundary(t *testing.T) {
 	if err != nil || full.Reason != "" {
 		t.Fatalf("full read: %+v %v", full, err)
 	}
-	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go"}}, shown, nil); problem == "" {
+	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go"}}, m.evidenceReviewDelivery(shown, nil)); problem == "" {
 		t.Fatal("undelivered full read accepted")
 	}
 	shown[documentKey(full)] = true
-	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go"}}, shown, nil); problem != "" {
+	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go"}}, m.evidenceReviewDelivery(shown, nil)); problem != "" {
 		t.Fatalf("delivered full read rejected: %s", problem)
 	}
 	doc := m.evidence.documents[0]
@@ -335,10 +343,10 @@ func TestReadEvidenceAbsentAndResume(t *testing.T) {
 		t.Fatalf("outside range: %+v fresh=%v err=%v", outside, fresh, err)
 	}
 	_, shown, _ = m.data(false)
-	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:1-1"}}, shown, nil); problem != "" {
+	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:1-1"}}, m.evidenceReviewDelivery(shown, nil)); problem != "" {
 		t.Fatalf("ordinary range rejected: %s", problem)
 	}
-	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:3-3"}}, shown, nil); problem == "" {
+	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:3-3"}}, m.evidenceReviewDelivery(shown, nil)); problem == "" {
 		t.Fatal("unread range counted after a different ordinary read")
 	}
 	p.Revision = strings.Repeat("b", 40)
@@ -347,5 +355,189 @@ func TestReadEvidenceAbsentAndResume(t *testing.T) {
 	}
 	if len(m.evidence.documents) != 0 || len(m.evidence.facts) != 0 {
 		t.Fatal("old revision reused")
+	}
+}
+
+func TestReadEvidenceReplyDelivery(t *testing.T) {
+	m, p := evidenceFixture(t)
+	evidence := m.draft["readEvidence"]
+	delete(m.draft, "readEvidence")
+	m.draft["messages"] = []any{Record{"role": "user", "text": "不足資料", "readEvidence": evidence}}
+	if strings.Contains(prompt(m.draft, Record{}, nil, 0, nil, ""), "second") {
+		t.Fatal("unverified evidence leaked into conversation input")
+	}
+	if err := m.verifyReadEvidence(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.evidence.documents) != 1 {
+		t.Fatalf("verified: %+v", m.evidence)
+	}
+	_, shown, bodies := m.data(false)
+	m.addEvidenceShown(shown, bodies)
+	if !bodies["owner/app:src/example.go"] {
+		t.Fatal("body not delivered")
+	}
+	if problem := m.evidenceRangeProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:1-2"}}, m.evidenceReviewDelivery(shown, nil)); problem == "" {
+		t.Fatal("outside range accepted")
+	}
+	fleet.Object(fleet.Elements(fleet.Object(evidence)["documents"])[0])["text"] = "wrong"
+	if err := m.verifyReadEvidence(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.evidence.documents) != 0 || len(m.evidence.rejected) == 0 {
+		t.Fatalf("mismatch accepted: %+v", m.evidence)
+	}
+}
+
+func TestReadEvidenceReplyDeliveryPartial(t *testing.T) {
+	m, p := evidenceFixture(t)
+	initial := m.draft["readEvidence"]
+	second := Record{"version": 1, "documents": []any{Record{"id": "d1", "project": "owner/app", "path": "src/example.go", "revision": evidenceRevision, "start": 3, "end": 3, "text": "third"}}, "facts": []any{Record{"statement": "later fact", "documents": []any{"d1"}}}}
+	m.draft["messages"] = []any{Record{"role": "user", "text": "次の資料", "readEvidence": second}}
+	if err := m.verifyReadEvidence(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.evidence.sources) != 2 || len(m.evidence.facts) != 2 || m.evidence.sources[0]["id"] == m.evidence.sources[1]["id"] || m.evidence.facts[0].Documents[0] != m.evidence.sources[0]["id"] || m.evidence.facts[1].Documents[0] != m.evidence.sources[1]["id"] {
+		t.Fatalf("source association: %+v", m.evidence)
+	}
+	shown := map[string]bool{documentKey(m.evidence.documents[0]): true}
+	bodies := map[string]bool{"owner/app:src/example.go": true}
+	if problem := reviewEvidenceProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:3-3"}}, m, bodies, m.evidenceReviewDelivery(shown, nil)); problem == "" {
+		t.Fatal("undelivered range counted as reviewed")
+	}
+	if problem := reviewEvidenceProblem(m.draft, Record{"reviewedFiles": []any{"src/example.go:2-2"}}, m, bodies, m.evidenceReviewDelivery(shown, nil)); problem != "" {
+		t.Fatalf("delivered range rejected: %s", problem)
+	}
+	// A later reply must not change the original declaration in the saved conversation.
+	if fleet.Object(fleet.Elements(fleet.Object(initial)["documents"])[0])["id"] != "d1" {
+		t.Fatal("original declaration changed")
+	}
+}
+
+func TestReviewedEvidenceCombinesDeliveredLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, ordinaryMode, claim, source, ordinaryText                                    string
+		notDelivered, carryNotDelivered, staleRevision, differentHash, legacy, wantProblem bool
+	}{
+		{name: "adjacent line and carry", ordinaryMode: "lines", claim: "src/example.go:1-2"},
+		{name: "adjacent CRLF lines", ordinaryMode: "lines", claim: "src/example.go:1-2", source: "first\r\nsecond\r\nthird\r\n"},
+		{name: "adjacent keyword and carry", ordinaryMode: "keyword", claim: "owner/app:src/example.go:1-2"},
+		{name: "pending answer without saved combination", ordinaryMode: "lines", claim: "src/example.go:1-2", legacy: true, wantProblem: true},
+		{name: "unread line between shown lines", ordinaryMode: "keyword", claim: "src/example.go:1-4", source: "first\nsecond\nmissing\nfirst again\n", ordinaryText: "1: first\n4: first again", wantProblem: true},
+		{name: "ordinary body not delivered", ordinaryMode: "lines", claim: "src/example.go:1-2", notDelivered: true, wantProblem: true},
+		{name: "carried body only delivered in previous session", ordinaryMode: "lines", claim: "src/example.go:1-2", carryNotDelivered: true, wantProblem: true},
+		{name: "old ordinary revision", ordinaryMode: "lines", claim: "src/example.go:1-2", staleRevision: true, wantProblem: true},
+		{name: "different full file hash", ordinaryMode: "lines", claim: "src/example.go:1-2", differentHash: true, wantProblem: true},
+		{name: "whole file needs a full read", ordinaryMode: "lines", claim: "src/example.go（全文）", wantProblem: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			source := tc.source
+			if source == "" {
+				source = "first\nsecond\nthird\n"
+			}
+			m, p := evidenceSourceFixture(t, source)
+			if err := m.verifyReadEvidence(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			request := ReadRequest{File: "src/example.go", Mode: tc.ordinaryMode, Start: 1, End: 1}
+			if tc.ordinaryMode == "keyword" {
+				request.End, request.Keyword = 4, "first"
+			}
+			wantText := tc.ordinaryText
+			if wantText == "" {
+				wantText = "1: first"
+			}
+			ordinary, fresh, err := m.read(ctx, request)
+			if err != nil || !fresh || ordinary.Reason != "" || ordinary.Text != wantText {
+				t.Fatalf("ordinary read: %+v fresh=%v err=%v", ordinary, fresh, err)
+			}
+			if tc.staleRevision {
+				ordinary.Version = strings.Repeat("b", 40)
+			}
+			if tc.differentHash {
+				ordinary.SHA256 = digest("different source")
+			}
+			p.Reads = []Document{ordinary}
+			m.state.Delivered = map[string]bool{documentKey(ordinary): !tc.notDelivered}
+			carried := m.evidence.documents[0]
+			// A carried body can still contribute when it was sent in the active session.
+			session := &sessionState{ID: "active", Sent: map[string]bool{documentKey(carried): !tc.carryNotDelivered}}
+			m.state.Delivered[documentKey(carried)] = true
+			bodies := map[string]bool{}
+			m.addDeliveredBodies(session, bodies)
+			delivery := m.evidenceReviewDelivery(nil, session)
+			if tc.legacy {
+				delivery = savedEvidenceReviewDelivery(&readBudget{}, m, session)
+			}
+			problem := reviewEvidenceProblem(m.draft, Record{"reviewedFiles": []any{tc.claim}}, m, bodies, delivery)
+			if (problem != "") != tc.wantProblem {
+				t.Fatalf("claim %q: %q (want problem: %v)", tc.claim, problem, tc.wantProblem)
+			}
+		})
+	}
+}
+
+func TestReviewedEvidenceKeepsDifferentLineNumberingSeparate(t *testing.T) {
+	ctx := context.Background()
+	m, p := evidenceSourceFixture(t, "first\rsecond\nthird\nfourth\n")
+	request := ReadRequest{File: p.Name + ":src/example.go", Mode: "lines", Start: 2, End: 2, Context: 5}
+	ordinary, _, err := m.read(ctx, request)
+	if err != nil || ordinary.Text != "2: third" {
+		t.Fatalf("ordinary second line: %+v err=%v", ordinary, err)
+	}
+	request.Start, request.End = 3, 3
+	undelivered, _, err := m.read(ctx, request)
+	if err != nil || undelivered.Text != "3: fourth" {
+		t.Fatalf("ordinary third line: %+v err=%v", undelivered, err)
+	}
+	declaration := fleet.Object(fleet.Elements(fleet.Object(m.draft["readEvidence"])["documents"])[0])
+	declaration["start"], declaration["end"], declaration["text"] = 3, 3, "third"
+	if err := m.verifyReadEvidence(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.evidence.documents) != 1 || m.evidence.documents[0].Text != "3: third" {
+		t.Fatalf("carried third line: %+v", m.evidence.documents)
+	}
+	shown := map[string]bool{documentKey(ordinary): true, documentKey(m.evidence.documents[0]): true}
+	m.state.Delivered = map[string]bool{documentKey(undelivered): true}
+	answer := Record{"reviewedFiles": []any{"src/example.go:2-3"}}
+	if problem := m.evidenceRangeProblem(m.draft, answer, m.evidenceReviewDelivery(shown, nil)); problem == "" {
+		t.Fatal("different line numbering covered an unshown line")
+	}
+	request.Start = 2
+	both, _, err := m.read(ctx, request)
+	if err != nil || both.Text != "2: third\n3: fourth" {
+		t.Fatalf("ordinary range: %+v err=%v", both, err)
+	}
+	shown[documentKey(both)] = true
+	if problem := m.evidenceRangeProblem(m.draft, answer, m.evidenceReviewDelivery(shown, nil)); problem != "" {
+		t.Fatalf("ordinary lines with consistent numbering rejected: %s", problem)
+	}
+}
+
+func TestOrdinaryReadKeepsLegacyDeliveryWithoutCarriedEvidence(t *testing.T) {
+	ctx := context.Background()
+	m, p := evidenceSourceFixture(t, "first\rsecond\nthird\nfourth\n")
+	delete(m.draft, "readEvidence")
+	// Restore a prior ordinary read whose body is omitted from compacted input.
+	legacy := Document{Project: p.Name, Path: "src/example.go", Version: p.Revision, SHA256: digest("first\rsecond\nthird\nfourth\n"),
+		Request: ReadRequest{File: p.Name + ":src/example.go", Mode: "lines", Start: 2, End: 2, Context: 5}}
+	p.Reads = []Document{legacy}
+	m.state.Delivered = map[string]bool{documentKey(legacy): true}
+	if err := m.restoreReads(ctx, p.Name, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.read(ctx, ReadRequest{File: "README.md", Mode: "full"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, bodies := m.data(true, &sessionState{ID: "session", Sent: m.state.Delivered})
+	if bodies[p.Name+":src/example.go"] {
+		t.Fatal("fixture still shows the old body")
+	}
+	m.addDeliveredBodies(nil, bodies)
+	answer := Record{"reviewedFiles": []any{"src/example.go:2-2"}}
+	if problem := reviewEvidenceProblem(m.draft, answer, m, bodies, evidenceDelivery{}); problem != "" {
+		t.Fatalf("legacy delivery rejected: %s", problem)
 	}
 }

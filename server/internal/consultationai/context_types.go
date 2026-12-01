@@ -36,7 +36,9 @@ type Document struct {
 	Candidates        []string    `json:"candidates,omitempty"`
 	CandidatesOmitted int         `json:"candidatesOmitted,omitempty"`
 	Size              int         `json:"size"`
+	normalizedLoneCR  bool
 }
+
 type treeEntry struct {
 	Path string `json:"path"`
 	SHA  string `json:"sha"`

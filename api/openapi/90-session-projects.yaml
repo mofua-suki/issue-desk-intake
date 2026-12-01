@@ -163,9 +163,9 @@
             {
               'operationId': 'get_api_tokens',
               'summary': 'PCトークンの許可の一覧',
-              'description': '平文もハッシュも返さない。',
+              'description': '平文もハッシュも返さない。画面セッションと、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）が読める。ほかのPC別トークン・hostd・一時キーは403。',
               'x-issue-desk-delegate': false,
-              'security': [{ 'screenSession': [] }],
+              'security': [{ 'screenSession': [] }, { 'pcToken': [] }],
               'responses':
                 {
                   '200':
@@ -188,6 +188,62 @@
                   '502': { '$ref': '#/components/responses/Error502' },
                 },
             },
+          'post':
+            {
+              'operationId': 'post_api_tokens',
+              'summary': 'PCトークンを発行する',
+              'description': 'projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）だけが送れる（画面・ほかのトークン・一時キーは403。ほかの経路の発行は管理CLI）。nameは小文字英字か数字で始まる1〜31文字（小文字英字・数字・ハイフン）で、参謀の予約の接頭辞「<参謀の名前>-」で始まらなければ403（Worker などほかのPCの名前でなりすまさないため。管理CLIはこの接頭辞の名前を断る）。同じ名前の有効なトークンがあれば409。トークンの値（token）はこの201の応答にだけ入り、受付はハッシュだけを保存する。運用の代行は付かない（/api/tokens/{id}/delegate で付ける）。監査に token:issue・送り手・対象 <id>:<name> を残し、参謀が発行したかの照合に使う。応答を受け取れなかったときは、一覧で名前を確かめてから取り消して発行し直す。',
+              'x-issue-desk-delegate': false,
+              'security': [{ 'pcToken': [] }],
+              'responses':
+                {
+                  '201':
+                    {
+                      'description': '発行したトークン。tokenは今回だけ返す値。',
+                      'content':
+                        {
+                          'application/json':
+                            {
+                              'schema':
+                                {
+                                  'type': 'object',
+                                  'required': ['id', 'name', 'token'],
+                                  'properties':
+                                    {
+                                      'id': { 'type': 'string' },
+                                      'name': { 'type': 'string' },
+                                      'token': { 'type': 'string', 'description': 'PCトークンの値（idk_ で始まる）。この応答にだけ入る。' },
+                                      'delegate': { 'type': 'boolean' },
+                                    },
+                                  'additionalProperties': true,
+                                },
+                            },
+                        },
+                    },
+                  '400': { '$ref': '#/components/responses/Error400' },
+                  '401': { '$ref': '#/components/responses/Error401' },
+                  '403': { '$ref': '#/components/responses/Error403' },
+                  '409': { '$ref': '#/components/responses/Error409' },
+                  '502': { '$ref': '#/components/responses/Error502' },
+                },
+              'requestBody':
+                {
+                  'required': true,
+                  'content':
+                    {
+                      'application/json':
+                        {
+                          'schema':
+                            {
+                              'type': 'object',
+                              'required': ['name'],
+                              'properties': { 'name': { 'type': 'string', 'description': '「<参謀の名前>-」で始まる名前。', 'pattern': '^[a-z0-9][a-z0-9-]{0,30}$' } },
+                              'additionalProperties': false,
+                            },
+                        },
+                    },
+                },
+            },
         },
       '/api/tokens/{id}/delegate':
         {
@@ -195,9 +251,9 @@
             {
               'operationId': 'post_api_tokens_id_delegate',
               'summary': '運用代行の許可を付け外す',
-              'description': '処理と状態による可否は参照先の実装を正本とする。',
+              'description': '画面セッション（CSRF）と、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）が送れる。参謀が付け外しできるのは、参謀が発行したトークン（監査の参謀からの token:issue で確かめる）と、自分のトークンへの付与だけで、ほかのトークンは403。参謀は自分のトークンの運用の代行を外せない（409）。変わったときだけ監査に token:delegate・送り手・対象 <id>:<name> を残す。ほかのPC別トークン・hostd・一時キーは403。',
               'x-issue-desk-delegate': false,
-              'security': [{ 'screenSession': [], 'csrfToken': [] }],
+              'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'pcToken': [] }],
               'responses':
                 {
                   '200':
@@ -219,9 +275,9 @@
                   {
                     'name': 'Origin',
                     'in': 'header',
-                    'required': true,
+                    'required': false,
                     'schema': { 'type': 'string' },
-                    'description': '受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。',
+                    'description': '受付の同一Origin。画面のブラウザーは必須。PC別トークンでは送らなくてよい。',
                   },
                 ],
               'requestBody':
@@ -239,6 +295,42 @@
                               'required': ['delegate'],
                             },
                         },
+                    },
+                },
+            },
+        },
+      '/api/tokens/{id}/revoke':
+        {
+          'post':
+            {
+              'operationId': 'post_api_tokens_id_revoke',
+              'summary': 'PCトークンを取り消す',
+              'description': 'projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）だけが送れる（画面・ほかのトークン・一時キーは403。ほかの経路の失効は管理CLI）。運用の代行の許可も一緒に消す。取り消せるのは参謀が発行したトークン（監査の参謀からの token:issue で確かめる）だけで、ほかのトークン（Workerのものなど）は403。参謀は自分のトークンを取り消せない（409）。無いトークンは404。監査に token:revoke・送り手・対象 <id>:<name> を残す。参謀のトークンは管理CLIで失効させても受付の次の起動で発行し直されるので、止めるには projectCreation.strategyOfficer を外す。',
+              'x-issue-desk-delegate': false,
+              'security': [{ 'pcToken': [] }],
+              'responses':
+                {
+                  '200':
+                    {
+                      'description': '取り消したトークンのidとname。',
+                      'content':
+                        { 'application/json': { 'schema': { 'type': 'object', 'additionalProperties': true } } },
+                    },
+                  '400': { '$ref': '#/components/responses/Error400' },
+                  '401': { '$ref': '#/components/responses/Error401' },
+                  '403': { '$ref': '#/components/responses/Error403' },
+                  '404': { '$ref': '#/components/responses/Error404' },
+                  '409': { '$ref': '#/components/responses/Error409' },
+                  '502': { '$ref': '#/components/responses/Error502' },
+                },
+              'parameters': [{ 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } }],
+              'requestBody':
+                {
+                  'required': true,
+                  'content':
+                    {
+                      'application/json':
+                        { 'schema': { 'type': 'object', 'properties': {}, 'additionalProperties': false } },
                     },
                 },
             },
@@ -632,8 +724,8 @@
           'get':
             {
               'operationId': 'get_api_projects',
-              'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': 'projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談の保存レコードを返し、その内容は相談の進行状態で変わるため、今回は固定応答型を定義しない。',
+              'summary': '新しいプロジェクトの相談・同意・作成・登録',
+              'description': 'projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。POST /api/projects/register で受け付けた登録専用の記録（mode=register）も一覧に含まれる。作成系・登録系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票・既存リポジトリの登録）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、登録専用APIは server/internal/projects/register.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談および登録の保存レコードを返し、その内容は進行状態で変わるため、今回は固定応答型を定義しない。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'pcToken': [] }],
               'responses':
@@ -656,9 +748,9 @@
             {
               'operationId': 'post_api_projects',
               'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': 'projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
+              'description': 'projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
               'x-issue-desk-delegate': false,
-              'security': [{ 'screenSession': [], 'csrfToken': [] }],
+              'security': [{ 'pcToken': [] }],
               'responses':
                 {
                   '202':
@@ -674,16 +766,6 @@
                   '409': { '$ref': '#/components/responses/Error409' },
                   '502': { '$ref': '#/components/responses/Error502' },
                 },
-              'parameters':
-                [
-                  {
-                    'name': 'Origin',
-                    'in': 'header',
-                    'required': true,
-                    'schema': { 'type': 'string' },
-                    'description': '受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。',
-                  },
-                ],
               'requestBody':
                 {
                   'required': true,
@@ -700,9 +782,103 @@
                                   'text': { 'type': 'string' },
                                   'provider': { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
                                 },
                               'additionalProperties': true,
+                            },
+                        },
+                    },
+                },
+            },
+        },
+      '/api/projects/register':
+        {
+          'post':
+            {
+              'operationId': 'post_api_projects_register',
+              'summary': '既存リポジトリを担当表・配置へ登録する',
+              'description': '参謀が Gitea に作成済みのリポジトリ（owner/name）を、相談・同意・リポジトリ作成を通らずに担当表（assignments.json）・fleet.json・NAS登録一覧（NAS配置時）およびローカル設定へ登録する（server/internal/projects/register.go）。projectCreation.strategyOfficer で指名した参謀のPC別トークンだけが送れる（運用の代行・利用者の発言は不要）。画面セッション・ほかのPC別トークン（運用の代行付きを含む）・hostd・一時キーは403、指名が無ければすべての送り手を403。projectCreation.owner が未設定なら404（server/internal/projects/http.go）。管理用接続や登録先設定が利用できないときは503。Gitea API でリポジトリの存在を確認し、無ければ404、確認できなければ502。既に登録完了済みまたは実行中（または別内容で進行中）のリポジトリは重複として409で断る。受理時は202で登録レコード（mode=register、status=registering）を返し、既存の Preflight・Publish・Registered で非同期に登録を進める。担当表PRがマージされたこと（NAS配置ではさらに担当表へのNAS反映）を確かめてからローカル設定へ反映して registered にし、マージ前やNAS反映前は registering のまま creation.waiting に待ち理由（マージ待ち・NAS反映待ち）を示す。待機中の registering 記録は作成と同じ周期復旧（server/internal/projects/recovery_loop.go の1分ごとの Recover）で続きが進むほか、待機中の記録や途中まで反映して registration_failed・registration_blocked になった記録（ローカル設定反映後の失敗を含む）へ参謀が同じ内容で再送したときも重複の409にせず同じ記録を使って反映済みの段を飛ばして続きから再開する（途中まで進んだ記録や待機中の記録への別内容の再送は409）。進み具合と結果（registering・registered・registration_failed・registration_blocked）は GET /api/projects と GET /api/projects/{id} で参謀のトークンから読める。',
+              'x-issue-desk-delegate': false,
+              'security': [{ 'pcToken': [] }],
+              'responses':
+                {
+                  '202':
+                    {
+                      'description': '既存リポジトリの登録を受理した記録。',
+                      'content':
+                        { 'application/json': { 'schema': { 'type': 'object', 'additionalProperties': true } } },
+                    },
+                  '400': { '$ref': '#/components/responses/Error400' },
+                  '401': { '$ref': '#/components/responses/Error401' },
+                  '403': { '$ref': '#/components/responses/Error403' },
+                  '404': { '$ref': '#/components/responses/Error404' },
+                  '409': { '$ref': '#/components/responses/Error409' },
+                  '502': { '$ref': '#/components/responses/Error502' },
+                  '503': { '$ref': '#/components/responses/Error503' },
+                },
+              'requestBody':
+                {
+                  'required': true,
+                  'content':
+                    {
+                      'application/json':
+                        {
+                          'schema':
+                            {
+                              'type': 'object',
+                              'required':
+                                ['repository', 'placement', 'description', 'testCommand', 'autoMerge', 'autoDeploy'],
+                              'properties':
+                                {
+                                  'repository':
+                                    {
+                                      'type': 'string',
+                                      'pattern': '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$',
+                                      'description': 'Gitea に既にあるリポジトリ（owner/name）。',
+                                    },
+                                  'placement':
+                                    {
+                                      'type': 'string',
+                                      'pattern': '^[a-z0-9][a-z0-9-]{0,30}$',
+                                      'description': '配置先・実装担当のPC名（assignments.json と fleet.json の hosts のキー）。',
+                                    },
+                                  'displayName':
+                                    {
+                                      'type': ['string', 'null'],
+                                      'minLength': 1,
+                                      'maxLength': 100,
+                                      'pattern': "\\S",
+                                      'description': '表示名（空白のみ不可、前後の空白を除き100 UTF-16コード単位以内。省略・null 時は repository の / より後ろを使う）。',
+                                    },
+                                  'description':
+                                    {
+                                      'type': 'string',
+                                      'description': 'リポジトリの説明（4000 UTF-16コード単位以内。最初の非空行200文字までを登録項目へ使う）。',
+                                    },
+                                  'testCommand':
+                                    {
+                                      'type': 'array',
+                                      'minItems': 1,
+                                      'maxItems': 20,
+                                      'items': { 'type': 'string' },
+                                      'description': '固定テストのコマンド配列。',
+                                    },
+                                  'setupCommand':
+                                    {
+                                      'type': ['array', 'null'],
+                                      'minItems': 1,
+                                      'maxItems': 20,
+                                      'items': { 'type': 'string' },
+                                      'description': 'テスト環境準備コマンドの配列（省略・null 可。NAS配置では指定不可）。',
+                                    },
+                                  'autoMerge': { 'type': 'boolean', 'description': '自動マージの有効・無効。' },
+                                  'autoDeploy':
+                                    {
+                                      'type': 'boolean',
+                                      'description': '自動デプロイの有効・無効（NAS配置では false のみ）。',
+                                    },
+                                },
+                              'additionalProperties': false,
                             },
                         },
                     },
@@ -714,8 +890,8 @@
           'get':
             {
               'operationId': 'get_api_projects_id',
-              'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': 'projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談の保存レコードを返し、その内容は相談の進行状態で変わるため、今回は固定応答型を定義しない。',
+              'summary': '新しいプロジェクトの相談・同意・作成・登録',
+              'description': 'projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。POST /api/projects/register で受け付けた登録専用の記録（mode=register）の進み具合と結果もこの経路で読める。作成系・登録系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票・既存リポジトリの登録）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、登録専用APIは server/internal/projects/register.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談および登録の保存レコードを返し、その内容は進行状態で変わるため、今回は固定応答型を定義しない。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'pcToken': [] }],
               'responses':
@@ -742,9 +918,9 @@
             {
               'operationId': 'post_api_projects_id_chat',
               'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': 'projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
+              'description': 'projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
               'x-issue-desk-delegate': false,
-              'security': [{ 'screenSession': [], 'csrfToken': [] }],
+              'security': [{ 'pcToken': [] }],
               'responses':
                 {
                   '202':
@@ -760,17 +936,7 @@
                   '409': { '$ref': '#/components/responses/Error409' },
                   '502': { '$ref': '#/components/responses/Error502' },
                 },
-              'parameters':
-                [
-                  { 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } },
-                  {
-                    'name': 'Origin',
-                    'in': 'header',
-                    'required': true,
-                    'schema': { 'type': 'string' },
-                    'description': '受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。',
-                  },
-                ],
+              'parameters': [{ 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } }],
               'requestBody':
                 {
                   'required': true,
@@ -784,9 +950,9 @@
             {
               'operationId': 'post_api_projects_id_approve',
               'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': '定義の確定した相談のリポジトリの作成に同意する。fingerprintは表示・読取した定義の指紋で、相談で定義が変わっていれば409。画面セッション（CSRF）か、運用の代行を許したPC別トークン（issue-desk-issue-control Skillのプロジェクト作成同意手順）が送れる。トークンでは利用者がチャットで対象を特定して承認した発言statement（8〜2000文字、空・定型語だけは400）と、利用者がチャットで指示した日時instructionAt（UTCオフセット付きISO 8601（秒まで。例 2026-11-11T11:58:00+09:00）、未来でなく7日以内）が必須で、approvalにvia=chat・送信元PC名pc・statement・instructionAtを記録する。画面ではstatementを使わずvia=screenを記録する。AIの判断・時間切れでは送らない。一時キーと未許可トークンは403。projectCreation設定がなければ404。',
-              'x-issue-desk-delegate': true,
-              'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'pcToken': [] }],
+              'description': '定義の確定した相談のリポジトリの作成に同意する。fingerprintは表示・読取した定義の指紋で、相談で定義が変わっていれば409。projectCreation.strategyOfficer で指名した参謀のPC別トークンだけが送れる。参謀は issue-desk の上位なので運用の代行・利用者の発言は求めず（statement・instructionAtなどfingerprint以外の項目は400）、approvalにvia=strategy-officer・送信元PC名pcを記録する。画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。projectCreation設定がなければ404。',
+              'x-issue-desk-delegate': false,
+              'security': [{ 'pcToken': [] }],
               'responses':
                 {
                   '200':
@@ -802,17 +968,7 @@
                   '409': { '$ref': '#/components/responses/Error409' },
                   '502': { '$ref': '#/components/responses/Error502' },
                 },
-              'parameters':
-                [
-                  { 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } },
-                  {
-                    'name': 'Origin',
-                    'in': 'header',
-                    'required': false,
-                    'schema': { 'type': 'string' },
-                    'description': '受付の同一Origin。画面のブラウザーは必須。PC別トークンでは送らなくてよい。',
-                  },
-                ],
+              'parameters': [{ 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } }],
               'requestBody':
                 {
                   'required': true,
@@ -827,18 +983,6 @@
                               'properties':
                                 {
                                   'fingerprint': { 'type': 'string', 'description': '同意する定義の指紋。' },
-                                  'statement':
-                                    {
-                                      'type': 'string',
-                                      'minLength': 8,
-                                      'maxLength': 2000,
-                                      'description': 'PC別トークンでは必須。利用者がチャットで対象を特定して承認した発言そのまま。',
-                                    },
-                                  'instructionAt':
-                                    {
-                                      'type': 'string',
-                                      'description': 'PC別トークンでは必須。利用者がチャットで承認した日時（UTCオフセット付きISO 8601（秒まで。例 2026-11-11T11:58:00+09:00）、未来でなく7日以内）。',
-                                    },
                                 },
                               'additionalProperties': false,
                             },
@@ -853,9 +997,9 @@
             {
               'operationId': 'post_api_projects_id_create',
               'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': 'projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
+              'description': 'projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
               'x-issue-desk-delegate': false,
-              'security': [{ 'screenSession': [], 'csrfToken': [] }],
+              'security': [{ 'pcToken': [] }],
               'responses':
                 {
                   '202':
@@ -871,17 +1015,7 @@
                   '409': { '$ref': '#/components/responses/Error409' },
                   '502': { '$ref': '#/components/responses/Error502' },
                 },
-              'parameters':
-                [
-                  { 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } },
-                  {
-                    'name': 'Origin',
-                    'in': 'header',
-                    'required': true,
-                    'schema': { 'type': 'string' },
-                    'description': '受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。',
-                  },
-                ],
+              'parameters': [{ 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } }],
               'requestBody':
                 {
                   'required': true,
@@ -895,9 +1029,9 @@
             {
               'operationId': 'post_api_projects_id_file',
               'summary': '新しいプロジェクトの相談・同意・作成',
-              'description': 'projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
+              'description': 'projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。',
               'x-issue-desk-delegate': false,
-              'security': [{ 'screenSession': [], 'csrfToken': [] }],
+              'security': [{ 'pcToken': [] }],
               'responses':
                 {
                   '202':
@@ -913,17 +1047,7 @@
                   '409': { '$ref': '#/components/responses/Error409' },
                   '502': { '$ref': '#/components/responses/Error502' },
                 },
-              'parameters':
-                [
-                  { 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } },
-                  {
-                    'name': 'Origin',
-                    'in': 'header',
-                    'required': true,
-                    'schema': { 'type': 'string' },
-                    'description': '受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。',
-                  },
-                ],
+              'parameters': [{ 'name': 'id', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } }],
               'requestBody':
                 {
                   'required': true,

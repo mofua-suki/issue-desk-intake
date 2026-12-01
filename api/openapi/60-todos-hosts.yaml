@@ -49,8 +49,8 @@
                                   'id': { 'type': 'string' },
                                   'project': { 'type': 'string' },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
-                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
+                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                                 },
                               'additionalProperties': true,
                             },
@@ -96,7 +96,7 @@
             {
               'operationId': 'get_api_todos_id',
               'summary': 'TODO詳細',
-              'description': '処理と状態による可否は参照先の実装を正本とする。',
+              'description': 'TODOから同じIDの閲覧可能な相談へ移行済みの場合は409でcode=todo_startedを返す。移行を確認できない同IDの相談との衝突は409でcode=REQUEST_REJECTED。どちらも見つからないIDには404を返す。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -122,7 +122,7 @@
             {
               'operationId': 'post_api_todos_id_save',
               'summary': 'TODOのsave',
-              'description': 'saveは同じ送信IDで照合、revisionが違えば409。トークンは自分のTODOを保存でき、代行許可があれば所有者を問わない。画像は既存のものを引き継ぐ。一時キーもimages省略時は既存を維持。',
+              'description': '同じ送信IDと保存内容（実行先を含む）の再送は保存済みのTODOを返す。同じ送信IDで保存内容が違うか、再送以外でrevisionが違えば409。トークンは自分のTODOを保存でき、代行許可があれば所有者を問わない。画像は既存のものを引き継ぐ。一時キーもimages省略時は既存を維持。',
               'x-issue-desk-delegate': '他の所有者',
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -167,12 +167,12 @@
                                   'text': { 'type': 'string' },
                                   'images': { 'type': 'array', 'items': { 'type': 'string' } },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
                                   'provider':
                                     {
                                       'type': 'string',
-                                      'enum': ['codex', 'claude'],
-                                      'description': '相談を始めるときの実行先。省略時は保存済みの実行先を維持。スクリプトは渡せない（変更は受付画面のTODOタブ）。',
+                                      'enum': ['codex', 'claude', 'antigravity'],
+                                      'description': '相談を始めるときの実装先。省略時とPCトークンでの保存時は保存済みの実装先を維持する。',
                                     },
                                   'check':
                                     {
@@ -213,7 +213,7 @@
             {
               'operationId': 'post_api_todos_id_start',
               'summary': 'TODOのstart',
-              'description': 'TODOを同じIDの下書きへ永続保存して202を返す。重複照合とAIは非同期。同一ID再送は既存の相談を返す。下書きのtopicCheck.stateはpending（照合待ち）、complete（取得範囲の照合完了）、incomplete（上限・時間切れ・失敗）。incompleteは重複なしを意味しない。GET /api/drafts/{id}で確認できる。revisionが違えば409。保管済みの起票先は409 repository_archivedで拒否し、保管状態を照会できない場合は開始を続ける。',
+              'description': 'TODOを同じIDの下書きへ永続保存して202を返す。重複照合とAIは非同期。再送時は同じIDでこのTODOから開始済みの相談を202で返す。同じIDに別の相談があれば409 REQUEST_REJECTED、TODOも相談もなければ404。下書きのtopicCheck.stateはpending（照合待ち）、complete（取得範囲の照合完了）、incomplete（上限・時間切れ・失敗）。incompleteは重複なしを意味しない。GET /api/drafts/{id}で確認できる。revisionが違えば409。保管済みの起票先は409 repository_archivedで拒否する。Giteaに存在しない起票先は409 repository_not_foundで拒否する。404以外の照会失敗は開始を続ける。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -255,9 +255,9 @@
                                 {
                                   'id': { 'type': 'string' },
                                   'revision': { 'type': 'integer' },
-                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
                                   'tier':
                                     {
                                       'type': 'string',
@@ -819,7 +819,7 @@
             {
               'operationId': 'post_api_hosts_host_hostd_command',
               'summary': 'hostdへ指示(install・rollback・pin・follow)を発行する',
-              'description': '受付と同じPC上のスクリプトも、有効な許可(hostd-repairの<PC名>:retry-failed-image)がある場合だけinstallを発行できる(許可が無い・install以外は403)。installは同じ版の失敗の記録を消し、hostdが次の周期で再試行できるようにする。受付画面の利用者と運用の代行を許したPC別トークンだけ(hostd専用トークン・一時キー・許していないPC別トークンは発行できない)。本文は{id(32桁小文字16進),kind,tag?,ttlSeconds?(60〜86400、既定3600)}。install・pinのtagは発行履歴に登録済みの版(sha12と任意の-python)だけで、未登録・形違いは400で保存しない。rollbackのtagはprevious(既定)かlast-good、followにtagは付けない。1台につき有効な未実行の指示は1件で、別のidは409。同じidの同じ内容は冪等(created=false)、内容が違えば409。PCの行が無ければ404。保存はhosts.hostd_healthのcommands項目(issue-desk-worker/docs/client-hostd-commands.md)。',
+              'description': '受付と同じPC上のスクリプトも、有効な許可(hostd-repairの<PC名>:retry-failed-image)がある場合だけinstallを発行できる(許可が無い・install以外は403)。installは同じ版の失敗の記録を消し、hostdが次の周期で再試行できるようにする。受付画面の利用者と運用の代行を許したPC別トークンだけ(hostd専用トークン・一時キー・許していないPC別トークンは発行できない)。本文は{id(32桁小文字16進),kind,tag?,ttlSeconds?(60〜86400、既定3600)}。install・pinのtagは発行履歴に登録済みの版(sha12と任意の-python)だけで、未登録・形違いは400で保存しない。rollbackのtagはprevious(既定)かlast-good、followにtagは付けない。1台につき有効な未実行の指示は1件で、別のidは409。同じidの同じ内容は冪等(created=false)、内容が違えば409。PCの行が無ければ404。保存はhosts.hostd_healthのcommands項目。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'pcToken': [] }],
               'responses':
