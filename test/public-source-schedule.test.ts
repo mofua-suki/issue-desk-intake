@@ -455,7 +455,7 @@ test('両対象の準備は前提不足と失敗を分離し安全な前回記�
       ref,
     );
     // A generator failure for one target must not prevent the other from finishing.
-    registration.intake.source.paths = ['missing-file'];
+    registration.intake.source.paths = ['.env'];
     writeFileSync(f.registry, JSON.stringify(registration));
     const failed = run('failed');
     assert.notEqual(failed.status, 0);

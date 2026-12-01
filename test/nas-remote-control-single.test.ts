@@ -11,6 +11,8 @@ const KEEP = [
   'issue-desk-worker',
   'demo-image-generator',
   'image-review-client',
+  'second-opinion',
+  'strategy-officer',
 ];
 
 // 状態は $SC_STATE/<unit>.{active,enabled,failed} の有無。呼び出しは $SC_LOG へ1行ずつ。
@@ -201,15 +203,14 @@ test(
       );
     }
     assert.ok(!r.log.includes('disable --now claude-rc@issue-desk-intake'));
-    assert.ok(
-      t.has('issue-desk-worker', 'active') &&
-        t.has('issue-desk-worker', 'enabled'),
-    );
-    assert.equal(
-      cj.projects[path.join(t.home, 'rc/issue-desk-worker')]
-        .hasTrustDialogAccepted,
-      true,
-    );
+    for (const n of KEEP) {
+      assert.ok(t.has(n, 'active') && t.has(n, 'enabled'), n);
+      assert.equal(
+        cj.projects[path.join(t.home, 'rc', n)].hasTrustDialogAccepted,
+        true,
+        n,
+      );
+    }
 
     // 2回目: そろっていれば何も出さず、止め直さない。
     const again = t.run();
@@ -272,6 +273,8 @@ test(
     assert.equal(r.status, 0, r.err);
     assert.ok(t.has('issue-desk-worker', 'active'));
     assert.ok(t.has('demo-image-generator', 'active'));
+    assert.ok(t.has('second-opinion', 'active'));
+    assert.ok(t.has('strategy-officer', 'active'));
     assert.ok(!t.has('image-review-client', 'active'));
     assert.ok(t.has('demo-image-culling', 'active'));
   },
@@ -347,7 +350,7 @@ test(
     const r = t.run({ DRY_RUN: '1' });
     assert.match(
       r.out,
-      /^\[update:dry-run\] 予定（最後に）: claude-rc@issue-desk-intake\.service とシステムの窓口 issue-desk-worker demo-image-generator/,
+      /^\[update:dry-run\] 予定（最後に）: claude-rc@issue-desk-intake\.service とシステムの窓口 issue-desk-worker demo-image-generator image-review-client second-opinion strategy-officer /,
     );
     assert.equal(r.log, '');
   },

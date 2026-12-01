@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"issue-desk-intake/server/internal/auth"
+	"issue-desk-intake/server/internal/completionplan"
 	"issue-desk-intake/server/internal/consultations"
 	"issue-desk-intake/server/internal/filing"
 	"issue-desk-intake/server/internal/fleet"
@@ -23,9 +24,10 @@ import (
 // dispatch, fencing, merge turns and terminal report receipts use real stores
 // and the production HTTP routes. This does not emulate Worker internals.
 type pipelineIssueAPI struct {
-	mu    sync.Mutex
-	issue map[string]any
-	posts int
+	mu      sync.Mutex
+	issue   map[string]any
+	posts   int
+	succeed bool
 }
 
 func (a *pipelineIssueAPI) Issues(context.Context, string, string) ([]map[string]any, error) {
@@ -47,6 +49,9 @@ func (a *pipelineIssueAPI) CreateIssue(_ context.Context, _ string, input any) (
 	a.posts++
 	body := fleet.Object(input)
 	a.issue = map[string]any{"number": int64(1), "state": "open", "title": body["title"], "body": body["body"], "user": map[string]any{"login": "intake"}}
+	if a.succeed {
+		return a.issue, nil
+	}
 	// The external side committed, but the sender never received its response.
 	return nil, &gitea.Error{UnknownOutcome: true}
 }
@@ -233,5 +238,101 @@ func TestConsultationFilingDispatchAndMergeRecoverAcrossLostResponses(t *testing
 	}
 	if err = db.QueryRow("SELECT count(*) FROM jobs WHERE status='merged'").Scan(&count); err != nil || count != 1 {
 		t.Fatal(err, count)
+	}
+}
+
+func TestIntakeIssueAcceptsAntigravityImplementationProvider(t *testing.T) {
+	plan := completionplan.Plan{Version: 1, Basis: "既存の条件を維持する", Approvals: []completionplan.Approval{}}
+	for _, phase := range []string{"implementation", "verification", "merge", "deployment"} {
+		plan.Steps = append(plan.Steps, completionplan.Step{Phase: phase, Owner: "担当者", Prerequisite: "必要条件を確認", Evidence: "結果を確認"})
+	}
+	for _, tc := range []struct {
+		name, fields, provider, consultation, problem string
+		status                                        int
+	}{
+		{"antigravity", `,"provider":"antigravity","consultationProvider":"claude"`, "antigravity", "claude", "", 202},
+		{"codex", `,"provider":"codex"`, "codex", "codex", "", 202},
+		{"claude", `,"provider":"claude"`, "claude", "codex", "", 202},
+		{"default", ``, "codex", "codex", "", 202},
+		{"invalid provider", `,"provider":"invalid"`, "", "", "", 400},
+		{"invalid consultation provider", `,"consultationProvider":"invalid"`, "", "", "相談元はcodex、claude、antigravityから指定してください。", 400},
+		{"unconfigured Antigravity consultation", `,"consultationProvider":"antigravity"`, "", "", "受付用Antigravityを設定してから相談先に選んでください。", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			var options WorkerRouteOptions
+			_, db, token := workerFixtureOptions(t, true, func(o *WorkerRouteOptions) { options = *o })
+			records, err := consultations.OpenRecords(ctx, options.AppDB)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue, err := jobs.New(db, jobs.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			external := &pipelineIssueAPI{succeed: true}
+			config := filing.BuildConfig{Config: map[string]any{"model": "model", "antigravity": map[string]any{"model": "model"}}, Project: func(string) error { return nil }, ProviderLabels: func(context.Context, string, string) ([]int64, error) { return nil, nil }}
+			filer, err := filing.New(ctx, filing.Options{Records: records, API: external, Jobs: queue, Project: func(string) error { return nil }, Own: func(u map[string]any) bool { return u["login"] == "intake" }, Build: func(ctx context.Context, d filing.Record) (filing.Prepared, error) {
+				return filing.Prepare(ctx, config, d)
+			}, Check: func(context.Context, filing.Record) error { return nil }, Link: func(string, int64) string { return "/fixture" }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var engine *consultations.Engine
+			service, err := consultations.New(consultations.Options{Records: records, Auth: options.Auth, Project: func(string) error { return nil }, Providers: func() []string { return []string{"codex", "claude", "antigravity"} }, Submit: filer.Submit, SubmissionQueued: func(d consultations.Record) {
+				if engine != nil {
+					engine.SubmitQueued(d)
+				}
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			service.RegisterDrafts(mux)
+			const id = "11111111-1111-4111-8111-111111111111"
+			body := `{"id":"` + id + `","project":"owner/repo","text":"実装を依頼する","tier":"light"` + tc.fields + `}`
+			status, response := workerRequest(t, mux, token, "POST", "/api/issues", body)
+			if status != tc.status || tc.problem != "" && response["error"] != tc.problem {
+				t.Fatalf("status=%d response=%v, want status=%d error=%q", status, response, tc.status, tc.problem)
+			}
+			if status != 202 {
+				return
+			}
+			engine, err = consultations.NewEngine(ctx, consultations.EngineOptions{Service: service, Principal: func(context.Context, string) (auth.Principal, error) {
+				return auth.Principal{Kind: auth.PC, TokenID: "test-token", Name: "nas", Delegated: true}, nil
+			}, Turn: func(context.Context, consultations.Record) (consultations.Record, error) {
+				return consultations.Record{"title": "実装する", "body": "## 目的\n実装する\n\n## 受入条件\n- 動作を確認する", "ready": true, "questions": []any{}, "completionPlan": plan.Record(), "changeScope": consultations.Record{"known": true, "paths": []any{"server/a.go"}}}, nil
+			}, Submit: func(c context.Context, d consultations.Record) (consultations.Record, error) {
+				return filer.SubmitAccepted(c, fleet.Text(d["id"]), consultations.Record{"revision": d["revision"]}, auth.Principal{Kind: auth.PC, TokenID: "test-token", Delegated: true})
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.BindEngine(engine)
+			if err = engine.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				d, ok, e := records.Get(ctx, "drafts", id)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if ok && d["status"] == "submitted" && !engine.Busy(id) {
+					if d["provider"] != tc.provider || d["consultationProvider"] != tc.consultation {
+						t.Fatalf("draft: %v", d)
+					}
+					var provider string
+					if e = db.QueryRowContext(ctx, "SELECT provider FROM jobs").Scan(&provider); e != nil || provider != tc.provider {
+						t.Fatalf("job provider=%q error=%v", provider, e)
+					}
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			d, _, _ := records.Get(ctx, "drafts", id)
+			t.Fatalf("submission did not complete: %v", d)
+		})
 	}
 }

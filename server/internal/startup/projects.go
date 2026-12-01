@@ -17,7 +17,11 @@ import (
 )
 
 func projectMergeID(value map[string]any) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("project-registration:%s:%v:%s", fleet.Text(value["repo"]), value["number"], fleet.Text(value["head"]))))
+	key := fmt.Sprintf("project-registration:%s:%v:%s", fleet.Text(value["repo"]), value["number"], fleet.Text(value["head"]))
+	if attempt := fleet.Int64(value["attempt"]); attempt > 1 {
+		key = fmt.Sprintf("%s:attempt:%d", key, attempt)
+	}
+	sum := sha256.Sum256([]byte(key))
 	b := sum[:16]
 	b[6] = (b[6] & 15) | 80
 	b[8] = (b[8] & 63) | 128
@@ -28,7 +32,8 @@ func (a *App) registerProjects() error {
 	if e != nil {
 		return e
 	}
-	owner := fleet.Text(fleet.Object(values["projectCreation"])["owner"])
+	creation := fleet.Object(values["projectCreation"])
+	owner := fleet.Text(creation["owner"])
 	var admin *gitea.Client
 	var projectAPI projects.Gitea
 	if owner != "" {
@@ -67,7 +72,9 @@ func (a *App) registerProjects() error {
 		Acquire: a.acquireGate, AppDB: a.SQLite.DB(), Auth: a.Auth, Owner: owner, ConfigFile: a.Config.File, RuntimeDir: a.Config.RuntimeDir,
 		Provider: fleet.Text(values["provider"]), Gitea: projectAPI, Repositories: a.Repositories,
 		Answer: a.AI.Answer, Home: a.Home, DeskNumber: a.DeskNumber, Publish: a.Publish,
-		Preflight: registration.Preflight, Registration: registration.Publish, Registered: registration.Registered,
+		AntigravityEnabled: a.Config.Antigravity != "",
+		StrategyOfficer:    fleet.Text(creation["strategyOfficer"]),
+		Preflight:          registration.Preflight, Registration: registration.Publish, Registered: registration.Registered,
 		Submit: a.submitProjectDraft,
 		Collaborators: func(placement string) []string {
 			current, err := a.Values()

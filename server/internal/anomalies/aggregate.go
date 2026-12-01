@@ -45,6 +45,8 @@ func uncachedRatio(rows []map[string]any, step string) inputRatio {
 			if input < 0 {
 				io = false
 			}
+		} else if r["provider"] == "antigravity" && (r["source"] == "intake" || r["source"] == "worker") {
+			write, wo = 0, true
 		} else if r["provider"] != "claude" {
 			io = false
 		}

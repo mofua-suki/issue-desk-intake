@@ -31,6 +31,9 @@ type Options struct {
 	DirectPRBase func(context.Context, string) (string, error)
 	Log          func(string)
 	HTTPClient   *http.Client
+	// StrategyOfficer is the PC token name designated by projectCreation.strategyOfficer.
+	// That token may list, issue, revoke and (un)delegate PC tokens through /api/tokens.
+	StrategyOfficer string
 }
 type service struct {
 	Options
@@ -54,11 +57,12 @@ func Register(mux *http.ServeMux, options *Options) error {
 	}
 	if _, err := s.AppDB.Exec(`CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ai_decisions(id TEXT PRIMARY KEY,json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS failure_patterns(id TEXT PRIMARY KEY,json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL);
 `); err != nil {
 		return err
 	}
-	for _, path := range []string{"/api/tokens", "/api/tokens/", "/api/decisions", "/api/decisions/", "/api/ai-decisions", "/api/ai-decisions/", "/api/permission-grants", "/api/permission-grants/", "/api/ssh-tickets", "/api/ssh-tickets/", "/api/push/key", "/api/push/subscriptions", "/api/push/test", "/api/diagnostics/db", "/api/diagnostics/db-query", "/api/diagnostics/cpu", "/api/diagnostics/goroutines", "/api/diagnostics/activity"} {
+	for _, path := range []string{"/api/tokens", "/api/tokens/", "/api/decisions", "/api/decisions/", "/api/ai-decisions", "/api/ai-decisions/", "/api/failure-patterns", "/api/permission-grants", "/api/permission-grants/", "/api/strategist-delegations", "/api/strategist-delegations/", "/api/ssh-tickets", "/api/ssh-tickets/", "/api/push/key", "/api/push/subscriptions", "/api/push/test", "/api/diagnostics/db", "/api/diagnostics/db-query", "/api/diagnostics/cpu", "/api/diagnostics/goroutines", "/api/diagnostics/activity"} {
 		mux.HandleFunc(path, s.serve)
 	}
 	if err := s.restoreDecisions(context.Background()); err != nil {
@@ -110,6 +114,9 @@ func (s *service) route(r *http.Request) (policy auth.Policy, handler endpoint) 
 	case strings.HasPrefix(r.URL.Path, "/api/tokens"):
 		policy = auth.Policy{Screen: true}
 		handler = s.tokens
+	case r.URL.Path == "/api/failure-patterns":
+		policy = auth.Policy{PC: true, RequireDelegation: true}
+		handler = s.failurePatterns
 	case strings.HasPrefix(r.URL.Path, "/api/ai-decisions"):
 		policy = auth.Policy{PC: true, RequireDelegation: true}
 		handler = s.aiDecisions
@@ -119,6 +126,9 @@ func (s *service) route(r *http.Request) (policy auth.Policy, handler endpoint) 
 	case strings.HasPrefix(r.URL.Path, "/api/permission-grants"):
 		policy = auth.Policy{Screen: true, PC: true, CLI: true, RequireDelegation: true}
 		handler = s.grants
+	case strings.HasPrefix(r.URL.Path, "/api/strategist-delegations"):
+		policy = auth.Policy{PC: true, RequireDelegation: true}
+		handler = s.delegations
 	case strings.HasPrefix(r.URL.Path, "/api/ssh-tickets"):
 		policy = auth.Policy{Screen: true, PC: true, CLI: true}
 		handler = s.ssh
@@ -132,6 +142,9 @@ func (s *service) route(r *http.Request) (policy auth.Policy, handler endpoint) 
 // authorize checks the principal against the route's policy. A denied DB query
 // is still audited by dbQuery, whose error is the reply.
 func (s *service) authorize(r *http.Request, principal auth.Principal, policy auth.Policy) (denied bool, err error) {
+	if (strings.HasPrefix(r.URL.Path, "/api/tokens") || strings.HasPrefix(r.URL.Path, "/api/strategist-delegations") || r.Method == http.MethodPost && r.URL.Path == "/api/permission-grants") && s.strategyOfficer(principal) {
+		return false, nil
+	}
 	problem := auth.Authorize(principal, policy)
 	if problem == nil {
 		return false, nil

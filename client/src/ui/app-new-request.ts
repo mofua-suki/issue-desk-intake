@@ -25,7 +25,7 @@ const newProjectValue = '__new_project__';
 // 新しいプロジェクトの値と重ならない値にする。受付へは project を null にし unassigned: true を付けて送る。
 const unassignedValue = '__unassigned__';
 const unassignedText = 'プロジェクト未定';
-// 相談がプロジェクト未定で始まったか（受付の下書きの unassigned。判定は server/src/intake-actions.mjs の unassignedDraft と同じ）。
+// 相談がプロジェクト未定で始まったか（受付の下書きの unassigned。判定は server/internal/consultations）。
 const unassignedDraft = (
   d: Pick<Draft, 'unassigned' | 'project'> | null | undefined,
 ) => d?.unassigned === true && !d?.project;
@@ -56,7 +56,7 @@ function newDraft({
   // 一覧のボタンから開くとURLは一覧のまま。画面の自動更新で戻せるよう、表示中の画面として覚える。
   current = { type: 'new', share };
   const defaults = savedDefaults();
-  // 管理側で projectCreation を設定したときだけ「新しいプロジェクト」を選べる（server/src/project-intake.mjs）。
+  // 管理側で projectCreation を設定したときだけ「新しいプロジェクト」を選べる（server/internal/screenapi/meta.go）。
   const creation = meta.projectCreation;
   const project = el(
     'select',
@@ -78,8 +78,17 @@ function newDraft({
   );
   if (defaults.project) selectOption(project, defaults.project);
   if (preset && creation) selectOption(project, preset);
-  const settings = providerField(defaults.provider || 'codex');
-  const consultation = providerField('codex', '相談するAI');
+  const settings = providerField(
+    defaults.provider || 'codex',
+    undefined,
+    undefined,
+    true,
+    () => project.value,
+  );
+  const consultation = providerField(
+    defaults.consultationProvider || 'codex',
+    '相談するAI',
+  );
   const consultationNode = consultation.node;
   const priority = priorityField();
   const tier = tierField();
@@ -106,7 +115,8 @@ function newDraft({
   // 起票はこの受付だが実装は別のPCが行うプロジェクトがある。依頼を書く前に分かるようにする。
   const hostHint = hint('');
   function updateHostHint() {
-    // 新しいプロジェクトの相談は難易度の指定を送らない（tiers があれば常に高。server/src/intake-tiers.mjs の projectSettings）。
+    settings.update();
+    // 新しいプロジェクトの相談は難易度の指定を送らない（tiers があれば常に高）。
     tier.node.hidden = !!creation && project.value === newProjectValue;
     if (creation && project.value === newProjectValue) {
       hostHint.textContent = `新しいリポジトリ（${creation.owner}/<名前>）の定義をAIと相談します。配置先は A9 MAX か NAS（NAS は Node.js だけで、自動デプロイなし）です。確定した定義を確認して「リポジトリを作成する」を押すまで、リポジトリは作りません。画像の添付とTODOへの保存はできません。`;
@@ -301,16 +311,22 @@ function newDraft({
         api<Todo>('/api/todos', {
           id: todoId,
           project: project.value,
-          ...settings.value(),
+          provider: settings.value().provider,
           consultationProvider: consultation.value().provider,
         }),
       );
       // 前回の保存の応答を失っていた場合の突き合わせ。受理済みならこの入力は受付にあり、受理後に
-      // 書き足した分だけを新しい送信ID・画像IDで保存する（前回の結果で書き足しを消さない）。
-      if (await inputImages.adoptTodo(created)) {
-        await inputImages.clear();
-        if (!inputImages.valid()) return;
-        return savedToList();
+      // 書き足した内容や選び直した実行先は新しい送信IDで保存する。
+      // 照合と入力の片付けの間に実行先が変わらないようにする。
+      settings.node.inert = true;
+      try {
+        if (await inputImages.adoptTodo(created, settings.value().provider)) {
+          await inputImages.clear();
+          if (!inputImages.valid()) return;
+          return savedToList();
+        }
+      } finally {
+        settings.node.inert = false;
       }
       if (!inputImages.valid()) return;
       // 版を進めてよいのは、自分の保存が受理されたと確認できたとき（上の adoptTodo）だけ。初回はこの
@@ -332,13 +348,15 @@ function newDraft({
           project: project.value,
           todo: todoId,
         });
+        // 画像の準備中に選び直せる。送信する段階でその実行先を確定する。
+        settings.node.inert = true;
         await inputImages.live(
           api(`/api/todos/${todoId}/save`, {
             id: message.id,
             revision: base,
             text: message.text,
             images: [...kept, ...message.images],
-            ...settings.value(),
+            provider: settings.value().provider,
             consultationProvider: consultation.value().provider,
           }),
         );
@@ -346,6 +364,7 @@ function newDraft({
         if (!inputImages.valid()) return;
         await savedToList();
       } finally {
+        settings.node.inert = false;
         inputImages.release();
       }
     });
@@ -373,7 +392,10 @@ function newDraft({
     sharePaste,
     inputImages.node,
     meta.providers.length > 1 ? settings.node : null,
-    meta.providers.length > 1 ? consultationNode : null,
+    meta.consultationAntigravity ||
+      meta.providers.filter((p) => p.id !== 'antigravity').length > 1
+      ? consultationNode
+      : null,
     priority.node,
     tier.node,
     implementationTier.node,
@@ -448,6 +470,11 @@ function newDraft({
       duplicateBox.replaceChildren();
       if (!project.value) throw Error('プロジェクトを選んでください。');
       if (project.value === newProjectValue) return startProject();
+      if (
+        consultation.value().provider === 'antigravity' &&
+        inputImages.imageCount()
+      )
+        throw Error('画像付きの相談にはCodexまたはClaudeを選んでください。');
       // 該当無し（Issue #689）は project を null にし unassigned: true を付けて相談を作る。
       const unassigned = project.value === unassignedValue;
       if (!inputImages.creation()?.tier) tier.require();
@@ -478,6 +505,7 @@ function newDraft({
             ),
           );
       selectOption(project, d.project ?? unassignedValue);
+      settings.update();
       project.disabled = true;
       if (d.status === 'submitted') {
         await inputImages.adopt(d);
@@ -498,7 +526,11 @@ function newDraft({
             : message,
         );
         // 開始できた選択だけを覚える。選び直しただけでは更新しない。
-        rememberDefaults(d.project, d.provider || settings.value().provider);
+        rememberDefaults(
+          d.project,
+          d.provider || settings.value().provider,
+          d.consultationProvider || 'codex',
+        );
         await inputImages.clear();
         if (!inputImages.valid()) return;
         mobileView = 'chat';

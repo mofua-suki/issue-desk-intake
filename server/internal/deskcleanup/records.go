@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 	"maps"
@@ -66,7 +67,7 @@ func archive(ctx context.Context, q interface {
 }) ([]Object, error) {
 	var raw string
 	err := q.QueryRowContext(ctx, bindSQL(`SELECT json FROM settings WHERE id='desk-cleanup-archive'`)).Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return []Object{}, nil
 	}
 	if err != nil {

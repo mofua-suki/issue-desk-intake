@@ -204,10 +204,11 @@ export function imageComposer({
   // 保存の応答を失ったあと、受付が実際に受理した内容とこの端末の入力を突き合わせる。同じなら未保存入力を
   // 片付け、受理後に書き足していれば残りへ新しい送信ID・画像IDを与える。前回の結果を「保存できた」と
   // 取り違えて書き足しを消さないための照合で、相談側の adopt と同じ考え方。
-  async function adoptTodo(todo: ComposerTodo) {
+  async function adoptTodo(todo: ComposerTodo, selectedProvider?: string) {
     await live(ready);
     if (!todo || !todo.requestId || todo.requestId !== state.id) return false;
     const savedIds = (todo.images || []).map((i) => i.id);
+    const provider = selectedProvider || state.edit?.provider;
     const todoPending = state.todoPending;
     const dueMatches = todoPending?.dueAtOmitted
       ? true
@@ -215,6 +216,7 @@ export function imageComposer({
         state.edit.todoCheck.dueDate === (todo.dueAt || '').slice(0, 10);
     const accepted =
       todo.body === state.text.trim() &&
+      (!provider || provider === (todo.provider || 'codex')) &&
       JSON.stringify(savedIds) ===
         JSON.stringify(state.images.map((i) => i.id)) &&
       (!todoPending ||

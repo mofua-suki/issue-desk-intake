@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/consultations"
 	"issue-desk-intake/server/internal/contract"
@@ -156,7 +157,7 @@ func readIncidentLedger(ctx context.Context, db *sql.DB, readIncident []func(con
 		if settings {
 			var raw string
 			err = db.QueryRowContext(ctx, bindSQL(`SELECT json FROM settings WHERE id='incident-deadline'`)).Scan(&raw)
-			if err != nil && err != sql.ErrNoRows {
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
 			if err == nil {

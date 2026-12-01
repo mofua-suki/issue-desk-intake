@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ func (s *Service) hostReady(ctx context.Context, host string) (bool, error) {
 	var heartbeat time.Time
 	var raw []byte
 	e := s.o.Postgres.QueryRowContext(ctx, `SELECT ready,heartbeat_at,capabilities FROM hosts WHERE host=$1`, host).Scan(&ready, &heartbeat, &raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return false, nil
 	}
 	if e != nil {
@@ -78,7 +79,7 @@ func (s *Service) repostHost(ctx context.Context, config Object, repo string) (s
 func (s *Service) command(ctx context.Context, id string) (*dispatch.Command, error) {
 	var raw []byte
 	e := s.o.Postgres.QueryRowContext(ctx, `SELECT row_to_json(c) FROM job_commands c WHERE id=$1`, id).Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {

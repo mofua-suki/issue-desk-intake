@@ -17,8 +17,7 @@ async function todoView(
     const e = uiError(caughtValue);
     if (!isCurrent(id)) return;
     // 相談を始めたTODOは下書きへ移っている（同じID）。消えたのではなく、行き先が変わっただけ。
-    // 置き換えで移り、戻る操作がTODOのURLと相談の間で循環しないようにする。ほかの理由の409では移らない（Issue #514。
-    // 受付の識別子は server/src/intake-draft-rules.mjs の startedCode）。
+    // 履歴の現在の項目を置き換え、戻る操作がTODOのURLと相談の間で循環しないようにする。
     if (e.status === 409 && e.code === 'todo_started')
       return draftView(
         todoId,
@@ -86,7 +85,7 @@ function todoReviewView(t: Todo, now = Date.now()) {
     : null;
 }
 function renderTodo(t: Todo) {
-  // 保存・相談を始める・削除のボタンは、受付が返した actions だけで出し分ける（docs/intake-api.md）。
+  // 保存・相談を始める・削除のボタンは、受付が返した actions だけで出し分ける。
   const can = (name: string) => (t.actions || []).includes(name);
   const scope = { project: t.project, todo: t.id };
   const savedIds = () => (t.images || []).map((i) => i.id);
@@ -145,16 +144,27 @@ function renderTodo(t: Todo) {
   const saveState = el('div', { class: 'preview-note' });
   const settings = providerField(
     t.provider || 'codex',
-    '相談を始めるときの実行先',
+    '相談を始めるときの実装先',
     () => {
       rememberEdit();
       updateSaveState();
     },
+    true,
+    () => t.project ?? '',
   );
   const inputImages = composer(`todo:${t.id}`, text, false, () =>
     updateSaveState(),
   );
-  // 相談を始めるときに依頼元（利用者）が選ぶ。TODOには保存しない。
+  // 相談先の選び直しと難易度は開始時に送る。
+  const savedConsultationProvider = t.consultationProvider || 'codex';
+  const consultation = providerField(
+    savedConsultationProvider,
+    '相談するAI',
+    undefined,
+    false,
+    undefined,
+    true,
+  );
   const tier = tierField();
   // 改名で依頼先の名前が変わったときの出口。入力を保持したまま新しい名前へ移す。
   const retarget = retargetNotice(inputImages, () => scope, updateSaveState);
@@ -174,6 +184,13 @@ function renderTodo(t: Todo) {
     if (chosenProvider() !== (t.provider || 'codex'))
       return 'TODOの実行先の選択が未保存です';
     if (checkChanged()) return 'TODOの確認条件・期限が未保存です';
+    const consultationProvider = consultation.value().provider;
+    if (
+      can('start') &&
+      consultationProvider &&
+      consultationProvider !== savedConsultationProvider
+    )
+      return 'TODOの相談先の選択が未送信です';
     return null;
   };
   // この端末の未保存入力が、どの版を元にしているか。開き直しただけでは付け替えない。
@@ -350,14 +367,6 @@ function renderTodo(t: Todo) {
       inputImages.release();
     }
   }
-  async function started() {
-    try {
-      await api(`/api/drafts/${t.id}`);
-      return true;
-    } catch {
-      return false;
-    }
-  }
   const save = el('button', { class: 'primary', type: 'button', text: '保存' });
   async function saveAndShow() {
     const stored = await persist();
@@ -382,6 +391,8 @@ function renderTodo(t: Todo) {
     action(start, async () => {
       try {
         tier.require();
+        const consultationProvider = consultation.value().provider;
+        if (!consultationProvider) throw Error('相談するAIを選んでください。');
         // 最新の本文・画像・実行先を保存してから渡す。ここで初めてAIが動く。
         const latest = await persist();
         if (!inputImages.valid()) return;
@@ -389,20 +400,15 @@ function renderTodo(t: Todo) {
           api(`/api/todos/${t.id}/start`, {
             revision: latest.revision,
             provider: chosenProvider(),
+            consultationProvider,
             ...tier.value(),
           }),
         );
       } catch (caughtValue) {
         const e = uiError(caughtValue);
         if (!inputImages.valid()) throw e;
-        // 応答を失った再試行で二重に開始しない。開始済みならその相談を開く。
-        // TODOのURLは相談へ置き換える（戻るで開始済みのTODOを経由せず、元の一覧へ戻れる）。
-        if (await started()) {
-          if (inputImages.valid()) await draftView(t.id, null, 'replace');
-          return;
-        }
-        if (!inputImages.valid()) throw e;
-        await todoView(t.id, e);
+        // 応答を失ったときは、TODOの取得が移行済みを示した場合だけ相談を開く。
+        await todoView(t.id, e, false);
         return;
       }
       if (!inputImages.valid()) return;
@@ -458,6 +464,7 @@ function renderTodo(t: Todo) {
       ),
       inputImages.node,
       meta.providers.length > 1 ? settings.node : null,
+      can('start') ? consultation.node : null,
       can('start') ? tier.node : null,
       el(
         'div',

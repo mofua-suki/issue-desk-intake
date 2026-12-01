@@ -122,3 +122,60 @@ func TestPostgresProviderDisableFencesAndResolution(t *testing.T) {
 		t.Fatal("conflicting review provenance accepted")
 	}
 }
+
+func TestPostgresAntigravityDisableAndFallback(t *testing.T) {
+	db, ctx := testPostgres(t)
+	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	s := Service{DB: db, Now: func() time.Time { return now }}
+	ready := []map[string]any{{"id": "codex", "ready": true}, {"id": "claude", "ready": true}}
+	if _, err := s.SetDisable(ctx, "antigravity", map[string]any{"reason": "agy停止"}, "test", ready); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.Disables(ctx, ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := view["disables"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["provider"] != "antigravity" || entries[0].(map[string]any)["reason"] != "agy停止" {
+		t.Fatalf("disables=%v", view)
+	}
+	resolved, err := s.Resolve(ctx, testConfig(), map[string]any{"provider": "antigravity"}, "implementation")
+	if err != nil || resolved.Provider != "codex" || resolved.ProviderDisable == nil || resolved.ProviderDisable["from"] != "antigravity" {
+		t.Fatalf("fallback to codex: %+v %v", resolved, err)
+	}
+	if _, err = s.SetDisable(ctx, "codex", map[string]any{}, "test", ready); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = s.Resolve(ctx, testConfig(), map[string]any{"provider": "antigravity"}, "implementation")
+	if err != nil || resolved.Provider != "claude" || resolved.ProviderDisable == nil || resolved.ProviderDisable["from"] != "antigravity" {
+		t.Fatalf("fallback to claude: %+v %v", resolved, err)
+	}
+	cancelled, err := s.CancelDisable(ctx, "antigravity")
+	if err != nil || !cancelled {
+		t.Fatalf("cancel antigravity: %v %v", cancelled, err)
+	}
+	if _, err = s.SetDisable(ctx, "antigravity", map[string]any{}, "test", []map[string]any{{"id": "codex", "ready": true}, {"id": "claude", "ready": false}}); err == nil {
+		t.Fatal("unready fallback accepted while codex is disabled")
+	}
+	if _, err = s.SetDisable(ctx, "antigravity", map[string]any{}, "test", ready); err != nil {
+		t.Fatalf("antigravity disable with claude fallback failed: %v", err)
+	}
+	if cancelled, err = s.CancelDisable(ctx, "antigravity"); err != nil || !cancelled {
+		t.Fatalf("second cancel antigravity: %v %v", cancelled, err)
+	}
+	if cancelled, err = s.CancelDisable(ctx, "codex"); err != nil || !cancelled {
+		t.Fatalf("cancel codex: %v %v", cancelled, err)
+	}
+	resolved, err = s.Resolve(ctx, testConfig(), map[string]any{"provider": "antigravity"}, "implementation")
+	if err != nil || resolved.Provider != "antigravity" || resolved.ProviderDisable != nil {
+		t.Fatalf("after cancel: %+v %v", resolved, err)
+	}
+	if _, err = s.SetDisable(ctx, "antigravity", map[string]any{"reason": "期限確認"}, "test", ready); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return now.Add(25 * time.Hour) }
+	resolved, err = s.Resolve(ctx, testConfig(), map[string]any{"provider": "antigravity"}, "implementation")
+	if err != nil || resolved.Provider != "antigravity" || resolved.ProviderDisable != nil {
+		t.Fatalf("after expiry: %+v %v", resolved, err)
+	}
+}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# NAS の受付（server）のブルーグリーンの入れ替え（docs/server-blue-green.md）。deploy/nas/update.sh が、受付が有効なとき
+# NAS の受付（server）のブルーグリーンの入れ替え（README.md『NASへの配置』）。deploy/nas/update.sh が、受付が有効なとき
 # （ISSUE_DESK_INTAKE=1）にイメージを作った後で呼ぶ。手で呼ぶときも、先にイメージ（issue-desk-intake:latest）を作っておく。
 #
 # 受付のコンテナは blue・green の2色で（compose.yaml の issue-desk-intake-blue・-green）、入口（issue-desk-intake-entry の
@@ -13,7 +13,7 @@
 #   6. B の heartbeat（版が更新先、時刻が引き継ぎ後）と /healthz の role が active になるのを待つ。A のコンテナは残す。
 #   7. 入口の優先色を B にして reload し、入口を通した /healthz を確認した後に A のコンテナを止める。
 #   6・7 で確かめられなければ、B を止めて A を起動し直し、入口を A へ戻して、A が書き手として答えることを確かめる。
-# DB は戻さない（マイグレーションは足すだけ。docs/shared-db.md）。
+# DB は戻さない（マイグレーションは足すだけ。README.md『保存と認証』）。
 # 2・3 で失敗したときは A を止めていないので、B を止めるだけで終わる。4 で止められなければ何も変えずに見送る。
 #
 # 終了コード: 0 入れ替えた / 1 新しい版を確かめられず、前の版のまま（戻して確かめた） / 2 前の版へ戻せていない（手で復旧）
@@ -318,7 +318,7 @@ switch_back() {
     say "[server:switched-back:$why] 新しい版（$EXPECT、$IDLE）を確かめられないため、前の色（$ACTIVE）へ戻し、入口を通して書き手として答えることを確かめました"
     exit 1
   fi
-  say "[server:switch-back-failed:$why] 前の色（$ACTIVE）へ戻せていません。失敗した操作:$failed。手で復旧してください: docs/server-blue-green.md『Manual rollback』"
+  say "[server:switch-back-failed:$why] 前の色（$ACTIVE）へ戻せていません。失敗した操作:$failed。手で復旧してください: docs/chat-operations.md『交代時の要求処理』"
   exit 2
 }
 
@@ -357,7 +357,7 @@ if [ "$entry_running" != true ]; then
   ENTRY=$(cid_of "$ENTRY_SERVICE")
 fi
 if [ "$entry_up" = 1 ] || [ -z "$ENTRY" ] || ! ACTIVE=$(read_active); then
-  say "[server:aborted:entry] 受付の入口（$ENTRY_SERVICE）か転送先（$ENTRY_VOLUME の active.caddy）を確かめられないため、入れ替えません。復旧は docs/server-blue-green.md『Manual rollback』"
+  say "[server:aborted:entry] 受付の入口（$ENTRY_SERVICE）か転送先（$ENTRY_VOLUME の active.caddy）を確かめられないため、入れ替えません。復旧は docs/chat-operations.md『交代時の要求処理』"
   exit 4
 fi
 if [ "$ACTIVE" = blue ]; then IDLE=green; else IDLE=blue; fi
@@ -368,6 +368,13 @@ if [ -n "$OLD" ]; then
   [ "$state" != true ] || OLD_RUNNING=1
 fi
 
+# 参謀のトークンの書き出し先（compose.yaml の ${HOME}/.strategy-officer/issue-desk:/strategy-officer）。無いと docker が
+# root の 0755 で作り、受付（コンテナの node、uid 1000 = NAS の利用者）が書けないので、親と一緒に先に利用者の 0700 で作る。
+# 作れなくても入れ替えは続ける（受付は参謀のトークンを用意できないことを記録して動く）。
+officer_dir=$HOME/.strategy-officer/issue-desk
+if ! { (umask 077; mkdir -p "$officer_dir") && chmod 700 "$HOME/.strategy-officer" "$officer_dir"; }; then
+  say "[server:warning:strategy-officer] 参謀のトークンの書き出し先 $officer_dir を用意できません（入れ替えは続けます）"
+fi
 say "[server:started] 受付を入れ替えます: $ACTIVE（動いている）-> $IDLE（新しい版 $EXPECT）"
 start_probe || :
 UPDATE_STAGE=start

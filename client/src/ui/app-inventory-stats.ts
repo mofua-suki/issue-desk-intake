@@ -1,4 +1,4 @@
-// 稼働実績の「開いている依頼の棚卸し」（Issue #755。集計は server/src/inventory-stats.mjs、定義は docs/inventory.md『Statistics』）。
+// 稼働実績の「開いている依頼の棚卸し」（Issue #755。集計は server/internal/statistics/saved.go の Inventory）。
 // client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。inventory の無い応答
 // （更新前の受付）では出さない。報告を処理していない行は件数を「—」にする（ゼロとは出さない）。
 const inventoryStatsHeaders = [

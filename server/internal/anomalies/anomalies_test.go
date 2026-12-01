@@ -243,3 +243,15 @@ func TestIntakeRepeatCombinesRenamedSteps(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestUncachedRatioSupportsAntigravityAndKeepsMissingUnknown(t *testing.T) {
+	rows := []map[string]any{
+		{"source": "intake", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(20), "cacheReadTokens": float64(80)},
+		{"source": "worker", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(10)},
+		{"source": "other", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(10), "cacheReadTokens": float64(10)},
+	}
+	got := uncachedRatio(rows, usage.ConsultationStep)
+	if got.Count != 3 || got.Unknown != 2 || got.Input != 20 || got.Read != 80 || got.Write != 0 || got.Ratio == nil || *got.Ratio != 0.2 {
+		t.Fatalf("antigravity uncachedRatio = %+v", got)
+	}
+}

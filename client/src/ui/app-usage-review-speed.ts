@@ -1,5 +1,5 @@
-// 稼働実績の「利用量の見直し」の速さ・難易度の前後比較（Issue #614。集計は server/src/usage-review-speed-tiers.mjs、定義は
-// docs/usage-review.md『Speed and tier before and after』）。client/src/ui/app.js の一部で、単独のモジュールではない（受付は
+// 稼働実績の「利用量の見直し」の速さ・難易度の前後比較（Issue #614。集計は
+// server/internal/statistics）。client/src/ui/app.js の一部で、単独のモジュールではない（受付は
 // client/scripts/build.ts の順に app.js とつないだ1つのモジュールとして /app.js を配信する）。client/src/ui/app-stats.js の
 // usageReviewResult から呼ぶ。speed・tiers の無い応答（更新前の受付）では出さない。値の無い回・項目は「欠測」。
 const usageReviewExtraNames: Record<string, string> = {

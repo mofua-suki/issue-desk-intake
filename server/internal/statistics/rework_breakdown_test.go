@@ -57,6 +57,81 @@ func TestReworkPeriodUsesInclusiveJapanDates(t *testing.T) {
 	}
 }
 
+func TestReworkFollowupsCountsAntigravitySwitchesToCodexAndClaude(t *testing.T) {
+	jobs := []AccountRecord{
+		{"id": float64(1), "repo": "owner/repo", "issue": float64(1), "kind": "followup"},
+		{"id": float64(2), "repo": "owner/repo", "issue": float64(2), "kind": "followup"},
+		{"id": float64(3), "repo": "owner/repo", "issue": float64(3), "kind": "followup"},
+	}
+	issues := []AccountRecord{
+		{"key": "owner/repo#1", "unknownGenerations": float64(0), "retries": float64(1), "reviewReturns": float64(0), "reviewHolds": float64(0)},
+		{"key": "owner/repo#2", "unknownGenerations": float64(0), "retries": float64(1), "reviewReturns": float64(0), "reviewHolds": float64(0)},
+		{"key": "owner/repo#3", "unknownGenerations": float64(0), "retries": float64(0), "reviewReturns": float64(0), "reviewHolds": float64(0)},
+	}
+	rowGroups := map[string][]AccountRecord{
+		"owner/repo#1": {
+			{"step": "実装", "provider": "antigravity", "generation": float64(1), "at": "2026-11-01T00:00:00Z"},
+			{"step": "実装", "provider": "codex", "generation": float64(2), "at": "2026-11-01T00:10:00Z"},
+		},
+		"owner/repo#2": {
+			{"step": "実装", "provider": "antigravity", "generation": float64(1), "at": "2026-11-01T00:00:00Z"},
+			{"step": "実装", "provider": "claude", "generation": float64(2), "at": "2026-11-01T00:10:00Z"},
+		},
+		"owner/repo#3": {
+			{"step": "実装", "provider": "antigravity", "generation": float64(1), "at": "2026-11-01T00:00:00Z"},
+		},
+	}
+	out := breakdownFollowups(jobs, issues, rowGroups, nil)
+	groups := out["groups"].([]AccountRecord)
+	agy := groups[0]
+	if agy["provider"] != "antigravity" || agy["count"] != 3 || agy["switchedToCodex"] != 1 || agy["switchedToClaude"] != 1 || agy["switched"] != 2 {
+		t.Fatalf("antigravity followup switches: %#v", agy)
+	}
+}
+
+func TestFixedTestAttemptAccounting(t *testing.T) {
+	runs := []any{AccountRecord{"result": "failed"}, AccountRecord{"result": "failed"}, AccountRecord{"result": "passed"}, AccountRecord{"result": "env_error"}}
+	jobs := []AccountRecord{
+		{"id": float64(1), "repo": "owner/repo", "issue": float64(1), "kind": "followup", "view": AccountRecord{"fixedTestRuns": runs}, "result": AccountRecord{"fixedTestRuns": []any{AccountRecord{"result": "passed"}}}},
+		{"id": float64(2), "repo": "owner/repo", "issue": float64(2), "kind": "followup", "view": AccountRecord{"fixedTestRuns": []any{AccountRecord{"result": "invalid"}}}, "result": AccountRecord{"fixedTestRuns": runs}},
+	}
+	rows := []AccountRecord{
+		{"repo": "owner/repo", "issue": float64(1), "step": "実装", "provider": "antigravity"},
+		{"repo": "owner/repo", "issue": float64(2), "step": "実装", "provider": "codex"},
+	}
+	out := BuildReworkBreakdown(jobs, nil, rows, nil, nil, 0)
+	groups := out["followups"].(AccountRecord)["groups"].([]AccountRecord)
+	for _, index := range []int{0, 2} {
+		got := groups[index]["fixedTestFailures"].(AccountRecord)
+		if got["total"] != float64(2) || got["known"] != 1 || got["unknown"] != 0 {
+			t.Fatalf("%s: fixed test failures = %#v", groups[index]["provider"], got)
+		}
+	}
+}
+
+func TestFixedTestLegacyAndMissingAccounting(t *testing.T) {
+	jobs := []AccountRecord{
+		{"id": float64(1), "repo": "owner/repo", "issue": float64(1), "kind": "followup", "view": AccountRecord{"fixedTestRuns": []any{AccountRecord{"failures": float64(2)}, AccountRecord{"failures": float64(3)}}}},
+		{"id": float64(2), "repo": "owner/repo", "issue": float64(2), "kind": "followup"},
+		{"id": float64(3), "repo": "owner/repo", "issue": float64(3), "kind": "followup"},
+	}
+	rows := []AccountRecord{
+		{"repo": "owner/repo", "issue": float64(1), "step": "実装", "provider": "antigravity"},
+		{"repo": "owner/repo", "issue": float64(2), "step": "実装", "provider": "antigravity"},
+		{"repo": "owner/repo", "issue": float64(3), "step": "実装", "provider": "claude"},
+	}
+	out := BuildReworkBreakdown(jobs, nil, rows, nil, nil, 0)
+	groups := out["followups"].(AccountRecord)["groups"].([]AccountRecord)
+	known := groups[0]["fixedTestFailures"].(AccountRecord)
+	if known["total"] != float64(5) || known["known"] != 1 || known["unknown"] != 1 {
+		t.Fatalf("legacy and missing: %#v", known)
+	}
+	missing := groups[1]["fixedTestFailures"].(AccountRecord)
+	if missing["total"] != nil || missing["known"] != 0 || missing["unknown"] != 1 {
+		t.Fatalf("missing only: %#v", missing)
+	}
+}
+
 func jsonDifference(got, want any, path string) string {
 	if reflect.DeepEqual(got, want) {
 		return ""

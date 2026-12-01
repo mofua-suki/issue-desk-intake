@@ -137,6 +137,8 @@ func (r *Registration) Publish(ctx context.Context, id string, d, entry Object) 
 	if e != nil {
 		return false, e
 	}
+	isRegister := snapshot["mode"] == "register"
+	waitMerge := nas || isRegister
 	steps := fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(snapshot["creation"])["steps"])
 	pull := fleet.ObjectOrEmpty(steps[pullStep])
 	if len(pull) == 0 {
@@ -158,7 +160,15 @@ func (r *Registration) Publish(ctx context.Context, id string, d, entry Object) 
 		return false, fmt.Errorf("placement pull disappeared")
 	}
 	if pr["merged"] == true {
-		if e = r.s.Mark(ctx, id, map[bool]string{true: "merged", false: "assignMerge"}[nas], Object{"merged": true, "commit": pr["merge_commit_sha"]}); e != nil {
+		step := "assignMerge"
+		mark := Object{"merged": true, "commit": pr["merge_commit_sha"]}
+		if nas {
+			step = "merged"
+			mark = Object{"commit": pr["merge_commit_sha"]}
+		} else if prevID := fleet.Text(fleet.ObjectOrEmpty(steps[mergeStep])["id"]); prevID != "" {
+			mark["id"] = prevID
+		}
+		if e = r.s.Mark(ctx, id, step, mark); e != nil {
 			return false, e
 		}
 		return r.ready(entry, d), nil
@@ -170,14 +180,14 @@ func (r *Registration) Publish(ctx context.Context, id string, d, entry Object) 
 	if e != nil {
 		return false, e
 	}
-	request, e := r.requestPlacementMerge(ctx, id, pr, d, entry, snapshot, mergeStep)
+	request, attempt, checkedResult, checked, e := r.requestPlacementMerge(ctx, id, pr, d, entry, snapshot, mergeStep, waitMerge)
 	if e != nil {
 		return false, e
 	}
-	if !nas {
-		return true, nil
+	if !waitMerge {
+		return r.ready(entry, d), nil
 	}
-	return r.awaitNASMerge(ctx, id, request, entry, d)
+	return r.awaitPlacementMerge(ctx, id, request, attempt, checkedResult, checked, pr, entry, d, nas, mergeStep, isRegister)
 }
 
 // preparePlacementPull は担当表へ追加するPRを用意する。既にあればそれを、変更が無ければ省いた印を、無ければ専用ブランチに書き込んでPRを作り、その記録を返す。
@@ -251,44 +261,114 @@ func (r *Registration) preparePlacementPull(ctx context.Context, id string, d, e
 }
 
 // requestPlacementMerge は担当表のPRを検証してマージを依頼し、依頼のIDを記録する。依頼済みならそのIDを返す。
-func (r *Registration) requestPlacementMerge(ctx context.Context, id string, pr, d, entry, snapshot Object, mergeStep string) (string, error) {
+// 登録の再送で前回のマージ依頼が失敗で確定していたときは、保存済みのIDを使い回さず新しいマージ依頼を出し直す。
+func (r *Registration) requestPlacementMerge(ctx context.Context, id string, pr, d, entry, snapshot Object, mergeStep string, waitMerge bool) (string, int64, Object, bool, error) {
 	var e error
+	isRegister := snapshot["mode"] == "register"
 	merge := fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(snapshot["creation"])["steps"])[mergeStep])
 	request := fleet.Text(merge["id"])
-	if request == "" {
-		if e = r.verify(ctx, pr, d, entry); e != nil {
-			return "", e
+	failedID := fleet.Text(merge["failedId"])
+	attempt := fleet.Int64(merge["attempt"])
+	if attempt < 1 && (request != "" || failedID != "") {
+		attempt = 1
+	}
+	var checkedResult Object
+	checked := false
+	if isRegister && request != "" && r.s.shouldRetryFailedMerge(id) {
+		result, checkErr := r.o.MergeResult(ctx, request)
+		if checkErr != nil {
+			return "", 0, nil, false, checkErr
 		}
-		if _, e = r.s.current(id); e != nil {
-			return "", e
-		}
-		request, e = r.o.SubmitMerge(ctx, Object{"repo": r.o.Repo, "number": pr["number"], "head": fleet.ObjectOrEmpty(pr["head"])["sha"]})
-		if e != nil {
-			return "", e
-		}
-		if request == "" {
-			return "", fmt.Errorf("merge request identity missing")
-		}
-		if e = r.s.Mark(ctx, id, mergeStep, Object{"id": request, "head": fleet.ObjectOrEmpty(pr["head"])["sha"]}); e != nil {
-			return "", e
+		if result != nil && result["status"] != "merged" {
+			failedID = request
+			request = ""
+		} else {
+			checkedResult = result
+			checked = true
 		}
 	}
-	return request, nil
+	if request == "" {
+		if isRegister && failedID != "" && !r.s.shouldRetryFailedMerge(id) {
+			return "", 0, nil, false, block("担当表のマージが完了していません。結果を確認してください。")
+		}
+		if e = r.verify(ctx, pr, d, entry); e != nil {
+			return "", 0, nil, false, e
+		}
+		if _, e = r.s.current(id); e != nil {
+			return "", 0, nil, false, e
+		}
+		head := fleet.ObjectOrEmpty(pr["head"])["sha"]
+		nextAttempt := attempt + 1
+		payload := Object{"repo": r.o.Repo, "number": pr["number"], "head": head}
+		if isRegister && nextAttempt > 1 {
+			payload["attempt"] = nextAttempt
+		}
+		request, e = r.o.SubmitMerge(ctx, payload)
+		if e != nil {
+			return "", 0, nil, false, e
+		}
+		if request == "" {
+			return "", 0, nil, false, fmt.Errorf("merge request identity missing")
+		}
+		if isRegister && failedID != "" && request == failedID {
+			return "", 0, nil, false, fmt.Errorf("merge request identity reused after failure")
+		}
+		mark := Object{"id": request, "head": head}
+		if isRegister {
+			mark["attempt"] = nextAttempt
+		}
+		if mergeStep == "assignMerge" && waitMerge {
+			mark["merged"] = false
+		}
+		if e = r.s.Mark(ctx, id, mergeStep, mark); e != nil {
+			return "", 0, nil, false, e
+		}
+		attempt = nextAttempt
+	}
+	return request, attempt, checkedResult, checked, nil
 }
 
-// awaitNASMerge はNASのマージ結果を確かめ、マージ済みなら記録する。結果がまだ無ければ false を返す。
-func (r *Registration) awaitNASMerge(ctx context.Context, id, request string, entry, d Object) (bool, error) {
-	result, e := r.o.MergeResult(ctx, request)
-	if e != nil {
-		return false, e
+// awaitPlacementMerge は担当表PRのマージ結果を確かめ、マージ済みなら記録する。結果がまだ無ければ false を返す。
+// 登録でマージ依頼が失敗で確定したときは保存済みの依頼IDを消し、次回の再送で新しい依頼を出せるようにする。
+func (r *Registration) awaitPlacementMerge(ctx context.Context, id, request string, attempt int64, checkedResult Object, checked bool, pr, entry, d Object, nas bool, mergeStep string, isRegister bool) (bool, error) {
+	result := checkedResult
+	if !checked {
+		var e error
+		result, e = r.o.MergeResult(ctx, request)
+		if e != nil {
+			return false, e
+		}
 	}
 	if result == nil {
 		return false, nil
 	}
 	if result["status"] != "merged" {
+		if isRegister {
+			if attempt < 1 {
+				attempt = 1
+			}
+			failed := Object{
+				"head":     fleet.ObjectOrEmpty(pr["head"])["sha"],
+				"failedId": request,
+				"status":   result["status"],
+				"attempt":  attempt,
+			}
+			if mergeStep == "assignMerge" {
+				failed["merged"] = false
+			}
+			if e := r.s.Mark(ctx, id, mergeStep, failed); e != nil {
+				return false, e
+			}
+		}
 		return false, block("担当表のマージが完了していません。結果を確認してください。")
 	}
-	if e = r.s.Mark(ctx, id, "merged", Object{"commit": result["mergeCommit"]}); e != nil {
+	step := "assignMerge"
+	mark := Object{"id": request, "merged": true, "commit": result["mergeCommit"]}
+	if nas {
+		step = "merged"
+		mark = Object{"commit": result["mergeCommit"]}
+	}
+	if e := r.s.Mark(ctx, id, step, mark); e != nil {
 		return false, e
 	}
 	return r.ready(entry, d), nil

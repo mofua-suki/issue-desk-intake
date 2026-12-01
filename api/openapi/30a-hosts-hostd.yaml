@@ -71,7 +71,7 @@
             {
               'operationId': 'post_api_v1_hosts_host_hostd_health',
               'summary': 'hostdの周期・指示の結果を送る',
-              'description': '自分のPCだけ。専用idh_認証（他PCは403、無効・失効は401）。cycleだけ、またはcommandResultだけを送る。commandResultは受付が発行した版の指示(desired-imageのcommand)の結果(id・ok・固定の理由語reason・時刻atの4項目だけ)で、未実行の指示のidに対応するものだけを受け付けて指示を完了にし、同じidの同じ内容は冪等、違う内容や未発行のidは400。okのpinは固定の印を置き、okのfollowは外す。他の項目は消さない(issue-desk-worker/docs/client-hostd-commands.md)。未知項目・reportedAt指定は400。同一UPDATEで原子的に保存。行がなければsaved=false。保存・再読込失敗は内部例外を含まない503。',
+              'description': '自分のPCだけ。専用idh_認証（他PCは403、無効・失効は401）。cycleだけ、またはcommandResultだけを送る。commandResultは受付が発行した版の指示(desired-imageのcommand)の結果(id・ok・固定の理由語reason・時刻atの4項目だけ)で、未実行の指示のidに対応するものだけを受け付けて指示を完了にし、同じidの同じ内容は冪等、違う内容や未発行のidは400。okのpinは固定の印を置き、okのfollowは外す。他の項目は消さない。未知項目・reportedAt指定は400。同一UPDATEで原子的に保存。行がなければsaved=false。保存・再読込失敗は内部例外を含まない503。',
               'x-issue-desk-delegate': false,
               'security': [{ 'hostdToken': [] }],
               'parameters': [{ 'name': 'host', 'in': 'path', 'required': true, 'schema': { 'type': 'string' } }],

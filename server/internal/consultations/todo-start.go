@@ -9,7 +9,54 @@ import (
 	"strings"
 
 	"issue-desk-intake/server/internal/auth"
+	"issue-desk-intake/server/internal/fleet"
 )
+
+const todoOriginField = "_startedFromTodo"
+const todoDraftConflictMessage = "このIDは別の相談に使われています。"
+
+// startedFromTodo recognizes the persisted promotion marker and the older Go record format.
+func startedFromTodo(ctx context.Context, db familyReader, id string, draft Record) (bool, error) {
+	if draft[todoOriginField] == true {
+		return true, nil
+	}
+	if draft["id"] != id || draft["parentSplit"] != nil || draft["parentConsultation"] != nil || draft["projectDefinition"] != nil || draft["completionPlanVersion"] != nil {
+		return false, nil
+	}
+	messages := fleet.Items(draft["messages"])
+	if len(messages) == 0 {
+		return false, nil
+	}
+	first := record(messages[0])
+	_, hasImages := first["images"].([]any)
+	_, hasSource := first["source"]
+	if first["role"] != "user" || first["id"] != id || !hasImages || hasSource {
+		return false, nil
+	}
+	// Ordinary chat always stored continuation, even before messages had source.
+	// TODO promotion did not store it until a later user message was added.
+	if _, chatted := draft["continuation"]; !chatted {
+		return true, nil
+	}
+	var replyAt string
+	err := db.QueryRowContext(ctx, bindSQL("SELECT at FROM reply_decisions WHERE id=?"), id).Scan(&replyAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Message IDs are global in reply_decisions. The row might refer to an
+	// earlier lifetime of this draft, or to a different draft. An intervening
+	// return to TODO proves an earlier row did not store this first message.
+	firstAt, createdAt := text(first["at"]), text(draft["createdAt"])
+	if replyAt == "" || firstAt == "" || createdAt == "" || replyAt >= firstAt {
+		return false, nil
+	}
+	var returned bool
+	err = db.QueryRowContext(ctx, bindSQL("SELECT EXISTS(SELECT 1 FROM draft_withdrawals WHERE draft=? AND operation='todo' AND created_at=? AND at>=? AND at<=?)"), id, createdAt, replyAt, firstAt).Scan(&returned)
+	return returned, err
+}
 
 func (s *Service) StartTodo(ctx context.Context, id string, data Record, p auth.Principal) (Record, error) {
 	if err := requireTier(data["tier"]); err != nil {
@@ -27,10 +74,8 @@ func (s *Service) StartTodo(ctx context.Context, id string, data Record, p auth.
 	change := func(tx *sql.Tx, current Record) (Record, error) {
 		if current == nil {
 			var err error
-			if draft, err = promotedTodoDraft(ctx, tx, id, p); err != nil {
-				return nil, err
-			}
-			return nil, s.checkProject(text(draft["project"]))
+			draft, err = s.promotedTodoDraft(ctx, tx, id, p)
+			return nil, err
 		}
 		// Hold the row until promotion commits; Records.Change initially reads without a lock.
 		if !preflight {
@@ -64,13 +109,16 @@ func (s *Service) StartTodo(ctx context.Context, id string, data Record, p auth.
 		if cp == "" {
 			cp = text(current["consultationProvider"])
 		}
-		cp, err = consultationProvider(cp)
+		cp, err = s.consultationProvider(cp)
 		if err != nil {
 			return nil, err
 		}
 		images, err := s.todoImages(ctx, tx, id, Record{}, auth.Principal{Kind: auth.CLI}, current)
 		if err != nil {
 			return nil, err
+		}
+		if cp == "antigravity" && len(images) > 0 {
+			return nil, refuse(400, antigravityImagesUnsupported)
 		}
 		state, err := json.Marshal([]any{current, images})
 		if err != nil {
@@ -140,9 +188,9 @@ func (s *Service) StartTodo(ctx context.Context, id string, data Record, p auth.
 }
 
 // promotedTodoDraft reads the draft an earlier start already promoted from the TODO.
-func promotedTodoDraft(ctx context.Context, tx *sql.Tx, id string, p auth.Principal) (Record, error) {
+func (s *Service) promotedTodoDraft(ctx context.Context, tx *sql.Tx, id string, p auth.Principal) (Record, error) {
 	var raw string
-	if err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=?"), id).Scan(&raw); err == sql.ErrNoRows {
+	if err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=?"), id).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
 		return nil, refuse(404, "TODOが見つかりません。")
 	} else if err != nil {
 		return nil, err
@@ -153,6 +201,20 @@ func promotedTodoDraft(ctx context.Context, tx *sql.Tx, id string, p auth.Princi
 	}
 	if p.Kind == auth.PC && !p.Delegated && text(draft["owner"]) != owner(p) {
 		return nil, refuse(404, "TODOが見つかりません。")
+	}
+	// Every TODO has a project, so an unassigned draft is a different consultation.
+	if draft["unassigned"] == true && draft["project"] == nil {
+		return nil, refuse(409, todoDraftConflictMessage)
+	}
+	if err := s.checkProject(text(draft["project"])); err != nil {
+		return nil, err
+	}
+	started, err := startedFromTodo(ctx, tx, id, draft)
+	if err != nil {
+		return nil, err
+	}
+	if !started {
+		return nil, refuse(409, todoDraftConflictMessage)
 	}
 	return draft, nil
 }
@@ -187,6 +249,7 @@ func lockUnchangedTodo(ctx context.Context, tx *sql.Tx, id string, current Recor
 // todoDraft builds the queued draft that replaces the TODO.
 func todoDraft(id string, current, data Record, provider, cp string, tier any, message Record, at string) Record {
 	draft := Record{"id": id, "project": current["project"], "provider": provider, "consultationProvider": cp, "status": "thinking", "queued": true, "tier": tier, "questions": []any{}, "messages": []any{message}, "title": "", "body": "", "ready": false, "revision": 0, "createdAt": current["createdAt"], "updatedAt": at, "requestedTier": data["tier"]}
+	draft[todoOriginField] = true
 	for key, value := range acceptance(at, "accepted") {
 		draft[key] = value
 	}

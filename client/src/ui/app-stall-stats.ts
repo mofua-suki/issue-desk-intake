@@ -1,5 +1,5 @@
-// 稼働実績の「止まりと全PCの同時実装」（Issue #849。集計は server/src/stall-stats.mjs、定義は docs/parallel-implementation.md の
-// 「止まりと全PCの同時実装の実績（Issue #849）」）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の
+// 稼働実績の「止まりと全PCの同時実装」（Issue #849。集計は
+// server/internal/statistics/stalls.go）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の
 // 順に app.js とつなぐ）。stalls の無い応答（更新前の受付）では出さない。記録の無い期間は「記録なし（理由）」で、ゼロとは
 // 出さない。
 const stallStatsKindNames = [

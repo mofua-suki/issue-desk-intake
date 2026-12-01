@@ -45,6 +45,8 @@ fi
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PATH="$HOME/.local/bin:$PATH"
 export PATH
+node "$SCRIPT_DIR/../../scripts/review-public-source-candidates.cjs" --registry "$JOBS_REGISTRY" --prepared-dir "$SEND_PREPARED_DIR" || :
+node "$SCRIPT_DIR/../../scripts/update-public-source-policy.cjs" --registry "$JOBS_REGISTRY" --prepared-dir "$SEND_PREPARED_DIR" || :
 # Pass only paths and a minimal environment; issuance stays inside the approved entry.
 exec env -i PATH="$PATH" HOME=/nonexistent node "$SCRIPT_DIR/../../scripts/run-approved-public-source-jobs.cjs" \
   --registry "$JOBS_REGISTRY" --prepared-dir "$SEND_PREPARED_DIR" \

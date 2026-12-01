@@ -7,6 +7,7 @@ import {
   draftPageLimit,
   readAllDraftPages,
 } from '../../shared/src/desk-alert-reader.ts';
+import { readOpenIssuePages } from './duplicate-search.ts';
 import { execFileSync } from 'node:child_process';
 
 // 起票済み・終了・引き継ぎ済みの相談は「開いている相談」の候補にならない。受付で除外して全文を読まない
@@ -316,42 +317,18 @@ export async function readPreflightCandidates(
     return result;
   };
   try {
-    for (const [kind, route] of [
-      ['依頼', '/api/issues/search'],
-      ['相談', '/api/drafts'],
-      ['TODO', '/api/todos'],
-    ]) {
+    for (const kind of ['依頼', '相談', 'TODO']) {
       try {
         const list =
-          kind === '相談' || kind === 'TODO'
-            ? await readAllDraftPages(
+          kind === '依頼'
+            ? await readOpenIssuePages(read, project)
+            : await readAllDraftPages(
                 (page) =>
                   read(
-                    `${route}?${new URLSearchParams({ project, page: String(page), limit: String(draftPageLimit), ...(kind === '相談' ? { excludeStatus: closedDraftStatuses } : {}) })}`,
+                    `/api/${kind === '相談' ? 'drafts' : 'todos'}?${new URLSearchParams({ project, page: String(page), limit: String(draftPageLimit), ...(kind === '相談' ? { excludeStatus: closedDraftStatuses } : {}) })}`,
                   ),
                 '一覧の形式が不明',
-              )
-            : [];
-        if (kind === '依頼') {
-          for (let page = 1; ; page++) {
-            const value = await read(
-              `${route}?${new URLSearchParams({ project, state: 'open', limit: '100', page: String(page) })}`,
-            );
-            if (
-              !Array.isArray(value?.issues) ||
-              !Number.isSafeInteger(value.total) ||
-              value.total < 0 ||
-              typeof value.hasMore !== 'boolean' ||
-              (value.hasMore && !value.issues.length)
-            )
-              throw Error('一覧の形式が不明');
-            // 読めなかった候補のリポジトリがあり行がそろっていない応答は、重複なしと扱わない。
-            if (value.incomplete === true) throw Error('一覧が途中まで');
-            list.push(...value.issues);
-            if (!value.hasMore) break;
-          }
-        }
-        if (!Array.isArray(list)) throw Error('一覧の形式が不明');
+              );
         for (const item of list) {
           // 相談の正規の未定レコード。対象プロジェクトの候補ではないが一覧の走査は続ける。
           if (

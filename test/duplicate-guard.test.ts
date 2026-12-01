@@ -211,9 +211,16 @@ test('受領確認済みの再送だけ台帳の重複停止を越え、未受�
   assert.equal(posts, 1);
 });
 
-test('create-issue.ts は重複の候補があると何も送らず終了コード1（再現: 受付の模擬サーバー）', async () => {
+test('create-issue.ts は重複候補を共通番号またはリポジトリ付きのGitea番号で示し、送信せずに止まる', async (t) => {
   const http = await import('node:http');
   const calls = [];
+  const issues = [
+    { project: 'o/r', state: 'open', number: 71, desk: null },
+    { project: 'o/r', state: 'open', number: 7, desk: 125 },
+  ].map((issue) => ({
+    ...issue,
+    title: 'SQLiteからPostgreSQLへの移行の段階2から6',
+  }));
   const server = http.createServer((req, res) => {
     calls.push(`${req.method} ${req.url}`);
     res.setHeader('content-type', 'application/json');
@@ -224,31 +231,19 @@ test('create-issue.ts は重複の候補があると何も送らず終了コー�
     )
       return res.end(
         JSON.stringify({
-          total: 1,
+          total: issues.length,
           hasMore: false,
-          issues: [
-            {
-              project: 'o/r',
-              state: 'open',
-              number: 7,
-              title: 'SQLiteからPostgreSQLへの移行の段階2から6',
-            },
-          ],
+          issues,
         }),
       );
-    if (req.url.startsWith('/api/issue?'))
-      return res.end(
-        JSON.stringify({
-          project: 'o/r',
-          state: 'open',
-          number: 7,
-          title: 'SQLiteからPostgreSQLへの移行の段階2から6',
-          body: 'x',
-        }),
+    if (req.url.startsWith('/api/issue?')) {
+      const number = new URL(req.url, 'http://localhost').searchParams.get(
+        'number',
       );
-    if (req.url.startsWith('/api/drafts') && req.method === 'GET')
-      return res.end('[]');
-    if (req.url.startsWith('/api/todos'))
+      const issue = issues.find((issue) => String(issue.number) === number);
+      if (issue) return res.end(JSON.stringify({ ...issue, body: 'x' }));
+    }
+    if (req.url.startsWith('/api/drafts') || req.url.startsWith('/api/todos'))
       return res.end(
         JSON.stringify({
           items: [],
@@ -262,7 +257,9 @@ test('create-issue.ts は重複の候補があると何も送らず終了コー�
     res.end('{}');
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dup-cli-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'req.md'), text);
   fs.writeFileSync(path.join(dir, 'token'), 'x\n');
   const child = spawn(
@@ -291,8 +288,14 @@ test('create-issue.ts は重複の候補があると何も送らず終了コー�
   const run = await new Promise<any>((resolve) =>
     child.on('close', (status) => resolve({ status, stderr })),
   );
-  server.close();
   assert.ok(!calls.some((c) => c.startsWith('POST')), calls.join(','));
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /二重起票の疑い/);
+  assert.match(run.stderr, /（Gitea番号 o\/r#71）/);
+  assert.match(run.stderr, /（共通番号 125）/);
+  assert.doesNotMatch(run.stderr, /共通番号 (?:71|7)\b|o\/r#7\b/);
+  assert.match(
+    run.stderr,
+    /汎用GET・--check で既存の進み具合を読んで追記・返信/,
+  );
 });

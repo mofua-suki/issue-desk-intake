@@ -318,12 +318,15 @@ func TestCompletionModelApprovalQuestionAndSymbolFollowupThroughEngineAndFilingP
 				p := approvalFixture()
 				turn := 0
 				const otherQuestion = "実装資料はどこですか"
-				s, _ := testService(t, func(context.Context, ai.Request) (ai.Answer, error) {
+				s, _ := testService(t, func(ctx context.Context, _ ai.Request) (ai.Answer, error) {
 					value := reply()
 					value["ready"], value["title"], value["body"] = false, "接続設定を調整する", "固定した受入条件で検証する"
 					value["questions"] = []any{modelPlanQuestion}
 					if other {
 						value["questions"] = append(fleet.Elements(value["questions"]), otherQuestion)
+					}
+					if detail, ok := ctx.Value(repairDetailKey{}).(repairDetail); ok && detail.kind == "completion_readiness" && !other {
+						value["ready"], value["questions"] = true, []any{}
 					}
 					value["completionPlan"] = p.Record()
 					value["changeScope"] = Record{"known": true, "paths": []any{"src/connection.go"}, "reason": ""}
@@ -423,12 +426,15 @@ func TestCompletionFactualAcceptanceFollowupThroughEngineAndFilingPostgres(t *te
 				p := approvalFixture()
 				turn := 0
 				const otherQuestion = "実装資料はどこですか"
-				s, _ := testService(t, func(context.Context, ai.Request) (ai.Answer, error) {
+				s, _ := testService(t, func(ctx context.Context, _ ai.Request) (ai.Answer, error) {
 					value := reply()
 					value["ready"], value["title"], value["body"] = false, "接続設定を調整する", "固定した受入条件で検証する"
 					value["questions"] = []any{modelPlanQuestion}
 					if other {
 						value["questions"] = append(fleet.Elements(value["questions"]), otherQuestion)
+					}
+					if detail, ok := ctx.Value(repairDetailKey{}).(repairDetail); ok && detail.kind == "completion_readiness" && !other {
+						value["ready"], value["questions"] = true, []any{}
 					}
 					value["completionPlan"] = p.Record()
 					value["changeScope"] = Record{"known": true, "paths": []any{"src/connection.go"}, "reason": ""}

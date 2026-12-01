@@ -161,7 +161,7 @@ if [ "$1" = list ]; then
   printf '%s\\n' issue-desk-intake/server/internal/consultations issue-desk-intake/server/internal/anomalies issue-desk-intake/server/internal/reviewnotes issue-desk-intake/server/internal/startup issue-desk-intake/server/internal/ai issue-desk-intake/server/internal/other
 elif [ "$1" = test ] && [ "$2" = -json ]; then
   case "$*" in
-    *TestNASBoundedHealthVerifierPreservesPipeAndStrictMeaning*) cat "$VERIFY_NAS_EVENTS";;
+    *"-run ^TestNASBoundedHealthVerifierPreservesPipeAndStrictMeaning$ "*) cat "$VERIFY_NAS_EVENTS";;
     *-race*./internal/consultations*) [ "\${VERIFY_RACE_FAIL:-}" != consultations ] || exit 1; cat "$VERIFY_CONSULTATION_EVENTS";;
     *) cat "$VERIFY_EVENTS";;
   esac
@@ -179,7 +179,7 @@ fi`,
   "$VERIFY_ROOT/scripts/verify-review-notes.ts"|"$VERIFY_ROOT/scripts/verify-nas-node.ts"|"$VERIFY_ROOT/scripts/verify-openapi-race.ts"|"$VERIFY_ROOT/scripts/with-test-postgres.ts")
     printf 'node %s\\n' "$1" >> "$VERIFY_CALLS"
     exec "$VERIFY_REAL_NODE" "$@";;
-  -e|"$VERIFY_ROOT/scripts/api-manifest.ts"|scripts/generate-desk-contract.ts|scripts/check-ts-quality.ts|client/scripts/typecheck.ts|scripts/typecheck-root.ts|client/scripts/build.ts|--test) exit 0;;
+  -e|"$VERIFY_ROOT/scripts/api-manifest.ts"|scripts/generate-desk-contract.ts|scripts/check-references.ts|scripts/check-ts-quality.ts|client/scripts/typecheck.ts|scripts/typecheck-root.ts|client/scripts/build.ts|--test) exit 0;;
   *) printf '想定外のNode呼び出し: %s\\n' "$1" >&2; exit 1;;
 esac`,
   );
@@ -331,7 +331,7 @@ esac`,
       notesSkip;
     assert.equal(
       invoked.includes(
-        'go test -json -count=1 -timeout 8m issue-desk-intake/server/internal/anomalies',
+        'go test -json -count=1 -timeout 8m -skip ^TestNASCaddyHandoff$|^TestNASBoundedHealthVerifierPreservesPipeAndStrictMeaning$ issue-desk-intake/server/internal/anomalies',
       ),
       raceInvoked,
       scenario,
@@ -614,4 +614,52 @@ test('通常Go段はパッケージ別の必須PASSと配下のskipを照合し�
     if (scenario.diagnostic) assert.match(run.stdout, scenario.diagnostic);
     assert.doesNotMatch(run.stdout, /private-value/);
   }
+});
+
+test('通常Go段の時間切れは、止まったテストの一覧を末尾の切り詰めと別に残し、遅いパッケージを示す', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'normal-go-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const go = path.join(dir, 'go');
+  fs.writeFileSync(go, '#!/bin/sh\ncat "$VERIFY_EVENTS"\n', { mode: 0o700 });
+  const normal = passEvents().slice(6);
+  const [first] = normal;
+  const slow = 'issue-desk-intake/server/internal/slowpkg';
+  const output = (Output) => ({ Action: 'output', Package: slow, Output });
+  const events = [
+    ...normal,
+    { Action: 'pass', Package: first.Package, Elapsed: 93.6 },
+    output('panic: test timed out after 8m0s\n'),
+    output('\trunning tests:\n'),
+    output('\t\tTestStuckOnLock (8m0s)\n'),
+    output('\n'),
+    // 末尾の保持（20000文字）を超える goroutine のダンプ。
+    ...Array.from({ length: 400 }, (_, i) =>
+      output(`goroutine ${i} [chan receive]:\n${'x'.repeat(80)}\n`),
+    ),
+    { Action: 'fail', Package: slow, Elapsed: 480.2 },
+  ];
+  const file = path.join(dir, 'events');
+  fs.writeFileSync(file, result(events).stdout);
+  const run = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(
+        new URL('../scripts/verify-review-notes.ts', import.meta.url),
+      ),
+      '--normal-go',
+      first.Package,
+      slow,
+    ],
+    { env: { ...env, GO: go, VERIFY_EVENTS: file }, encoding: 'utf8' },
+  );
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  const stuck = [
+    'panic: test timed out after 8m0s',
+    '\trunning tests:',
+    '\t\tTestStuckOnLock (8m0s)',
+  ].join('\n');
+  assert.ok(run.stdout.includes(stuck), run.stdout.slice(0, 2000));
+  assert.ok(run.stdout.includes(`FAIL\t${slow}\t480.2s`));
+  const ranking = `${slow} 480.2s、${first.Package} 93.6s`;
+  assert.ok(run.stdout.includes(`（上位2件）: ${ranking}`));
 });

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/instructionacceptance"
 	"issue-desk-intake/server/internal/jobs"
@@ -45,7 +46,7 @@ func (a *App) referenceAcceptance(ctx context.Context, repo string, issue map[st
 		} else if exists > 0 {
 			var raw string
 			e := a.SQLite.DB().QueryRowContext(ctx, referenceAttentionSQL(), repo, number).Scan(&raw)
-			if e != nil && e != sql.ErrNoRows {
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
 				readable = false
 			} else if e == nil && json.Unmarshal([]byte(raw), &attention) != nil {
 				readable = false

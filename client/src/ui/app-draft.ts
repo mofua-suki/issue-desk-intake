@@ -143,7 +143,7 @@ function draftPosted(shown: Draft, posted: Draft): Draft | null {
 }
 // TODOに戻された相談（Issue #458）のURLは、同じIDのTODOへ移る。開始済みのTODO → 相談画面の対になる動きで、
 // 置き換えにして戻る操作が相談とTODOの間で循環しないようにする。
-// TODOに戻された相談の409か（Issue #514）。状態番号だけでなく受付の識別子（server/src/intake-draft-rules.mjs の returnedCode）で見分ける。
+// TODOに戻された相談の409か（Issue #514）。状態番号だけでなく受付の識別子で見分ける。
 const returnedToTodo = (e: unknown) => {
   const problem = uiError(e);
   return problem.status === 409 && problem.code === 'draft_returned_to_todo';
@@ -253,8 +253,8 @@ function splitPlan(d: Draft) {
       : null,
   ];
 }
-// 代理の回答（Issue #757・#758。docs/intake-proxy.md）。role=proxy の発言は受付の代理のAIが資料・コード・共通番号の
-// 解決結果・過去の決定を根拠に答えたもので、利用者の発言ではない。根拠の種類は server/src/intake-proxy.mjs の proxyEvidenceKinds。
+// 代理の回答（Issue #757・#758）。role=proxy の発言は受付の代理のAIが資料・コード・共通番号の
+// 解決結果・過去の決定を根拠に答えたもので、利用者の発言ではない。根拠の種類は server/internal/consultationai/proxy.go。
 const proxyEvidenceKinds: Record<string, string> = {
   document: '資料',
   decision: '過去の決定',

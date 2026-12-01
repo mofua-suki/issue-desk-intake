@@ -373,3 +373,95 @@ test('作成時にNASが広い権限を継承しても新規の保存先だけ�
   assert.throws(() => privateDirectory(state, true), /unsafe watch directory/);
   assert.equal(fs.statSync(state).mode & 0o777, 0o755);
 });
+
+test('配信失敗の原因別に案内し、同じ原因で集約する', async () => {
+  const causes = new Set<string>();
+  for (const [status, word] of [
+    ['unsupported', '版'],
+    ['closed', '会話'],
+    ['offline', '起動'],
+    ['unknown', '確認'],
+  ]) {
+    const f = fixture();
+    f.settings.delivery = status;
+    await poll(f.runtime);
+    const notice = f.notices[0] as {
+      cause: string;
+      text: string;
+      reason: string;
+      id: string;
+    };
+    assert.match(notice.reason, new RegExp(word));
+    assert.ok(notice.text.length > 0);
+    causes.add(notice.cause);
+    await poll(f.runtime);
+    assert.deepEqual(f.notices[1], notice);
+  }
+  assert.equal(causes.size, 4);
+});
+
+test('受付が集約先のIDを返した場合も通知を受け付ける', async (t) => {
+  const { sendNotice } = await import('../scripts/codex-issue-watch-notice.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-notice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const response = path.join(dir, 'response');
+  fs.writeFileSync(
+    path.join(dir, 'desk-pc'),
+    `cat >/dev/null\ncat '${response}'\n`,
+  );
+  const notice = {
+    kind: 'ops-watch' as const,
+    id: rootId,
+    text: '通知',
+    reason: '確認',
+    issues: [],
+    cause: 'codex-watch-delivery:unknown',
+  };
+  fs.writeFileSync(
+    response,
+    JSON.stringify({ status: 200, body: { id: childId } }),
+  );
+  await sendNotice(dir, notice);
+  fs.writeFileSync(
+    response,
+    JSON.stringify({ status: 409, body: { id: childId } }),
+  );
+  await assert.rejects(sendNotice(dir, notice), /notice not accepted/);
+  fs.writeFileSync(response, JSON.stringify({ status: 200, body: {} }));
+  await assert.rejects(sendNotice(dir, notice), /notice not accepted/);
+});
+
+test('すべての対象が終わった受領は巡回から外し、終わっていなければ残す', async () => {
+  const f = fixture();
+  const retired: string[] = [];
+  f.runtime.retire = (receipt) => retired.push(receipt.sendId);
+  f.settings.group = 'running';
+  await poll(f.runtime);
+  assert.deepEqual(retired, [], '未完了のIssueが残る受領は外さない');
+  Object.assign(f.issue, { state: 'closed', pr: { number: 12 } });
+  f.issue.result.status = 'merged';
+  f.issue.mergeEvidence = {
+    repo: project,
+    pr: 12,
+    mergeCommitSha: 'a'.repeat(40),
+  };
+  f.child.parentSplit = childId;
+  await poll(f.runtime);
+  assert.deepEqual(retired, [], '確かめられない子がある受領は外さない');
+  f.child.parentSplit = rootId;
+  f.root.status = 'draft';
+  await poll(f.runtime);
+  assert.deepEqual(retired, [], '起票を終えていない下書きがある受領は外さない');
+  f.root.status = 'submitted';
+  assert.equal((await poll(f.runtime)).merged, 1);
+  assert.deepEqual(retired, [rootId]);
+});
+
+test('起票なしで終えた単独の下書きの受領も巡回から外す', async () => {
+  const f = fixture();
+  const retired: string[] = [];
+  f.runtime.retire = (receipt) => retired.push(receipt.sendId);
+  f.root.splitChildren = [];
+  await poll(f.runtime);
+  assert.deepEqual(retired, [rootId]);
+});

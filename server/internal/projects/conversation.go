@@ -46,15 +46,18 @@ func (s *Service) parseCreateRequest(data Object) (text, id, provider, consult s
 	if provider == "" {
 		provider = s.o.Provider
 	}
-	if provider != "codex" && provider != "claude" {
+	if provider != "codex" && provider != "claude" && provider != "antigravity" {
 		return "", "", "", "", problem(400, "実装AIが不正です。")
 	}
 	consult = fleet.Text(data["consultationProvider"])
 	if consult == "" {
 		consult = "codex"
 	}
-	if consult != "codex" && consult != "claude" {
+	if consult != "codex" && consult != "claude" && consult != "antigravity" {
 		return "", "", "", "", problem(400, "相談AIが不正です。")
+	}
+	if consult == "antigravity" && !s.o.AntigravityEnabled {
+		return "", "", "", "", problem(503, "受付用Antigravityを設定してから相談先に選んでください。")
 	}
 	return text, id, provider, consult, nil
 }
@@ -93,7 +96,7 @@ func (s *Service) consultationIDInUse(ctx context.Context, id string) error {
 		if e == nil {
 			return problem(409, "同じIDは別の相談で使われています。")
 		}
-		if e != sql.ErrNoRows && e != nil && !strings.Contains(e.Error(), "no such table") {
+		if !errors.Is(e, sql.ErrNoRows) && e != nil && !strings.Contains(e.Error(), "no such table") {
 			return e
 		}
 	}
@@ -104,6 +107,14 @@ func (s *Service) mutate(ctx context.Context, id, action string, data Object, pr
 	p, e := s.load(ctx, id)
 	if e != nil {
 		return nil, e
+	}
+	if p["mode"] == "register" {
+		switch action {
+		case "chat", "approve", "create", "file":
+			return nil, problem(409, "登録専用の記録にはこの操作を行えません。")
+		default:
+			return nil, problem(404, "この操作はありません。")
+		}
 	}
 	switch action {
 	case "chat":
@@ -180,14 +191,12 @@ func (s *Service) chatProject(ctx context.Context, id string, p, data Object) (O
 	return s.present(p), nil
 }
 
-// approveProject は利用者の同意と確認した定義の一致を確かめて作成の承認を記録し、作成できるなら作成を始める。
+// approveProject は確認した定義の一致を確かめて作成の承認を記録し、作成できるなら作成を始める。
+// 送り手は ServeHTTP で参謀のトークンに限ってある。参謀は issue-desk の上位なので利用者の発言（statement）は求めず、
+// 参謀からの送信であることと送り手のPC名を記録する。
 func (s *Service) approveProject(ctx context.Context, p, data Object, principal auth.Principal) (Object, error) {
-	if q := contract.OnlyKeys(data, "fingerprint", "statement", "instructionAt"); q != nil {
+	if q := contract.OnlyKeys(data, "fingerprint"); q != nil {
 		return nil, q
-	}
-	consent, denied := auth.UserApproval(principal, data["statement"], data["instructionAt"], s.o.Now(), "新しいプロジェクトの作成への同意")
-	if denied != nil {
-		return nil, denied
 	}
 	fingerprint := fleet.Text(data["fingerprint"])
 	if fingerprint == "" || p["definition"] == nil || fingerprint != Fingerprint(fleet.ObjectOrEmpty(p["definition"])) {
@@ -199,11 +208,7 @@ func (s *Service) approveProject(ctx context.Context, p, data Object, principal 
 		}
 		return nil, problem(409, "プロジェクト定義が確定していません。")
 	}
-	p["approval"] = Object{"approvedAt": s.now(), "fingerprint": fingerprint, "via": "screen"}
-	if consent.Statement != "" {
-		approval := fleet.ObjectOrEmpty(p["approval"])
-		approval["via"], approval["pc"], approval["statement"], approval["instructionAt"] = "chat", principal.Name, consent.Statement, consent.InstructionAt
-	}
+	p["approval"] = Object{"approvedAt": s.now(), "fingerprint": fingerprint, "via": "strategy-officer", "pc": principal.Name}
 	p["status"] = "create_approved"
 	revision(p)
 	e := s.save(ctx, p)
@@ -232,6 +237,7 @@ func (s *Service) launchTask(id, kind string, ctx context.Context, run func() er
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.running, id)
+		delete(s.retryFailedMerge, id)
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -277,6 +283,18 @@ func (s *Service) launchTask(id, kind string, ctx context.Context, run func() er
 				c["reason"] = message
 				c["error"] = nil
 			}
+		case "register":
+			c := fleet.ObjectOrEmpty(p["creation"])
+			c["waiting"] = nil
+			c["error"] = message
+			c["stoppedAt"] = s.now()
+			p["status"] = "registration_failed"
+			if _, ok := e.(*blocked); ok {
+				p["status"] = "registration_blocked"
+				c["reason"] = message
+				c["error"] = nil
+			}
+			p["creation"] = c
 		case "file":
 			f := fleet.ObjectOrEmpty(p["filing"])
 			f["status"] = "failed"
@@ -370,6 +388,9 @@ func (s *Service) think(ctx context.Context, p Object) error {
 	})
 	return nil
 }
+
+type recoverRecordIDKey struct{}
+
 func (s *Service) Recover(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -378,21 +399,29 @@ func (s *Service) Recover(ctx context.Context) error {
 		return e
 	}
 	for _, p := range records {
-		if s.running[fleet.Text(p["id"])] {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		id := fleet.Text(p["id"])
+		if s.running[id] {
 			continue
 		}
+		recCtx := context.WithValue(ctx, recoverRecordIDKey{}, id)
+		var resumeErr error
 		switch p["status"] {
 		case "thinking":
-			e = s.think(ctx, p)
+			resumeErr = s.think(recCtx, p)
 		case "creating":
-			e = s.startCreate(ctx, p)
+			resumeErr = s.startCreate(recCtx, p)
+		case "registering":
+			resumeErr = s.startRegister(recCtx, p, false)
 		case "registered":
-			if fleet.ObjectOrEmpty(p["filing"])["status"] != "filed" {
-				e = s.startFile(ctx, p)
+			if p["mode"] != "register" && fleet.ObjectOrEmpty(p["filing"])["status"] != "filed" {
+				resumeErr = s.startFile(recCtx, p)
 			}
 		}
-		if e != nil {
-			return fmt.Errorf("resume project %s: %w", fleet.Text(p["id"]), e)
+		if resumeErr != nil {
+			contract.LogFailure("プロジェクトの復旧 "+id, fmt.Errorf("resume project %s: %w", id, resumeErr))
 		}
 	}
 	return nil

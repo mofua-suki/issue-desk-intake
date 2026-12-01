@@ -23,19 +23,25 @@ type Error struct {
 	Status         int
 	UnknownOutcome bool
 	DialRefused    bool
-	Cause          error
+	// TooLarge is set when the response exceeded the 8 MiB read limit.
+	TooLarge bool
+	Cause    error
 }
 
 func (e *Error) Error() string {
 	if e.UnknownOutcome {
 		return "Giteaへの送信結果を確認できません。同じ依頼を照合してください。"
 	}
+	if e.TooLarge {
+		return "Giteaの応答が上限（8MiB）を超えました。"
+	}
 	if e.Status == 0 {
 		return "Giteaへ接続できません。"
 	}
 	return fmt.Sprintf("GiteaがHTTP %dを返しました。", e.Status)
 }
-func (e *Error) Unwrap() error { return e.Cause }
+func (e *Error) Unwrap() error  { return e.Cause }
+func (e *Error) NotFound() bool { return e.Status == 404 }
 
 type Client struct {
 	history   *issueHistory
@@ -121,20 +127,19 @@ func (c *Client) Do(ctx context.Context, method, endpoint string, payload any, o
 		res.Body.Close()
 		giteareads.Process.Record(method, endpoint, len(data), readErr != nil || len(data) > 8<<20 || res.StatusCode < 200 || res.StatusCode >= 300)
 		if readErr != nil || len(data) > 8<<20 {
-			return &Error{UnknownOutcome: method != http.MethodGet}
+			return &Error{UnknownOutcome: method != http.MethodGet, TooLarge: readErr == nil}
 		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
 			return decodeSuccess(method, res.StatusCode, data, out)
 		}
-		if (res.StatusCode == 429 || res.StatusCode >= 500) && attempt+1 < attempts {
-			delay := time.Duration(1<<attempt) * 500 * time.Millisecond
-			if value, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && value > 0 && value <= 30 {
-				delay = time.Duration(value) * time.Second
+		if (res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500) && attempt+1 < attempts {
+			backoff := time.Duration(1<<attempt) * 500 * time.Millisecond
+			if delay, retry := retryAfterDelay(res.Header.Get("Retry-After"), time.Now(), backoff); retry {
+				if err := pause(ctx, delay); err != nil {
+					return err
+				}
+				continue
 			}
-			if err := pause(ctx, delay); err != nil {
-				return err
-			}
-			continue
 		}
 		return &Error{Status: res.StatusCode, UnknownOutcome: method != http.MethodGet && res.StatusCode >= 500}
 	}
@@ -184,6 +189,24 @@ func decodeSuccess(method string, status int, data []byte, out any) error {
 		return errors.New("Giteaの応答JSONを確認できません")
 	}
 	return nil
+}
+
+// retryAfterDelay returns whether to retry within the client's wait limit.
+func retryAfterDelay(value string, now time.Time, backoff time.Duration) (time.Duration, bool) {
+	const maxDelay = 30 * time.Second
+	value = strings.TrimSpace(value)
+	if value != "" && strings.TrimLeft(value, "0123456789") == "" {
+		seconds, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || seconds > uint64(maxDelay/time.Second) {
+			return 0, false
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		delay := max(0, when.Sub(now))
+		return delay, delay <= maxDelay
+	}
+	return backoff, true
 }
 
 func pause(ctx context.Context, duration time.Duration) error {

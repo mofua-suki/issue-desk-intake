@@ -12,18 +12,26 @@ func known(v any) (float64, bool) {
 	n, ok := v.(float64)
 	return n, ok && !math.IsNaN(n) && !math.IsInf(n, 0)
 }
+
+// Both intake and worker recorders use the Antigravity CLI's uncached input counter.
+func antigravityMeasured(row map[string]any) bool {
+	return row["provider"] == "antigravity" && (row["source"] == "intake" || row["source"] == "worker")
+}
+
 func Weighted(row, table map[string]any) map[string]any {
 	out := map[string]any{"uncachedInputTokens": nil, "normalizedCacheWriteTokens": nil, "weighted": nil}
 	provider := fleet.Text(row["provider"])
-	if provider != "codex" && provider != "claude" {
+	if provider != "codex" && provider != "claude" && !antigravityMeasured(row) {
 		return out
 	}
 	input, inputOK := known(row["inputTokens"])
 	read, readOK := known(row["cacheReadTokens"])
 	write, writeOK := known(row["cacheWriteTokens"])
 	output, outputOK := known(row["outputTokens"])
-	if provider == "codex" {
+	if provider == "codex" || antigravityMeasured(row) {
 		write, writeOK = 0, true
+	}
+	if provider == "codex" {
 		if !readOK {
 			inputOK = false
 		} else {
@@ -64,7 +72,7 @@ func Totals(rows []map[string]any, weights map[string]any) map[string]any {
 	}
 	for _, row := range rows {
 		normalized := Weighted(row, weights)
-		if row["provider"] == "codex" {
+		if row["provider"] == "codex" || antigravityMeasured(row) {
 			out["cacheWriteNotApplicable"] = out["cacheWriteNotApplicable"].(int) + 1
 		}
 		for _, key := range metrics {

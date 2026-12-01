@@ -8,7 +8,7 @@ type table struct{ name, definition string }
 
 var tables = func() []table {
 	var t []table
-	for _, n := range strings.Fields("settings drafts todos actions close_requests close_reasons projects proposals proposal_scans decisions ai_decisions intake_error_stalls") {
+	for _, n := range strings.Fields("settings drafts todos actions close_requests close_reasons projects proposals proposal_scans decisions ai_decisions failure_patterns intake_error_stalls") {
 		t = append(t, table{n, "id TEXT PRIMARY KEY,json TEXT NOT NULL"})
 	}
 	for _, n := range strings.Fields("attention_cases job_filings") {
