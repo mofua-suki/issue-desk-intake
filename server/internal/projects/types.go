@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/appsql"
 	"issue-desk-intake/server/internal/auth"
@@ -39,6 +40,10 @@ type Options struct {
 	Now                                     func() time.Time
 	Repositories                            func() []string
 	Answer                                  func(context.Context, Object) (Object, error)
+	AntigravityEnabled                      bool
+	// StrategyOfficer is the PC token name of the strategy officer (projectCreation.strategyOfficer).
+	// Only that token may send the creation operations; empty denies them to every sender.
+	StrategyOfficer string
 	// Registration publishes and reconciles one checked placement-table PR.
 	// false means the persisted operation is waiting for merge or reload.
 	Registration func(context.Context, string, Object, Object) (bool, error)
@@ -50,12 +55,13 @@ type Options struct {
 	Publish      func(Object)
 }
 type Service struct {
-	o       Options
-	mu      sync.Mutex
-	running map[string]bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
+	o                Options
+	mu               sync.Mutex
+	running          map[string]bool
+	retryFailedMerge map[string]bool
+	ctx              context.Context
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
 }
 
 var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
@@ -91,7 +97,7 @@ func (s *Service) now() string { return contract.ISO(s.o.Now()) }
 func hash(v []byte) string     { sum := sha256.Sum256(v); return hex.EncodeToString(sum[:]) }
 func revision(p Object)        { p["revision"] = fleet.Int64(p["revision"]) + 1 }
 func locked(p Object) bool {
-	return p["status"] == "creating" || p["status"] == "registered" || fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(p["creation"])["steps"])["requested"] != nil
+	return p["mode"] == "register" || p["status"] == "creating" || p["status"] == "registered" || fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(p["creation"])["steps"])["requested"] != nil
 }
 func approved(p Object) bool {
 	return p["definition"] != nil && fleet.ObjectOrEmpty(p["approval"])["fingerprint"] == Fingerprint(fleet.ObjectOrEmpty(p["definition"]))
@@ -113,7 +119,7 @@ func New(o Options) (*Service, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{o: o, running: map[string]bool{}, ctx: ctx, cancel: cancel}, nil
+	return &Service{o: o, running: map[string]bool{}, retryFailedMerge: map[string]bool{}, ctx: ctx, cancel: cancel}, nil
 }
 func Register(mux *http.ServeMux, o Options) (*Service, error) {
 	s, e := New(o)
@@ -131,7 +137,7 @@ func (s *Service) load(ctx context.Context, id string) (Object, error) {
 	}
 	var raw string
 	if e := s.o.AppDB.QueryRowContext(ctx, bindSQL(`SELECT json FROM projects WHERE id=?`), id).Scan(&raw); e != nil {
-		if e == sql.ErrNoRows {
+		if errors.Is(e, sql.ErrNoRows) {
 			return nil, problem(404, "プロジェクトの相談が見つかりません。")
 		}
 		return nil, e

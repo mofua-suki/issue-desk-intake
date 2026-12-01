@@ -1,5 +1,5 @@
 #!/bin/sh
-# 共有DB（compose.yaml の issue-desk-db。docs/shared-db.md）のバックアップ。NAS 本体の systemd タイマー
+# 共有DB（compose.yaml の issue-desk-db。README.md『保存と認証』）のバックアップ。NAS 本体の systemd タイマー
 # （deploy/nas/issue-desk-db-backup.timer、毎日 03:40 JST）が実行する。
 #
 # DB のコンテナの中で pg_dump -Fc（独自形式。pg_restore で戻す）を実行し、出力を配置先の runtime/db-backups/

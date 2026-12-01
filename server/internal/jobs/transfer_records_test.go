@@ -63,6 +63,42 @@ func TestTransferRejectionHistoryIsReadWithoutRestoringOrFiling(t *testing.T) {
 	}
 }
 
+func TestTransferRejectionHistoryMatchesAntigravityProvider(t *testing.T) {
+	app := pgtest.New(t)
+	provider := "antigravity"
+	job := &Job{Repo: "owner/repo", Issue: 1, Provider: &provider, View: map[string]any{}}
+	var result map[string]any
+	_ = json.Unmarshal([]byte(`{"acceptanceTransfers":[{"criterion":"finish","artifacts":["artifact"],"followupNumbers":[1]}],"followupIssues":[{"title":"#1 次の依頼","purpose":"preserve","acceptance":["verified"]}]}`), &result)
+	binding, err := transferBindings(job, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := fleet.Object(fleet.Clone(binding))
+	b := fleet.Object(fleet.List(canonical["proposals"])[0])
+	expected := fleet.Object(fleet.List(fleet.Object(canonical["report"])["followupIssues"])[0])
+	fingerprints := transferFingerprints(canonical, b, expected)
+	if len(fingerprints) == 0 {
+		t.Fatal("antigravity transfer fingerprints missing")
+	}
+	record := map[string]any{"id": b["id"], "type": "dismissal", "status": "dismissed", "repo": "owner/repo", "number": 1, "fingerprint": fingerprints[0]}
+	if _, err = app.Exec("INSERT INTO proposals(id,json)VALUES('agy-dismissal',?)", transferJSON(record)); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{options: Options{AppDB: app}}
+	resolved, err := s.resolveTransferRecords(context.Background(), canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := fleet.Object(fleet.List(resolved["proposals"])[0])
+	if proposal["status"] != "discarded" {
+		t.Fatalf("antigravity dismissal history not matched: %v", proposal)
+	}
+	canonical["provider"] = "unknown"
+	if got := transferFingerprints(canonical, b, expected); got != nil {
+		t.Fatalf("unknown provider accepted: %v", got)
+	}
+}
+
 func TestReconcileTransferRecordsSkipsSettledCompletedJobs(t *testing.T) {
 	db, ctx := testPostgres(t)
 	app := pgtest.New(t)

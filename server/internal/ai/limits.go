@@ -3,6 +3,7 @@ package ai
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"issue-desk-intake/server/internal/contract"
@@ -162,7 +163,7 @@ func rolloutLimits(id string, started time.Time) []LimitObservation {
 		if rows, found := codexLimits(line, started); found {
 			latest = rows
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return latest
 		}
 		if err != nil {

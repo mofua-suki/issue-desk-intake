@@ -4,10 +4,19 @@ import (
 	"context"
 	"errors"
 	"issue-desk-intake/server/internal/fleet"
+	"regexp"
 	"strings"
 
 	"issue-desk-intake/server/internal/contract"
 )
+
+// Only remove a trailing receipt with an explicit timestamp. Proposal text remains
+// part of the approval fingerprint whenever its meaning is ambiguous.
+var trailingApprovalRecord = regexp.MustCompile(`\s*(?:利用者|ユーザー|依頼者)?(?:が|は)?(?:了承済み|承認済み)[（(][0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?[）)]\s*$`)
+
+func withoutApprovalRecord(text string) string {
+	return strings.TrimSpace(trailingApprovalRecord.ReplaceAllString(text, ""))
+}
 
 // configuredRepositoryGroup resolves only names already present in the read allowlist.
 func configuredRepositoryGroup(config map[string]any, selected string, allowed map[string]bool) []string {

@@ -33,7 +33,7 @@ func (s *service) deliverPhone(ctx context.Context, value any, payload []byte, p
 		result.err = err
 		return result
 	}
-	response, err := webpush.SendNotificationWithContext(requestCtx, payload, item, &webpush.Options{HTTPClient: client, TTL: 300, Subscriber: "mailto:issue-desk@example.invalid", VAPIDPublicKey: public, VAPIDPrivateKey: private, VapidExpiration: s.Now().Add(12 * time.Hour)})
+	response, err := webpush.SendNotificationWithContext(requestCtx, payload, item, &webpush.Options{HTTPClient: client, TTL: 300, Subscriber: "issue-desk@example.invalid", VAPIDPublicKey: public, VAPIDPrivateKey: private, VapidExpiration: s.Now().Add(12 * time.Hour)})
 	result.err = err
 	if response != nil {
 		result.status = response.StatusCode

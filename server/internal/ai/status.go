@@ -1,6 +1,9 @@
 package ai
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Availability is safe to expose; provider output and credential paths never enter it.
 type Availability struct {
@@ -29,6 +32,20 @@ func (r *Runner) Status(ctx context.Context, provider, cwd string) Availability 
 			exe = "claude"
 		}
 		err = r.claudeReady(ctx, run, exe, cwd)
+	case "antigravity":
+		if r.Antigravity == "" {
+			return status
+		}
+		lock, lockErr := r.lockAntigravity(ctx, 0)
+		if errors.Is(lockErr, errAntigravityInUse) {
+			status.Reason = "busy"
+			return status
+		}
+		if lockErr != nil {
+			return status
+		}
+		defer lock.Close()
+		err = r.antigravityReady(ctx, run, cwd)
 	default:
 		return status
 	}

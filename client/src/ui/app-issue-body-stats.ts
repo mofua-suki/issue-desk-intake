@@ -1,5 +1,5 @@
-// 稼働実績の「起票本文の参照の有無による前後の比較」（Issue #978。集計は server/src/issue-body-stats.mjs、定義は
-// docs/intake-issue-body.md『Issue body before/after stats』）。client/src/ui/app.js の一部で、単独のモジュールではない
+// 稼働実績の「起票本文の参照の有無による前後の比較」（Issue #978。受付の応答は
+// server/internal/statistics/saved.go の issueBody）。client/src/ui/app.js の一部で、単独のモジュールではない
 // （client/scripts/build.ts の順に app.js とつなぐ）。issueBody の無い応答（更新前の受付）では出さない。
 const issueBodyStatsHeaders = [
   '項目',

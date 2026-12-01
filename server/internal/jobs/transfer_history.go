@@ -11,7 +11,7 @@ import (
 
 func transferFingerprints(saved, binding, expected map[string]any) []string {
 	provider := fleet.Text(saved["provider"])
-	if provider != "codex" && provider != "claude" {
+	if provider != "codex" && provider != "claude" && provider != "antigravity" {
 		return nil
 	}
 	paths := proposalFiles(expected["changePaths"])

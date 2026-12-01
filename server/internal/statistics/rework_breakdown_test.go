@@ -57,6 +57,38 @@ func TestReworkPeriodUsesInclusiveJapanDates(t *testing.T) {
 	}
 }
 
+func TestReworkFollowupsCountsAntigravitySwitchesToCodexAndClaude(t *testing.T) {
+	jobs := []AccountRecord{
+		{"id": float64(1), "repo": "owner/repo", "issue": float64(1), "kind": "followup"},
+		{"id": float64(2), "repo": "owner/repo", "issue": float64(2), "kind": "followup"},
+		{"id": float64(3), "repo": "owner/repo", "issue": float64(3), "kind": "followup"},
+	}
+	issues := []AccountRecord{
+		{"key": "owner/repo#1", "unknownGenerations": float64(0), "retries": float64(1), "reviewReturns": float64(0), "reviewHolds": float64(0)},
+		{"key": "owner/repo#2", "unknownGenerations": float64(0), "retries": float64(1), "reviewReturns": float64(0), "reviewHolds": float64(0)},
+		{"key": "owner/repo#3", "unknownGenerations": float64(0), "retries": float64(0), "reviewReturns": float64(0), "reviewHolds": float64(0)},
+	}
+	rowGroups := map[string][]AccountRecord{
+		"owner/repo#1": {
+			{"step": "実装", "provider": "antigravity", "generation": float64(1), "at": "2026-11-01T00:00:00Z"},
+			{"step": "実装", "provider": "codex", "generation": float64(2), "at": "2026-11-01T00:10:00Z"},
+		},
+		"owner/repo#2": {
+			{"step": "実装", "provider": "antigravity", "generation": float64(1), "at": "2026-11-01T00:00:00Z"},
+			{"step": "実装", "provider": "claude", "generation": float64(2), "at": "2026-11-01T00:10:00Z"},
+		},
+		"owner/repo#3": {
+			{"step": "実装", "provider": "antigravity", "generation": float64(1), "at": "2026-11-01T00:00:00Z"},
+		},
+	}
+	out := breakdownFollowups(jobs, issues, rowGroups, nil)
+	groups := out["groups"].([]AccountRecord)
+	agy := groups[0]
+	if agy["provider"] != "antigravity" || agy["count"] != 3 || agy["switchedToCodex"] != 1 || agy["switchedToClaude"] != 1 || agy["switched"] != 2 {
+		t.Fatalf("antigravity followup switches: %#v", agy)
+	}
+}
+
 func jsonDifference(got, want any, path string) string {
 	if reflect.DeepEqual(got, want) {
 		return ""

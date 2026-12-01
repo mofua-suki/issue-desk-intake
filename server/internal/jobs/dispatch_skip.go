@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -171,7 +172,7 @@ func dispatchPreferenceDecision(ctx context.Context, tx *sql.Tx, job *Job, host 
 	var previousAt time.Time
 	var data []byte
 	err := tx.QueryRowContext(ctx, "SELECT at,data FROM job_events WHERE job_id=$1 AND kind='dispatch_offer' ORDER BY seq DESC LIMIT 1", job.ID).Scan(&previousAt, &data)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, "", err
 	}
 	var previous map[string]any

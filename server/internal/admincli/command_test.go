@@ -331,3 +331,24 @@ func TestCLIKeyUsesOneMinuteAndSingleConsumptionWithoutDelegation(t *testing.T) 
 		t.Fatal("自分のキーが残りました", err)
 	}
 }
+
+// 参謀が指名されているとき、管理CLIは参謀の予約の接頭辞「<参謀の名前>-」の名前を発行しない。
+func TestPCIssueRejectsStrategyOfficerPrefix(t *testing.T) {
+	online := usePostgresAppStore(t)
+	args, _ := fixture(t)
+	raw, _ := json.Marshal(map[string]any{"workerId": "nas", "giteaUrl": "http://gitea:3000", "runtimeDir": "runtime", "tokenFile": "private/admin-token", "codex": "tools/codex", "repositories": []any{map[string]any{"name": "owner/app"}}, "projectCreation": map[string]any{"owner": "owner", "strategyOfficer": "strategy-officer"}})
+	if err := os.WriteFile(args[1], raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, notice, err := command(t, append(args, "pc-token", "issue", "strategy-officer-gt12"), "")
+	if err == nil || !strings.Contains(err.Error(), "予約") || out != "" || notice != "" {
+		t.Fatalf("予約の接頭辞の名前を発行した: out=%q notice=%q err=%v", out, notice, err)
+	}
+	var count int
+	if err = online.DB().QueryRow("SELECT count(*) FROM api_tokens").Scan(&count); err != nil || count != 0 {
+		t.Fatal("予約の接頭辞の名前が保存された", count, err)
+	}
+	if out, _, err = command(t, append(args, "pc-token", "issue", "gt12-pro"), ""); err != nil || !strings.HasPrefix(out, "idk_") {
+		t.Fatal("接頭辞の無い名前を発行できない", err)
+	}
+}

@@ -7,7 +7,9 @@ import (
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/models"
 	"issue-desk-intake/server/internal/usage"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"issue-desk-intake/server/internal/ai"
@@ -85,7 +87,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 		}
 	}()
 	stage = "資料の読取"
-	m, err := s.prepareMaterials(ctx, d, config, session)
+	m, err := s.prepareMaterials(ctx, d, config, session, reads)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +99,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 	if err := reads.drain(ctx, m); err != nil {
 		return nil, err
 	}
+	restoreCompactRequests(reads, m)
 	stage = "回答スキーマの読取"
 	schemaSource := filepath.Join(s.options.SchemaDir, "intake.schema.json")
 	schema, schemaRaw, cleanupSchema, err := turnResponseSchema(s.options.RuntimeDir, schemaSource, false)
@@ -110,6 +113,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 	compact := false
 	repairs := map[string]int{}
 	previousExecutionProblem := ""
+	completionReadinessRechecked := false
 	final := false
 	lenientFinal := false
 	overlapUnread := false
@@ -146,8 +150,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 		if err := budget.check(); err != nil {
 			return s.stopBudget(ctx, d, budget)
 		}
-		contextData, shown, bodies := m.data(compact)
-		m.addDeliveredBodies(session, bodies)
+		contextData, shown, bodies := m.data(compact, session)
 		remaining := readRoundsLeft(m, final)
 		turnExtra := extra
 		callSchema, callSchemaRaw := schema, schemaRaw
@@ -172,6 +175,9 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			return nil, err
 		}
 		full := prompt(inputDraft, contextData, budget.prompt(), remaining, imageMeta, turnExtra)
+		if compact {
+			full = compactFit(inputDraft, contextData, shown, bodies, budget.prompt(), remaining, imageMeta, turnExtra, config, string(callSchemaRaw), m)
+		}
 		if !compact && nearInput(config, full, string(callSchemaRaw)) {
 			compact = true
 			extra += "\n" + compactNotice()
@@ -226,10 +232,16 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			stage = "回答の保存"
 			answer = normalized
 			logSplitDependencies(fleet.Text(d["id"]), answer)
+			if compact {
+				m.rememberOmitted(shown)
+			} else {
+				m.omitted = nil
+			}
 			if err := s.rememberAnswer(ctx, d, m, session, reads, shown, bodies, answer); err != nil {
 				return nil, err
 			}
 		}
+		m.rerequested = nil
 		stage = "回答の検査"
 		checked = answer
 		consultations.MarkSplitCancellation(answer)
@@ -280,7 +292,8 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			extra = "実装担当への引継ぎ資料を取得しました。本文と版を確認してください。"
 			continue
 		}
-		executionProblem := s.executionPlanProblem(ctx, d, answer, m)
+		executionDetail := s.executionPlanProblem(ctx, d, answer, m)
+		executionProblem := executionDetail.text
 		completionProblem := completionPlanProblem(d, answer)
 		if executionProblem != "" || completionProblem != "" {
 			var corrections []string
@@ -313,14 +326,31 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			// 両方を直すときは、先に検査する実行計画の種類で記録する。
 			repair = repairDetail{kind: "completion_plan"}
 			if executionProblem != "" {
-				repair = repairDetail{kind: "execution_plan"}
+				repair = repairDetail{kind: "execution_plan", field: executionDetail.code}
 			}
 			extra = strings.Join(corrections, "\n")
 			continue
 		}
+		needsReadinessRecheck := completionReadinessNeedsRecheck(d, answer)
+		if needsReadinessRecheck && !completionReadinessRechecked {
+			if ok, e := s.repairWithinBudget(ctx, d, config, repairs, "completion_readiness", budget, reads, final); e != nil {
+				return nil, e
+			} else if ok {
+				completionReadinessRechecked = true
+				trigger = "format_repair"
+				repair = repairDetail{kind: "completion_readiness"}
+				extra = completionReadinessNotice(answer)
+				continue
+			}
+		}
+		heldAfterRecheck := completionReadinessRechecked && answer["ready"] != true
 		finishCompletionReply := prepareCompletionReply(d, answer)
+		if needsReadinessRecheck || heldAfterRecheck {
+			// A receipt does not identify why the model held this answer.
+			answer["ready"] = false
+		}
 		holdNewProject(answer)
-		problem := reviewEvidenceProblem(d, answer, m, shown, bodies, session)
+		problem := reviewEvidenceProblem(d, answer, m, bodies, savedEvidenceReviewDelivery(reads, m, session))
 		if problem != "" {
 			if ok, e := s.repair(ctx, d, config, repairs, "reviewed_unconfirmed"); e != nil {
 				return nil, e
@@ -415,7 +445,19 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 		}
 		holdUnreadHistory(d, answer)
 		if err := s.crossApproval(ctx, d, answer, m); err != nil {
-			return nil, &ai.Failure{Kind: "reply_check", Message: err.Error()}
+			var scopeErr *groupScopeError
+			if !errors.As(err, &scopeErr) {
+				return nil, &ai.Failure{Kind: "reply_check", Message: err.Error()}
+			}
+			if ok, e := s.repairWithinBudget(ctx, d, config, repairs, "change_scope", budget, reads, final); e != nil {
+				return nil, e
+			} else if ok {
+				trigger = "format_repair"
+				repair = repairDetail{kind: "change_scope"}
+				extra = err.Error() + "。変更しないなら「除外: 条件」を scopes に書き、reason に理由を書いてください。"
+				continue
+			}
+			controllerQuestion(answer, scopeErr.project+"を除外してよいですか、それとも案に加えますか？", err.Error())
 		}
 		if err := s.finalize(ctx, d, answer, m); err != nil {
 			var scopeErr *scopeFormatError
@@ -510,7 +552,7 @@ func (s *Service) answerReadRequests(ctx context.Context, d Record, config map[s
 			return readStep{}, e
 		}
 	}
-	fresh, e := m.fresh(valid)
+	fresh, e := m.fresh(valid, true)
 	if e != nil {
 		return readStep{}, e
 	}
@@ -582,7 +624,6 @@ func (s *Service) rememberAnswer(ctx context.Context, d Record, m *materials, se
 		return err
 	}
 	m.addDeliveredBodies(session, bodies)
-	m.addEvidenceShown(shown, bodies)
 	session.Context = m.identity()
 	key := fullOpenRequestsKey(m.state.Projects[fleet.Text(d["project"])])
 	if shown[key] {
@@ -599,7 +640,26 @@ func (s *Service) rememberAnswer(ctx context.Context, d Record, m *materials, se
 	} else {
 		delete(reads.value, "answerOpenRequestsKey")
 	}
+	delivery := m.evidenceReviewDelivery(shown, session)
+	reads.value["answerEvidenceDelivered"] = slices.Sorted(maps.Keys(delivery.keys))
+	reads.captureCompactRequests(m, answer)
 	return reads.remember(ctx, answer)
+}
+
+func savedEvidenceReviewDelivery(reads *readBudget, m *materials, session *sessionState) evidenceDelivery {
+	keys, saved := reads.value["answerEvidenceDelivered"]
+	if !saved {
+		// Old pending answers have delivery history but no proof of the combination
+		// delivered to a particular answer.
+		delivery := m.evidenceReviewDelivery(nil, session)
+		delivery.allowCombined = false
+		return delivery
+	}
+	delivered := map[string]bool{}
+	for _, key := range fleet.List(keys) {
+		delivered[fleet.Text(key)] = true
+	}
+	return evidenceDelivery{keys: delivered, allowCombined: true}
 }
 
 // splitReadRequests separates well-formed read requests from the problems of the malformed ones.
@@ -647,7 +707,11 @@ func (s *Service) resetSession(ctx context.Context, d Record, session *sessionSt
 		logSessionReset(d, reason)
 		session.ResetReason = reason
 	}
-	return s.dropSession(ctx, d, session)
+	if err := s.dropSession(ctx, d, session); err != nil {
+		return err
+	}
+	session.Sent = nil
+	return nil
 }
 
 // switchRaisedTier restarts the session on the settings of the raised difficulty.
@@ -689,16 +753,16 @@ func (r *readBudget) readRound(ctx context.Context, m *materials, fresh []any) e
 
 // executionPlanProblem checks the execution plan against the materials and then the
 // capabilities of the implementation environments.
-func (s *Service) executionPlanProblem(ctx context.Context, d, answer Record, m *materials) string {
+func (s *Service) executionPlanProblem(ctx context.Context, d, answer Record, m *materials) planProblem {
 	materialAnswer := copyRecord(answer)
 	if fleet.Text(materialAnswer["project"]) == "" {
 		materialAnswer["project"] = d["project"]
 	}
-	planProblem := executionPlanWithMaterialsProblem(materialAnswer, m)
-	if planProblem == "" {
-		planProblem = s.executionPlanCapabilityProblem(ctx, d, answer)
+	problem := executionPlanWithMaterialsProblemDetail(materialAnswer, m)
+	if problem.text == "" {
+		problem = planProblem{"capability", s.executionPlanCapabilityProblem(ctx, d, answer)}
 	}
-	return planProblem
+	return problem
 }
 
 // prepareCompletionReply prepares the completion plan, resolves the completion questions the
@@ -712,10 +776,11 @@ func prepareCompletionReply(d, answer Record) func() {
 
 // reviewEvidenceProblem checks that the files the answer reviewed and the evidence ranges it
 // cites were actually delivered.
-func reviewEvidenceProblem(d, answer Record, m *materials, shown, bodies map[string]bool, session *sessionState) string {
+func reviewEvidenceProblem(d, answer Record, m *materials, bodies map[string]bool, delivery evidenceDelivery) string {
+	m.addEvidenceShown(delivery.keys, bodies)
 	problem := reviewedProblem(d, answer, bodies)
 	if problem == "" {
-		problem = m.evidenceRangeProblem(d, answer, shown, session)
+		problem = m.evidenceRangeProblem(d, answer, delivery)
 	}
 	return problem
 }
@@ -820,11 +885,14 @@ func endQuestion(unread []string) string {
 
 // prepareMaterials restores the carried materials, reads the initial documents of every
 // project in the consultation and drops the resumable session when the materials changed.
-func (s *Service) prepareMaterials(ctx context.Context, d Record, config map[string]any, session *sessionState) (*materials, error) {
+func (s *Service) prepareMaterials(ctx context.Context, d Record, config map[string]any, session *sessionState, readStates ...*readBudget) (*materials, error) {
 	freshMaterials := fleet.Object(d["progress"]) == nil && fleet.Object(d["carriedContext"]) == nil
 	m, err := s.newMaterials(d, config)
 	if err != nil {
 		return nil, err
+	}
+	if len(readStates) > 0 {
+		loadCompactRequests(readStates[0], m)
 	}
 	if err := s.restoreCarried(ctx, d, m, session); err != nil {
 		return nil, err

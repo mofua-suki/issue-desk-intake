@@ -108,6 +108,9 @@ func Measure(provider string, data []byte) Usage {
 	if provider == "codex" {
 		return measureCodex(rows)
 	}
+	if provider == "antigravity" {
+		return measureAntigravity(rows)
+	}
 	if provider != "claude" {
 		return Usage{}
 	}

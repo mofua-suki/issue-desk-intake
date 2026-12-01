@@ -27,12 +27,12 @@ import {
 } from './lib/consultation-link-output.generated.ts';
 // 受付画面の「要対応」を7経路（Issue・相談・クローズ依頼・4種類の補助データ）から読み、
 // shared/src/desk-attention.mts の分類で画面相当の行と依頼ごとのまとめを表示する。読むだけ。
-// - A9 MAX上で接続の指定が無ければ一時キー。--url/--token-file（または環境変数）と、受付が別のPCにある設定
-//   （config.local.json の intake.remoteUrl）では、PC別トークン（scripts/desk-client.ts の connection・openDesk）。
+// - 受付と同じPCで接続の指定が無ければ一時キー。--url/--token-file（または環境変数）と、受付が別のPCにある設定
+//   （config.local.json の K2 の serverUrl・serverTokenFile・workerId）では、PC別トークン（scripts/desk-client.ts の connection・openDesk）。
 //   受付がトークンからこれらを読ませるのは、利用者が受付画面でそのトークンに運用の代行を許したときだけ（Issue #1120）。
 // - 経路ごとの失敗（403を含む）はその経路の理由を表示して他の経路の表示を続け、失敗があれば終了コード1。
 // - --json は機械向けの JSON（items・failures・thisHost・summary・cases）。
-// - 止まりの要対応があれば、テキストの最後にこのPCの診断の入口（scripts/worker-diagnose.mjs）を1行案内する（Issue #1558）。
+// - 止まりの要対応があれば、テキストの最後にこのPCで原因を確かめる資料（Worker の docs/lease-diagnostics.md）を1行案内する（Issue #1558）。
 import fs from 'node:fs';
 import {
   budgetStopped,
@@ -57,9 +57,9 @@ kind は出力の items[].caseKind があればそれ、無ければ items[].kin
 --stale-minutes は「止まっている」の基準（既定30分）です。
 --user-only は承認・上限判断待ちだけをテキストで表示します。--json 併用時は既存のJSONを出します。
 --json は機械向けの JSON（items・failures・thisHost・summary・cases）を出します。読めなかった経路があれば、その理由を表示して
-ほかの経路は表示を続け、終了コード1で終わります。止まりがあれば、最後にこのPCの診断の入口
-（node scripts/worker-diagnose.mjs）を案内します。
-A9 MAX上では一時キーで読みます。他のPCからと、受付が別のPCにある設定（config.local.json の intake.remoteUrl）では、
+ほかの経路は表示を続け、終了コード1で終わります。止まりがあれば、最後にこのPCで原因を確かめる資料
+（mofua-suki/issue-desk-worker の docs/lease-diagnostics.md）を案内します。
+受付と同じPCで実行するときは一時キーで読みます。他のPCからと、受付が別のPCにある設定（config.local.json の K2 の serverUrl・serverTokenFile・workerId）では、
 受付画面で運用の代行を許したPC別トークンで読みます（許していないトークンは受付が断ります）。
 ${connectionUsage}`;
 
@@ -79,9 +79,9 @@ function configuredWorkerId(file = configFile()) {
   }
 }
 
-// 止まりの要対応があるときの最後の案内（scripts/worker-diagnose.mjs、docs/worker-diagnose.md）。
+// 止まりの要対応があるときの最後の案内（mofua-suki/issue-desk-worker の docs/lease-diagnostics.md）。
 const diagnoseHint = (host) =>
-  `${host ? `このPC（${host}）` : 'このPC'}の状態DB・runner.log は node scripts/worker-diagnose.mjs で読めます（読み取りのみ）`;
+  `${host ? `このPC（${host}）` : 'このPC'}の lease の期限切れ・所有権喪失による止まりは、mofua-suki/issue-desk-worker の docs/lease-diagnostics.md の手順で lease_diagnostic のログと state/lease-diagnostics の保持ファイルを照合して確かめられます（読み取りのみ）`;
 
 const oneLine = (value, max = 200) => {
   const text = String(value ?? '')
@@ -263,7 +263,7 @@ export async function deskAlerts(
       closes || [],
       reviews || [],
       stalls || [],
-      { includeParentDiagnostics: true },
+      {},
     ).filter((r) =>
       ['attention', 'issues', 'waiting', 'stopped'].includes(rowGroup(r)),
     ),
@@ -642,7 +642,7 @@ export async function deskAlerts(
   return failures.length ? 1 : 0;
 }
 
-// コマンドの本体。接続先は他のスクリプトと同じ connection（引数・環境変数・intake.remoteUrl の設定・一時キーの順）。
+// コマンドの本体。接続先は他のスクリプトと同じ connection（引数・環境変数・config.local.json の K2 の設定・一時キーの順）。
 // env・configured・open・log・workerId はテストで差し替えるためのもの。
 export async function runCommand(
   argv,

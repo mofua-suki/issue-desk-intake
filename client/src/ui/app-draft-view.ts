@@ -11,7 +11,7 @@ const priorityRequestLine = (r: PriorityRequest | null | undefined) =>
   priorityRequestText(r) ? hint(priorityRequestText(r)) : null;
 function renderDraft(d: Draft, inputKey = `draft:${d.id}`) {
   const id = routeId;
-  // 押せる操作は受付が返した actions だけで決める（server/src/intake-actions.mjs。docs/intake-api.md）。
+  // 押せる操作は受付が返した actions だけで決める（server/internal/consultations/actions.go）。
   const can = (name: string) => (d.actions || []).includes(name);
   // 入力欄は、相談へ送れるとき（chat）と、起票済みの相談に残った入力をIssueへ送るとき（comment）に使える。
   const writable = can('chat') || can('comment');

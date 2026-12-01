@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"issue-desk-intake/server/internal/ai"
+	"issue-desk-intake/server/internal/usage"
 )
 
 const repairCondition = "確認: go test ./... → 期待: 終了コード0"
@@ -293,6 +294,36 @@ func TestExecutionPlanRepairChainsWhileProblemChanges(t *testing.T) {
 	result, err := s.Turn(t.Context(), d)
 	if err != nil || result["ready"] != true || repairs < 2 {
 		t.Fatalf("result=%v err=%v repairs=%d", result, err, repairs)
+	}
+}
+
+// 実行計画の直しを求めた呼び出しは、どの検査で直しを求めたかを使用量の行の repairField に残す。
+// 形式修復の多くを占める実行計画の直しを、理由ごとに集計して指示文・検査を直す手がかりにするため。
+// 残す符号は使用量の行の検査が受け付けるものに限る。
+func TestExecutionPlanRepairRecordsFailedCheck(t *testing.T) {
+	var fields []string
+	s, d := testService(t, func(_ context.Context, req ai.Request) (ai.Answer, error) {
+		if req.RepairKind == "execution_plan" {
+			fields = append(fields, req.RepairField)
+		}
+		v := repairPlanReply(len(fields) > 0)
+		if len(fields) == 1 {
+			r := fleet.Object(fleet.Elements(fleet.Object(v["executionPlan"])["requirements"])[0])
+			r["inputs"] = []any{"missing.go:1-10"}
+		}
+		return measuredAnswer(v), nil
+	})
+	result, err := s.Turn(t.Context(), d)
+	if err != nil || result["ready"] != true {
+		t.Fatalf("result=%v err=%v", result, err)
+	}
+	if strings.Join(fields, ",") != "acceptanceCoverage,inputNotDelivered" {
+		t.Fatalf("repairField=%v", fields)
+	}
+	for _, field := range fields {
+		if !usage.ValidRepairField("execution_plan", field) {
+			t.Fatalf("usage rows reject %q", field)
+		}
 	}
 }
 

@@ -1,5 +1,5 @@
 # rc-update.sh が . で読み込む定義だけ。Ubuntu の PC に受付の窓口 ~/.issue-desk/desk を置く。
-# say・plan・DIR・HOME・DRY_RUN を使う。資料: docs/chat-deploy.md の「Ubuntu の PC の窓口」。
+# say・plan・DIR・HOME・DRY_RUN を使う。資料: docs/chat-operations.md の「受付の窓口」。
 #
 # 窓口は、稼働中のblue監視コンテナの
 # イメージを使い捨てで起動し、その中の /app/scripts/<スクリプト名> を、blueのstate volumeの
@@ -22,6 +22,13 @@ case "$1" in
 esac
 script=$1
 shift
+if [ "$script" = clean-tmp.ts ]; then
+ clean_source=$HOME/.issue-desk/remote-control/source
+ if [ -f "$HOME/.issue-desk/scripts-root" ]; then IFS= read -r clean_source < "$HOME/.issue-desk/scripts-root" || exit 1; fi
+ [ -f "$clean_source/scripts/clean-tmp.ts" ] || { echo '片付けスクリプトがありません。' >&2; exit 1; }
+ if [ -x "$HOME/.local/bin/node" ]; then exec "$HOME/.local/bin/node" "$clean_source/scripts/clean-tmp.ts" "$@"; fi
+ exec node "$clean_source/scripts/clean-tmp.ts" "$@"
+fi
 physical_home=$(CDPATH= cd -- "$HOME" 2>/dev/null && pwd -P)
 [ -n "$physical_home" ] || { echo 'ホームを確認できません。' >&2; exit 1; }
 if [ "$script" = follow-issues.ts ]; then

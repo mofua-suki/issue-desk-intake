@@ -120,6 +120,44 @@ func TestPostgresStatisticsSnapshotsAndDeploymentDurations(t *testing.T) {
 	}
 }
 
+func TestPostgresOverviewReportsSkippedUsage(t *testing.T) {
+	db, ctx := testPostgres(t)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		key, repo, json string
+		at              time.Time
+	}{
+		{"known", "o/r", fmt.Sprintf(`{"at":%q,"source":"worker","step":"実装","provider":"codex","inputTokens":10,"cacheReadTokens":0,"outputTokens":2}`, iso(at)), at},
+		{"unknown", "o/r", `{"source":"worker","step":"実装","provider":"codex"}`, at},
+		{"malformed", "o/r", "{", at},
+		{"outside-period", "o/r", "{", at.Add(-24 * time.Hour)},
+		{"outside-project", "o/other", "{", at},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO usage_rows(key,at,host,source,repo,json,sender)VALUES($1,$2,'nas','worker',$3,$4,'test')`, row.key, row.at, row.repo, row.json); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := Service{
+		DB:     db,
+		Now:    func() time.Time { return at },
+		Drafts: func(context.Context) ([]map[string]any, error) { return nil, nil },
+	}
+	got, err := s.Overview(ctx, url.Values{"range": {"today"}, "project": {"o/r"}}, []string{"o/r", "o/other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overview := fleet.Object(got)
+	if tokens := fleet.Object(overview["tokens"]); tokens["weighted"] != float64(20) || tokens["unknown"] != 1 {
+		t.Fatalf("tokens = %v, want 20 known weighted tokens and 1 unknown row", tokens)
+	}
+	if days := fleet.List(overview["daily"]); len(days) != 1 || fleet.Object(days[0])["tokens"] != float64(20) {
+		t.Fatalf("daily = %v, want 20 known weighted tokens for the day", days)
+	}
+	if reasons := fleet.List(overview["unavailable"]); len(reasons) != 1 || reasons[0] != "読み取れなかった使用量の記録1件を集計から除外しました。" {
+		t.Fatalf("unavailable = %v, want one excluded usage row warning", reasons)
+	}
+}
+
 // TestPostgresSelfDeploymentDurations measures the worker and the intake, which
 // update themselves outside app_deployments.
 func TestPostgresSelfDeploymentDurations(t *testing.T) {

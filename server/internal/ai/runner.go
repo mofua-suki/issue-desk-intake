@@ -57,10 +57,12 @@ type Answer struct {
 }
 
 type Runner struct {
-	Codex    string
-	Claude   string
-	Security Security
-	Execute  Execute
+	Codex           string
+	Claude          string
+	Antigravity     string
+	AntigravityLock string
+	Security        Security
+	Execute         Execute
 	// Observe receives measurements even when execution or schema validation fails.
 	// It receives no prompt, response, stderr, or credential material.
 	Observe       func(Request, Usage, time.Duration, bool)
@@ -81,6 +83,9 @@ func (r *Runner) Call(ctx context.Context, request Request) (answer Answer, err 
 	var process ProcessResult
 	defer func() {
 		answer.Diagnostic = diagnose(stage, process, ran, err, startedAt)
+		if request.Provider == "codex" {
+			answer.Diagnostic.StartupFailure = codexStartupFailure(process)
+		}
 		if ran && process.Cause == "spawn_failed" && runWasNotStarted(request, process, err) {
 			answer.Diagnostic.UsageEvidence = "process_not_started"
 		} else if ran && err != nil && evidenceStep(request.Step) && measuredZero(request.Provider, answer.Usage) && !process.Truncated {
@@ -110,15 +115,25 @@ func (r *Runner) Call(ctx context.Context, request Request) (answer Answer, err 
 	output := filepath.Join(work, "answer.json")
 	var exe string
 	var args []string
-	if request.Provider == "codex" {
+	switch request.Provider {
+	case "codex":
 		transport := request
 		transport.SchemaFile, err = writeCodexSchema(work, schemaBytes)
 		if err != nil {
 			return answer, err
 		}
 		exe, args, err = r.codexCommand(ctx, run, transport, output)
-	} else {
+	case "claude":
 		exe, args, err = r.claudeCommand(ctx, run, request)
+	case "antigravity":
+		if r.Antigravity != "" {
+			lock, lockErr := r.lockAntigravity(ctx, antigravityLockWait)
+			if lockErr != nil {
+				return answer, lockErr
+			}
+			defer lock.Close()
+		}
+		exe, args, err = r.antigravityCommand(ctx, run, schemaBytes, request)
 	}
 	if err != nil {
 		return answer, err
@@ -142,7 +157,17 @@ func (r *Runner) Call(ctx context.Context, request Request) (answer Answer, err 
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var sessionErr error
+	var antigravityProblem string
 	line := func(raw string) {
+		if request.Provider == "antigravity" {
+			for _, event := range events([]byte(raw)) {
+				if problem := antigravityEventProblem(event); problem != "" && antigravityProblem == "" {
+					antigravityProblem = problem
+					cancel()
+				}
+			}
+			return
+		}
 		id := sessionFrom([]byte(raw))
 		if id == "" || id == answer.Session {
 			return
@@ -155,7 +180,11 @@ func (r *Runner) Call(ctx context.Context, request Request) (answer Answer, err 
 			}
 		}
 	}
-	process, runErr := run(callCtx, ProcessRequest{Executable: exe, Arguments: args, Directory: request.Workspace, Input: request.Input, Timeout: request.Timeout, IdleTimeout: request.IdleTimeout, OutputTimeout: request.OutputTimeout, OnLine: line, ClaudePartial: request.Provider == "claude" && request.OutputTimeout > 0})
+	input := request.Input
+	if request.Provider == "antigravity" {
+		input = antigravityInput(input)
+	}
+	process, runErr := run(callCtx, ProcessRequest{Executable: exe, Arguments: args, Directory: request.Workspace, Input: input, Timeout: request.Timeout, IdleTimeout: request.IdleTimeout, OutputTimeout: request.OutputTimeout, OnLine: line, ClaudePartial: request.Provider == "claude" && request.OutputTimeout > 0})
 	ended := time.Now()
 	ran, stage = true, "exit"
 	if answer.Session == "" {
@@ -173,6 +202,9 @@ func (r *Runner) Call(ctx context.Context, request Request) (answer Answer, err 
 			r.Observe(observed, answer.Usage, answer.Elapsed, err == nil)
 		}
 	}()
+	if antigravityProblem != "" {
+		return answer, failed("execution", antigravityProblem, false)
+	}
 	if sessionErr != nil {
 		return answer, failed("session", "会話の復旧情報を保存できないため停止しました", false)
 	}
@@ -202,7 +234,7 @@ func (r *Runner) Call(ctx context.Context, request Request) (answer Answer, err 
 // checkRequest rejects an unknown provider, a missing model or workspace, and
 // tools other than the read-only ones.
 func checkRequest(request Request) error {
-	if request.Provider != "codex" && request.Provider != "claude" {
+	if request.Provider != "codex" && request.Provider != "claude" && request.Provider != "antigravity" {
 		return errors.New("相談の実行先が不正です")
 	}
 	if request.Model == "" || request.Workspace == "" {
@@ -382,6 +414,9 @@ func exitFailure(process ProcessResult) error {
 // readAnswer reads the structured answer: Codex writes it to the output file,
 // Claude prints it in its stream.
 func readAnswer(provider, output string, stdout []byte) ([]byte, error) {
+	if provider == "antigravity" {
+		return antigravityAnswer(stdout)
+	}
 	var data []byte
 	var err error
 	if provider == "codex" {

@@ -14,25 +14,31 @@ services:
     stop_grace_period: 60s
     # 受付の状態（設定・private/ の受付専用トークン・runtime/ の DB と使用量の記録）と、受付AIのCLIの認証
     # （/data/codex・/data/claude）は受付専用の volume を2色で共有する（書くのは書き手だけ）。監視の volume はマウントしない（大整理 2-3 S2。ジョブの状態は共有DBの
-    # jobs 表、監視の生存・合図・使用量は API で受ける。docs/shared-db-jobs.md の「受付の表示と操作」）。
+    # jobs 表、監視の生存・合図・使用量は API で受ける。server/internal/jobs）。
     volumes:
       - issue-desk-intake-state:/state
       - issue-desk-intake-cli:/data
       - ../../assignments.json:/app/assignments.json:ro
+      # 参謀のトークンの書き出し先（projectCreation.strategyOfficerCredentialFile。server/internal/startup/strategy_officer_token.go）。
+      # NAS の利用者のホームの ~/.strategy-officer/issue-desk だけを渡す（~/.strategy-officer の参謀のほかの資格情報は見せない。
+      # コンテナの node は uid 1000 で利用者と同じ）。無いと docker が root で作るので、deploy/nas/deploy-server.sh が起動の前に
+      # 親と一緒に 0700 で作る。受付AIからは読めない（server/internal/ai の読取の禁止）。
+      # HOME が無い環境（root の cron など）で別の場所を渡さないよう、無ければ compose を失敗させる。
+      - ${HOME:?}/.strategy-officer/issue-desk:/strategy-officer
     environment:
       ISSUE_DESK_COLOR: blue
       # もう一方の色。受け付けられない間（待機中・交代後）の要求を保留し、書き手になった色へ渡す（server/internal/startup/relay.go）。
       ISSUE_DESK_PEER_URL: http://issue-desk-intake-green:8787
       ISSUE_DESK_CONFIG: /state/config.local.json
       ISSUE_DESK_CLAUDE: /opt/agent-tools/bin/claude
-      # Claude の認証切れの案内を受付のコンテナでのログインにする（client/src/claude.mjs）。
+      # Claude の認証切れの案内の切り替え。現在の受付・Workerのコードはこの値を読まない（未使用）。
       ISSUE_DESK_ROLE: intake
       TZ: ${TZ:-Asia/Tokyo}
       # 同じ NAS の監視からの内部の接続（Host: issue-desk-intake:8787）を、/api/v1/ の PC別トークンの要求に限って受ける
       # （server/internal/auth）。NAS の監視の運用の設定・監視への依頼と指示・生存と変化の合図・
       # 使用量の行はすべてここを通る。
       ISSUE_DESK_INTAKE_INTERNAL_HOST: issue-desk-intake:8787
-      # 共有DB（下の issue-desk-db。docs/shared-db.md）の接続先。受付は起動時に接続・マイグレーション・版を確かめ、
+      # 共有DB（下の issue-desk-db。README.md『保存と認証』）の接続先。受付は起動時に接続・マイグレーション・版を確かめ、
       # 失敗すれば起動しない（server/internal/store）。パスワードは deploy/nas/.env の ISSUE_DESK_DB_PASSWORD。
       PGHOST: issue-desk-db
       PGUSER: issue_desk
@@ -78,25 +84,31 @@ services:
     stop_grace_period: 60s
     # 受付の状態（設定・private/ の受付専用トークン・runtime/ の DB と使用量の記録）と、受付AIのCLIの認証
     # （/data/codex・/data/claude）は受付専用の volume を2色で共有する（書くのは書き手だけ）。監視の volume はマウントしない（大整理 2-3 S2。ジョブの状態は共有DBの
-    # jobs 表、監視の生存・合図・使用量は API で受ける。docs/shared-db-jobs.md の「受付の表示と操作」）。
+    # jobs 表、監視の生存・合図・使用量は API で受ける。server/internal/jobs）。
     volumes:
       - issue-desk-intake-state:/state
       - issue-desk-intake-cli:/data
       - ../../assignments.json:/app/assignments.json:ro
+      # 参謀のトークンの書き出し先（projectCreation.strategyOfficerCredentialFile。server/internal/startup/strategy_officer_token.go）。
+      # NAS の利用者のホームの ~/.strategy-officer/issue-desk だけを渡す（~/.strategy-officer の参謀のほかの資格情報は見せない。
+      # コンテナの node は uid 1000 で利用者と同じ）。無いと docker が root で作るので、deploy/nas/deploy-server.sh が起動の前に
+      # 親と一緒に 0700 で作る。受付AIからは読めない（server/internal/ai の読取の禁止）。
+      # HOME が無い環境（root の cron など）で別の場所を渡さないよう、無ければ compose を失敗させる。
+      - ${HOME:?}/.strategy-officer/issue-desk:/strategy-officer
     environment:
       ISSUE_DESK_COLOR: green
       # もう一方の色。受け付けられない間（待機中・交代後）の要求を保留し、書き手になった色へ渡す（server/internal/startup/relay.go）。
       ISSUE_DESK_PEER_URL: http://issue-desk-intake-blue:8787
       ISSUE_DESK_CONFIG: /state/config.local.json
       ISSUE_DESK_CLAUDE: /opt/agent-tools/bin/claude
-      # Claude の認証切れの案内を受付のコンテナでのログインにする（client/src/claude.mjs）。
+      # Claude の認証切れの案内の切り替え。現在の受付・Workerのコードはこの値を読まない（未使用）。
       ISSUE_DESK_ROLE: intake
       TZ: ${TZ:-Asia/Tokyo}
       # 同じ NAS の監視からの内部の接続（Host: issue-desk-intake:8787）を、/api/v1/ の PC別トークンの要求に限って受ける
       # （server/internal/auth）。NAS の監視の運用の設定・監視への依頼と指示・生存と変化の合図・
       # 使用量の行はすべてここを通る。
       ISSUE_DESK_INTAKE_INTERNAL_HOST: issue-desk-intake:8787
-      # 共有DB（下の issue-desk-db。docs/shared-db.md）の接続先。受付は起動時に接続・マイグレーション・版を確かめ、
+      # 共有DB（下の issue-desk-db。README.md『保存と認証』）の接続先。受付は起動時に接続・マイグレーション・版を確かめ、
       # 失敗すれば起動しない（server/internal/store）。パスワードは deploy/nas/.env の ISSUE_DESK_DB_PASSWORD。
       PGHOST: issue-desk-db
       PGUSER: issue_desk
@@ -128,7 +140,7 @@ services:
         max-size: '10m'
         max-file: '5'
 
-  # 受付の入口（Caddy。docs/server-blue-green.md『Entry』）。受付のポート（ホストのループバックの 8787。NAS 本体の
+  # 受付の入口（Caddy。deploy/nas/entry/Caddyfile。入れ替えは deploy/nas/deploy-server.sh）。受付のポート（ホストのループバックの 8787。NAS 本体の
   # Tailscale Serve の転送先）を公開するのはこれだけで、動いている方の色へ転送する。転送先は volume の
   # /entry/active.caddy（deploy/nas/deploy-server.sh が書き換えて caddy reload する。無ければ blue で始める）。
   # 既定のネットワークでの別名 issue-desk-intake を持つので、NAS の監視（ISSUE_DESK_INTAKE_INTERNAL_URL）と受付専用の
@@ -167,7 +179,7 @@ services:
         max-size: '10m'
         max-file: '5'
 
-  # 共有DB（PostgreSQL。docs/shared-db.md）。受付と同じ profile intake に置き、受付の起動の前に起動する（depends_on）。
+  # 共有DB（PostgreSQL。README.md『保存と認証』）。受付と同じ profile intake に置き、受付の起動の前に起動する（depends_on）。
   # ポートは公開せず、外へ出られない内部ネットワーク issue-desk-db（受付とこのコンテナだけが入る）でだけ受け付ける。
   # 版は公開から14日以上たったマイナー版に固定し（17.11、2026-08-13 公開）、上げるときは PR で変える。
   # update.sh・deploy/nas/deploy-server.sh の入れ替えは、設定が変わらない限りこのコンテナを作り直さず、巻き戻し
@@ -206,8 +218,7 @@ services:
         max-size: '10m'
         max-file: '5'
 
-  # 受付の入口を NAS 本体の Tailscale Serve に置けないときだけ使う、受付専用の Tailscale のコンテナ（機器名 issue-desk。
-  # docs/intake.md『Entry and pair code』）。
+  # 受付の入口を NAS 本体の Tailscale Serve に置けないときだけ使う、受付専用の Tailscale のコンテナ（機器名 issue-desk）。
   # https://issue-desk.<tailnet>/ を受付の入口（別名 issue-desk-intake:8787）へ転送する（tailscale-serve.json。Funnel は使わない）。
   # profile は受付（intake）と分ける: 受付の切り替え（deploy/nas/deploy-server.sh）は --profile intake の入口と DB を起動するので、同じ profile に置くと
   # 本体の Serve の方式でもこのコンテナが起動してしまう。入れ替えは要らない（イメージは Tailscale の公開のもの）。
@@ -247,7 +258,7 @@ volumes:
   # 受付専用の Tailscale のコンテナの状態（ログイン）。コンテナを止めても残す。
   issue-desk-intake-tailscale:
     name: issue-desk-intake-tailscale
-  # 共有DBのデータ。名前は固定し、更新・巻き戻しでは消さない（docs/shared-db.md）。
+  # 共有DBのデータ。名前は固定し、更新・巻き戻しでは消さない（README.md『保存と認証』）。
   issue-desk-db:
     name: issue-desk-db
 

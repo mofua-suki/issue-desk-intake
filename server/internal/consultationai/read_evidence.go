@@ -3,6 +3,7 @@ package consultationai
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 	"regexp"
 	"strconv"
@@ -70,29 +71,62 @@ func evidenceOrdinaryCovers(doc Document, start, end int, whole bool) bool {
 	}
 	if doc.Request.Mode == "keyword" {
 		seen := map[int]bool{}
-		for _, line := range strings.Split(doc.Text, "\n") {
-			if prefix, _, ok := strings.Cut(line, ": "); ok {
-				if n, err := strconv.Atoi(prefix); err == nil {
-					seen[n] = true
-				}
-			}
-		}
-		if end-start >= len(seen) {
-			return false
-		}
-		for n := start; n <= end; n++ {
-			if !seen[n] {
-				return false
-			}
-		}
-		return true
+		addDisplayedEvidenceLines(seen, doc, start, end)
+		return len(seen) == end-start+1
 	}
 	return false
 }
 
+func addDisplayedEvidenceLines(seen map[int]bool, doc Document, start, end int) {
+	for line := range strings.SplitSeq(doc.Text, "\n") {
+		prefix, _, ok := strings.Cut(line, ": ")
+		if ok {
+			if n, err := strconv.Atoi(prefix); err == nil && n >= start && n <= end {
+				seen[n] = true
+			}
+		}
+	}
+}
+
+type evidenceDelivery struct {
+	keys          map[string]bool
+	allowCombined bool
+}
+
+// evidenceReviewDelivery records which bodies for carried paths were available to this answer.
+// The consultation-wide history does not establish delivery of carried evidence in this session.
+func (m *materials) evidenceReviewDelivery(shown map[string]bool, session *sessionState) evidenceDelivery {
+	delivered := map[string]bool{}
+	carriedPaths := map[string]bool{}
+	inSession := func(key string) bool {
+		return shown[key] || session != nil && session.ID != "" && session.Sent[key]
+	}
+	for _, doc := range m.evidence.documents {
+		carriedPaths[doc.Project+":"+doc.Path] = true
+		key := documentKey(doc)
+		if bodyDocument(doc) && inSession(key) {
+			delivered[key] = true
+		}
+	}
+	if len(carriedPaths) != 0 {
+		for _, p := range m.state.Projects {
+			for _, doc := range p.Reads {
+				if !carriedPaths[doc.Project+":"+doc.Path] || !bodyDocument(doc) {
+					continue
+				}
+				key := documentKey(doc)
+				if inSession(key) || m.state.Delivered[key] {
+					delivered[key] = true
+				}
+			}
+		}
+	}
+	return evidenceDelivery{keys: delivered, allowCombined: true}
+}
+
 // evidenceRangeProblem keeps a reported range within the body actually delivered.
-// Ordinary delivered documents retain their existing review semantics.
-func (m *materials) evidenceRangeProblem(d, answer Record, shown map[string]bool, session *sessionState) string {
+// It applies to paths backed by verified carried evidence.
+func (m *materials) evidenceRangeProblem(d, answer Record, delivery evidenceDelivery) string {
 	for _, value := range fleet.Elements(answer["reviewedFiles"]) {
 		original := strings.TrimSpace(fleet.Text(value))
 		match := evidenceRangeSuffix.FindStringSubmatch(original)
@@ -113,31 +147,63 @@ func (m *materials) evidenceRangeProblem(d, answer Record, shown map[string]bool
 				end, _ = strconv.Atoi(b)
 			}
 		}
-		ordinary := false
-		for _, p := range m.state.Projects {
-			for _, doc := range p.Reads {
-				key := documentKey(doc)
-				covered := evidenceOrdinaryCovers(doc, start, end, whole)
-				if p.Name+":"+doc.Path == file && bodyDocument(doc) && covered && (shown[key] || m.state.Delivered[key] || session != nil && session.ID != "" && session.Sent[key]) {
-					ordinary = true
-				}
-			}
-		}
-		if ordinary {
-			continue
-		}
-		found, covered := false, false
+		var carried []Document
 		for _, doc := range m.evidence.documents {
 			if doc.Project+":"+doc.Path == file {
-				found = true
-				covered = covered || !whole && start >= doc.Request.Start && end <= doc.Request.End && end >= start
+				carried = append(carried, doc)
 			}
 		}
-		if found && !covered {
+		if len(carried) != 0 && !m.deliveredEvidenceCovers(carried, start, end, whole, delivery) {
 			return "引継ぎ本文の範囲外は確認していません: " + original
 		}
 	}
 	return ""
+}
+
+func (m *materials) deliveredEvidenceCovers(carried []Document, start, end int, whole bool, delivery evidenceDelivery) bool {
+	project, path := carried[0].Project, carried[0].Path
+	p := m.state.Projects[project]
+	if p == nil {
+		return false
+	}
+	currentBody := func(doc Document) bool {
+		return doc.Project == project && doc.Path == path && doc.Version == p.Revision && doc.SHA256 != "" && bodyDocument(doc)
+	}
+	// Both readers use the same line numbers for LF and CRLF. Only enable
+	// combinations for full file hashes whose source the evidence reader verified.
+	displayed := map[string]map[int]bool{}
+	if delivery.allowCombined && !whole && start >= 1 && end >= start {
+		for _, doc := range carried {
+			if currentBody(doc) && !doc.normalizedLoneCR {
+				displayed[doc.SHA256] = map[int]bool{}
+			}
+		}
+	}
+	covers := func(doc Document) bool {
+		if !currentBody(doc) || !delivery.keys[documentKey(doc)] {
+			return false
+		}
+		if evidenceOrdinaryCovers(doc, start, end, whole) {
+			return true
+		}
+		seen := displayed[doc.SHA256]
+		if seen == nil || doc.Request.Mode != "lines" && doc.Request.Mode != "keyword" {
+			return false
+		}
+		addDisplayedEvidenceLines(seen, doc, start, end)
+		return len(seen) == end-start+1
+	}
+	for _, doc := range p.Reads {
+		if covers(doc) {
+			return true
+		}
+	}
+	for _, doc := range carried {
+		if !whole && covers(doc) {
+			return true
+		}
+	}
+	return false
 }
 
 // verifyReadEvidence uses the same pinned tree and verified blobs as ordinary reads.
@@ -145,10 +211,29 @@ func (m *materials) evidenceRangeProblem(d, answer Record, shown map[string]bool
 // alone never creates a document in the current context.
 func (m *materials) verifyReadEvidence(ctx context.Context, p *projectState) error {
 	m.evidence = evidenceResult{paths: map[string]bool{}}
-	raw, ok := m.draft["readEvidence"]
-	if !ok || raw == nil {
-		return nil
+	inputs := []any{}
+	if raw := m.draft["readEvidence"]; raw != nil {
+		inputs = append(inputs, raw)
 	}
+	for _, item := range fleet.Elements(m.draft["messages"]) {
+		message := fleet.Object(item)
+		if message["role"] == "user" && message["readEvidence"] != nil {
+			inputs = append(inputs, message["readEvidence"])
+		}
+	}
+	for i, raw := range inputs {
+		prefix := ""
+		if len(inputs) > 1 {
+			prefix = fmt.Sprintf("%d:", i+1)
+		}
+		if err := m.verifyEvidenceInput(ctx, p, raw, prefix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *materials) verifyEvidenceInput(ctx context.Context, p *projectState, raw any, prefix string) error {
 	m.evidence.present = true
 	var input struct {
 		Version   int                `json:"version"`
@@ -159,12 +244,22 @@ func (m *materials) verifyReadEvidence(ctx context.Context, p *projectState) err
 		m.evidence.rejected = append(m.evidence.rejected, Record{"reason": "引継ぎ形式が不正です"})
 		return nil
 	}
+	if prefix != "" {
+		for i := range input.Documents {
+			input.Documents[i].ID = prefix + input.Documents[i].ID
+		}
+		for i := range input.Facts {
+			for j := range input.Facts[i].Documents {
+				input.Facts[i].Documents[j] = prefix + input.Facts[i].Documents[j]
+			}
+		}
+	}
 	valid := map[string]bool{}
 	counts := map[string]int{}
 	for _, item := range input.Documents {
 		counts[item.ID]++
 	}
-	used := projectBytes(p.Reads)
+	used := projectBytes(p.Reads) + m.evidenceBytes(p.Name)
 	for _, item := range input.Documents {
 		source, normalized, reason, err := m.matchEvidenceDocument(ctx, p, item, counts)
 		if err != nil {
@@ -182,6 +277,7 @@ func (m *materials) verifyReadEvidence(ctx context.Context, p *projectState) err
 		}
 		used += len(body)
 		doc := Document{Request: req, Project: p.Name, Path: item.Path, Version: p.Revision, SHA256: digest(source), Text: body, Size: len(body)}
+		doc.normalizedLoneCR = strings.Count(source, "\r") != strings.Count(source, "\r\n")
 		m.evidence.documents = append(m.evidence.documents, doc)
 		m.evidence.sources = append(m.evidence.sources, Record{"id": item.ID, "project": p.Name, "path": item.Path, "revision": p.Revision, "start": item.Start, "end": item.End})
 		m.evidence.paths[item.Path] = true
@@ -243,4 +339,20 @@ func (m *materials) acceptEvidenceFacts(facts []evidenceFact, valid map[string]b
 			m.evidence.rejected = append(m.evidence.rejected, Record{"reason": "事実の出典をすべて照合できません"})
 		}
 	}
+}
+
+// evidenceSafeMessages keeps unverified declarations out of the model input.
+func evidenceSafeMessages(messages []any) []any {
+	result := make([]any, 0, len(messages))
+	for _, item := range messages {
+		message := fleet.Object(item)
+		if message == nil {
+			result = append(result, item)
+			continue
+		}
+		clean := copyRecord(message)
+		delete(clean, "readEvidence")
+		result = append(result, clean)
+	}
+	return result
 }

@@ -54,12 +54,10 @@ export const draftStatus = (d: RequestRow) =>
 
 /** @param {Row} d */
 export const splitChildAttention = (d: RequestRow) =>
-  !!d.parentSplit &&
+  !!(d.parentSplit || d.parentConsultation) &&
   (draftStatus(d) === 'ai_stopped' ||
     ['error', 'stalled', 'submit_error', 'submit_unknown'].includes(d.status) ||
-    (['intake_waiting', 'draft'].includes(d.status) &&
-      Array.isArray(d.questions) &&
-      d.questions.length > 0));
+    ['intake_waiting', 'draft'].includes(d.status));
 
 /** @param {Row} d */
 export const handoffDraft = (d: { status: string; handoffRow?: boolean }) =>
@@ -446,12 +444,33 @@ export function fullTestRows(
       updatedAt: a.finishedAt,
     }));
 }
+export const waitingAttentionKinds: readonly string[] = [
+  'incident',
+  'job_recovery',
+  'ops_watch',
+  'rc_update_missing',
+  'main_broken',
+  'attention_pending',
+  'usage_limit_wait',
+  'heavy_rework',
+  'unfiled_proposal',
+  'split_scope_held',
+  'consultation_budget',
+  'acceptance_transfer',
+  'consultation_stop',
+];
 /** @param {Row[] | unknown} alerts @returns {Row[]} */
 export function attentionRows(
   alerts: RequestRow[] | null | undefined,
 ): RequestRow[] {
   return (Array.isArray(alerts) ? alerts : [])
-    .filter((a) => a !== null && typeof a === 'object' && !Array.isArray(a))
+    .filter(
+      (a) =>
+        a !== null &&
+        typeof a === 'object' &&
+        !Array.isArray(a) &&
+        a.kind !== 'stopped_work_record',
+    )
     .map((a, index) => ({
       ...a,
       id: `attention:${a.key ?? a.id ?? `unkeyed:${index}`}`,
@@ -460,21 +479,7 @@ export function attentionRows(
       status:
         a.kind === 'prerequisite_missing'
           ? 'prerequisite_waiting'
-          : [
-                'incident',
-                'job_recovery',
-                'ops_watch',
-                'rc_update_missing',
-                'main_broken',
-                'attention_pending',
-                'usage_limit_wait',
-                'heavy_rework',
-                'unfiled_proposal',
-                'split_scope_held',
-                'consultation_budget',
-                'acceptance_transfer',
-                'consultation_stop',
-              ].includes(a.kind ?? '')
+          : waitingAttentionKinds.includes(a.kind ?? '')
             ? 'waiting'
             : (a.kind ?? ''),
       followup: false,
@@ -649,6 +654,18 @@ export function workState(row: RequestRow): WorkState {
   const questions = (row.questions || [])
     .filter((q) => typeof q === 'string' && q.trim())
     .join(' / ');
+  if (
+    row.kind === 'draft' &&
+    splitChildAttention(row) &&
+    !questions &&
+    ['draft', 'intake_waiting'].includes(row.status)
+  )
+    return state(
+      'attention',
+      '分割した子の相談が対応を待っています。',
+      '利用者',
+      '子の相談を確認する',
+    );
   const approval =
     row.pendingFinalApprovals?.length ||
     row.permissionApproval ||

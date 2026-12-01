@@ -595,3 +595,136 @@ test('same-cause notification priority is independent of arrival order', async (
     }
   }
 });
+
+test('stopped issue records follow current work without counting notifications twice', async () => {
+  const { destination, ui } = sharedClientBuild();
+  const { requestGroupsWithAux } = await import(
+    pathToFileURL(join(destination, 'v', ui, 'request-list.js')).href
+  );
+  const data = {
+    issues: [
+      {
+        project: 'owner/repo',
+        number: 11,
+        status: 'failed',
+        generation: 2,
+        origin: 'chat',
+      },
+      {
+        project: 'owner/repo',
+        number: 12,
+        status: 'untracked',
+        origin: 'automatic',
+      },
+      {
+        project: 'owner/repo',
+        number: 13,
+        status: 'failed',
+        generation: 3,
+        permissionApproval: { head: 'x' },
+      },
+      {
+        project: 'owner/repo',
+        number: 14,
+        status: 'running',
+        generation: 4,
+        executionActive: true,
+      },
+    ],
+    drafts: [],
+    todos: [],
+    closes: [],
+    reviews: [],
+    stalls: [],
+    fullTests: [],
+    attentionAlerts: [
+      {
+        kind: 'stopped_work_record',
+        project: 'owner/repo',
+        number: 11,
+        status: 'failed',
+        generation: 2,
+        nextActor: 'Worker',
+        nextAction: '原因を確認',
+        recheckAt: '2026-12-01T01:00:00Z',
+      },
+      {
+        kind: 'stopped_work_record',
+        project: 'owner/repo',
+        number: 12,
+        status: 'untracked',
+        nextActor: '受付',
+        nextAction: '着手方法を確認',
+        recheckAt: '2026-12-01T02:00:00Z',
+      },
+      {
+        kind: 'stopped_work_record',
+        project: 'owner/repo',
+        number: 14,
+        status: 'running',
+        generation: 4,
+        nextActor: '受付',
+        nextAction: 'leaseを確認',
+        recheckAt: '2026-12-01T04:00:00Z',
+      },
+      {
+        key: 'handoff-11',
+        kind: 'job_recovery',
+        project: 'owner/repo',
+        number: 11,
+        handoff: true,
+        reason: '復旧できません',
+      },
+      {
+        key: 'handoff-14',
+        kind: 'job_recovery',
+        project: 'owner/repo',
+        number: 14,
+        handoff: true,
+        reason: '確認待ち',
+      },
+    ],
+  };
+  const groups = requestGroupsWithAux(data);
+  assert.equal(groups.stopped.length, 3);
+  assert.equal(groups.attention.length, 1);
+  const first = groups.stopped.find((row) => row.number === 11);
+  const second = groups.stopped.find((row) => row.number === 12);
+  assert.deepEqual(
+    [first.work.nextActor, first.work.nextAction, first.work.recheckAt],
+    ['Worker', '原因を確認', '2026-12-01T01:00:00Z'],
+  );
+  assert.deepEqual(
+    [second.work.nextActor, second.work.nextAction, second.work.recheckAt],
+    ['受付', '着手方法を確認', '2026-12-01T02:00:00Z'],
+  );
+  const third = groups.stopped.find((row) => row.number === 14);
+  assert.deepEqual(
+    [third.work.nextActor, third.work.nextAction, third.work.recheckAt],
+    ['受付', 'leaseを確認', '2026-12-01T04:00:00Z'],
+  );
+  assert.equal(first.relatedAlerts.length, 1);
+  assert.match(first.guidance, /2026-12-01T01:00:00Z/);
+  const stale = requestGroupsWithAux({
+    ...data,
+    issues: [{ ...data.issues[0], generation: 4 }],
+    attentionAlerts: data.attentionAlerts.filter((row) => row.number === 11),
+  });
+  assert.equal(stale.stopped.length, 1);
+  assert.equal(stale.stopped[0].work.recheckAt, undefined);
+  for (const attentionAlerts of [
+    null,
+    {} as any,
+    [null, data.attentionAlerts[0]],
+  ]) {
+    const result = requestGroupsWithAux({ ...data, attentionAlerts });
+    assert.equal(result.stopped.length, 2);
+    assert.equal(result.issues.length, 1);
+    assert.equal(result.attention.length, 1);
+    const row = result.stopped.find((item) => item.number === 11);
+    assert.equal(
+      row.work.recheckAt,
+      Array.isArray(attentionAlerts) ? '2026-12-01T01:00:00Z' : undefined,
+    );
+  }
+});

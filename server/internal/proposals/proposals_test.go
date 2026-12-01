@@ -94,6 +94,16 @@ func TestProposalFingerprintAndValidation(t *testing.T) {
 	if e != nil || hash != "c2b6b2112c04e77840e57f8c7a8fd7714f6888a0011ca1a2a0965f7494f610b2" {
 		t.Fatalf("%s %v", hash, e)
 	}
+	p["provider"] = "antigravity"
+	agyRaw, _ := json.Marshal(p)
+	parsedAgy, agyHash, e := parse("<!-- issue-desk-proposal " + string(agyRaw) + " -->")
+	if e != nil || parsedAgy["provider"] != "antigravity" || agyHash == "" || agyHash == hash {
+		t.Fatalf("antigravity v3 proposal: %v %s %v", parsedAgy, agyHash, e)
+	}
+	agyV1 := strings.Replace(str(api.comment["body"]), `"codex"`, `"antigravity"`, 1)
+	if parsedV1, v1Hash, err := parse(agyV1); err != nil || parsedV1["provider"] != "antigravity" || v1Hash == "" {
+		t.Fatalf("antigravity v1 proposal: %v %s %v", parsedV1, v1Hash, err)
+	}
 	for _, bad := range []string{str(api.comment["body"]) + str(api.comment["body"]), strings.Replace(str(api.comment["body"]), `"codex"`, `"unknown"`, 1), strings.Replace(str(api.comment["body"]), `"version":1`, `"version":1.5`, 1)} {
 		if _, _, e := parse(bad); status(e) != 409 {
 			t.Fatalf("accepted invalid proposal: %v", e)

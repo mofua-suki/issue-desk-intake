@@ -1,7 +1,11 @@
 package models
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/pgtest"
@@ -95,6 +99,12 @@ func TestDisableValidationBoundaries(t *testing.T) {
 	}
 	if _, e := ValidateDisable("claude", map[string]any{"until": "2026-11-02T09:00+09:00"}, "利用者", now); e != nil {
 		t.Fatal(e)
+	}
+	if _, e := ValidateDisable("antigravity", map[string]any{"until": "2026-11-02T09:00+09:00"}, "利用者", now); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := ValidateDisable("unknown", map[string]any{"until": "2026-11-02T09:00+09:00"}, "利用者", now); e == nil {
+		t.Fatal("invalid provider accepted")
 	}
 	view := OverridesView(testConfig())
 	defaults := fleet.Object(view["defaults"])
@@ -233,5 +243,201 @@ func TestReviewNotesStepUsesFixedSmallModel(t *testing.T) {
 	got, err := s.Resolve(t.Context(), c, map[string]any{"consultationProvider": "codex"}, ReviewNotesStep)
 	if err != nil || got.Provider != "claude" || got.Model != "haiku" || got.ProviderDisable == nil {
 		t.Fatalf("一時切り替えで %+v, %v", got, err)
+	}
+}
+
+func TestReviewProviderResolution(t *testing.T) {
+	registerEmptySettingsDriver.Do(func() { sql.Register("filing-key-test", emptySettingsDriver{}) })
+	db, err := sql.Open("filing-key-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := &Service{DB: db}
+	for _, tc := range []struct {
+		name      string
+		selection any
+		impl      string
+		want      string
+		bad       bool
+	}{
+		{"default", nil, "claude", "codex", false},
+		{"explicit codex", "codex", "codex", "codex", false},
+		{"explicit claude", "claude", "claude", "claude", false},
+		{"unconfigured", "antigravity", "codex", "", true},
+		{"invalid", "wrong", "codex", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := map[string]any{"codex": "codex", "claude": "claude", "model": "gpt-main", "review": map[string]any{"claudeModel": "opus"}}
+			if tc.selection != nil {
+				fleet.Object(c["review"])["provider"] = tc.selection
+			}
+			d := map[string]any{"provider": tc.impl, "executionSettings": map[string]any{"provider": tc.impl}}
+			got, err := svc.Resolve(t.Context(), c, d, "review")
+			if (err != nil) != tc.bad || !tc.bad && got.Provider != tc.want {
+				t.Fatalf("got %#v, %v", got, err)
+			}
+			if fleet.Object(d["executionSettings"])["provider"] != tc.impl || d["provider"] != tc.impl {
+				t.Fatal("saved implementation changed", d)
+			}
+			view := OverridesView(c)
+			review := fleet.Object(fleet.Object(view["defaults"])["review"])
+			if tc.bad && view["problem"] == nil {
+				t.Fatal("missing reason", view)
+			}
+			if !tc.bad && tc.selection != nil && review["provider"] != tc.want {
+				t.Fatal("incorrect view", review)
+			}
+		})
+	}
+	d := map[string]any{"executionSettings": map[string]any{"implementation": map[string]any{"provider": "claude"}}}
+	c := map[string]any{"model": "gpt-main"}
+	got, err := svc.Resolve(t.Context(), c, d, "review")
+	if err != nil || got.Provider != "codex" {
+		t.Fatalf("saved nested provider: %#v %v", got, err)
+	}
+
+	// The distribution path selects the sole configured read-only reviewer.
+	single := map[string]any{"codex": "codex", "model": "default", "codexEquivalents": map[string]any{"sonnet": "mapped"}}
+	if err := fleet.ApplyModels(single, map[string]any{"review": map[string]any{"tiers": map[string]any{"light": map[string]any{"claudeModel": "sonnet", "model": "tier-codex", "reasoningEffort": "high"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	draft := map[string]any{"provider": "codex", "implementationTier": map[string]any{"level": "light"}}
+	got, err = svc.Resolve(t.Context(), single, draft, "review")
+	if err != nil || got.Provider != "codex" || got.Model != "tier-codex" || got.Effort != "high" {
+		t.Fatalf("single and tier: %+v %v", got, err)
+	}
+	view := fleet.Object(fleet.Object(OverridesView(single)["defaults"])["review"])
+	if view["provider"] != "codex" || fleet.Object(view["tiers"])["light"].(Settings).Model != got.Model {
+		t.Fatalf("view: %#v", view)
+	}
+	disabledDB := sql.OpenDB(reviewDisableConnector{})
+	defer disabledDB.Close()
+	disabled := &Service{DB: disabledDB, Now: func() time.Time { return time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC) }}
+	if _, err := disabled.Resolve(t.Context(), single, draft, "review"); err == nil {
+		t.Fatal("explicit disabled reviewer accepted")
+	}
+	both := map[string]any{"codex": "codex", "claude": "claude", "model": "default", "review": map[string]any{"provider": "opposite", "tiers": map[string]any{"light": map[string]any{"claudeModel": "sonnet", "model": "tier-codex"}}}}
+	got, err = disabled.Resolve(t.Context(), both, map[string]any{"provider": "claude", "implementationTier": map[string]any{"level": "light"}}, "review")
+	if err != nil || got.Provider != "claude" || got.Model != "sonnet" || got.ProviderDisable == nil {
+		t.Fatalf("disabled fallback: %+v %v", got, err)
+	}
+	shipped := &fleet.Service{FleetPath: filepath.Join("..", "..", "..", "fleet.json"), AssignmentsPath: filepath.Join("..", "..", "..", "assignments.json")}
+	doc, assignments, err := shipped.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host := range assignments.Hosts {
+		config := fleet.EffectiveConfig(doc, host)
+		if err := fleet.ApplyModels(config, assignments.Output["models"]); err != nil {
+			t.Fatal(host, err)
+		}
+		if fleet.Text(config["codex"]) != "" && fleet.Text(config["claude"]) == "" {
+			actual, err := svc.Resolve(t.Context(), config, draft, "review")
+			if err != nil || actual.Provider != "codex" || actual.Model != "gpt-6.1-terra" {
+				t.Fatalf("shipped %s: %+v %v", host, actual, err)
+			}
+		}
+	}
+	oppositeView := fleet.Object(fleet.Object(OverridesView(both)["defaults"])["review"])
+	if fleet.Object(oppositeView["opposite"])["antigravity"].(Settings).Provider != "codex" {
+		t.Fatalf("opposite antigravity default: %#v", oppositeView["opposite"])
+	}
+	tierView := fleet.Object(fleet.Object(oppositeView["oppositeTiers"])["light"])
+	if tierView["codex"].(Settings).Model != "sonnet" || tierView["claude"].(Settings).Model != "tier-codex" || tierView["antigravity"].(Settings).Provider != "codex" || tierView["antigravity"].(Settings).Model != "tier-codex" {
+		t.Fatalf("opposite tier view: %#v", tierView)
+	}
+	bothClaudeReview := map[string]any{"codex": "codex", "claude": "claude", "model": "default", "review": map[string]any{"provider": "opposite", "antigravityReviewer": "claude", "tiers": map[string]any{"light": map[string]any{"claudeModel": "sonnet", "model": "tier-codex"}}}}
+	claudeOpposite := fleet.Object(fleet.Object(OverridesView(bothClaudeReview)["defaults"])["review"])
+	if fleet.Object(claudeOpposite["opposite"])["antigravity"].(Settings).Provider != "claude" || fleet.Object(fleet.Object(claudeOpposite["oppositeTiers"])["light"])["antigravity"].(Settings).Provider != "claude" {
+		t.Fatalf("opposite antigravity claude reviewer: %#v", claudeOpposite)
+	}
+	missing := map[string]any{"review": map[string]any{"provider": "claude"}}
+	if _, err := svc.Resolve(t.Context(), missing, draft, "review"); err == nil || OverridesView(missing)["problem"] == nil {
+		t.Fatal("unconfigured reviewer accepted")
+	}
+
+}
+
+type reviewDisableConnector struct{ provider string }
+type reviewDisableConn struct{ provider string }
+type reviewDisableRows struct{ done bool }
+
+func (c reviewDisableConnector) Connect(context.Context) (driver.Conn, error) {
+	return reviewDisableConn{provider: text(c.provider, "codex")}, nil
+}
+func (reviewDisableConnector) Driver() driver.Driver          { return emptySettingsDriver{} }
+func (reviewDisableConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
+func (reviewDisableConn) Close() error                        { return nil }
+func (reviewDisableConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
+func (c reviewDisableConn) QueryContext(_ context.Context, _ string, args []driver.NamedValue) (driver.Rows, error) {
+	if args[0].Value == "providerDisable."+c.provider {
+		return &reviewDisableRows{}, nil
+	}
+	return emptySettingsRows{}, nil
+}
+func (*reviewDisableRows) Columns() []string { return []string{"value", "expires_at"} }
+func (*reviewDisableRows) Close() error      { return nil }
+func (r *reviewDisableRows) Next(values []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	values[0] = []byte(`{"until":"2026-11-02T00:00:00Z","setAt":"2026-11-01T00:00:00Z","by":"test"}`)
+	values[1] = nil
+	return nil
+}
+
+func TestReviewProviderCompatibility(t *testing.T) {
+	registerEmptySettingsDriver.Do(func() { sql.Register("filing-key-test", emptySettingsDriver{}) })
+	db, err := sql.Open("filing-key-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c := map[string]any{"codex": "codex", "claude": "claude", "model": "gpt-main", "review": map[string]any{"antigravityReviewer": "claude"}}
+	s := &Service{DB: db}
+	got, err := s.Resolve(t.Context(), c, map[string]any{"executionSettings": map[string]any{"implementation": map[string]any{"provider": "antigravity"}}}, "review")
+	if err != nil || got.Provider != "claude" {
+		t.Fatalf("compatibility setting: %+v %v", got, err)
+	}
+	c["review"] = map[string]any{"provider": "antigravity", "claudeModel": "opus"}
+	c["antigravity"] = map[string]any{
+		"command":      "/opt/agent-tools/bin/agy",
+		"settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
+		"model":        "gemini-3.8-flash-high",
+	}
+	draft := map[string]any{"provider": "claude"}
+	got, err = s.Resolve(t.Context(), c, draft, "review")
+	if err != nil || got.Provider != "antigravity" || got.Model != "gemini-3.8-flash-high" {
+		t.Fatalf("fixed Antigravity reviewer: %+v %v", got, err)
+	}
+	review := fleet.Object(fleet.Object(OverridesView(c)["defaults"])["review"])
+	if review["provider"] != got.Provider || review["model"] != got.Model {
+		t.Fatalf("fixed Antigravity reviewer in view: %#v", review)
+	}
+
+	got, err = s.Resolve(t.Context(), c, map[string]any{"provider": "antigravity"}, "review")
+	if err == nil || got.Provider != "" {
+		t.Fatalf("same implementation provider accepted: %+v %v", got, err)
+	}
+
+	disabledDB := sql.OpenDB(reviewDisableConnector{provider: "antigravity"})
+	defer disabledDB.Close()
+	disabled := &Service{DB: disabledDB, Now: func() time.Time { return time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC) }}
+	got, err = disabled.Resolve(t.Context(), c, draft, "review")
+	if err == nil || got.Provider != "" {
+		t.Fatalf("disabled Antigravity reviewer accepted: %+v %v", got, err)
+	}
+
+	implConfig := testConfig()
+	implConfig["implementation"] = map[string]any{"tiers": map[string]any{"light": map[string]any{"model": "gpt-light", "claudeModel": "haiku", "reasoningEffort": "low"}}}
+	got, err = disabled.Resolve(t.Context(), implConfig, map[string]any{"provider": "antigravity", "implementationTier": map[string]any{"level": "light"}}, "implementation")
+	if err != nil || got.Provider != "codex" || got.Model != "gpt-light" || got.ProviderDisable == nil || got.ProviderDisable["from"] != "antigravity" {
+		t.Fatalf("disabled Antigravity implementation fallback: %+v %v", got, err)
+	}
+	got, err = disabled.Resolve(t.Context(), implConfig, map[string]any{"consultationProvider": "antigravity", "tier": map[string]any{"level": "light"}}, "intake")
+	if err != nil || got.Provider != "codex" || got.Model != "gpt-light" || got.ProviderDisable == nil || got.ProviderDisable["from"] != "antigravity" {
+		t.Fatalf("disabled Antigravity intake fallback: %+v %v", got, err)
 	}
 }

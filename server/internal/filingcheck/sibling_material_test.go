@@ -28,14 +28,6 @@ func TestSplitSiblingDependencyAndUnknownState(t *testing.T) {
 		t.Fatalf("rows: %v", rows)
 	}
 }
-func TestSplitSiblingPromptRules(t *testing.T) {
-	for _, rule := range []string{"分割案NはdecisionContext.splitSiblingsの対応表で照合", "特定できる依存を特定不能としません", "取得失敗・未確認を満たされた依存としない", "重複"} {
-		if !strings.Contains(instructions, rule) {
-			t.Fatalf("missing %s", rule)
-		}
-	}
-}
-
 func TestLongSiblingBodiesAreOmittedAndRecorded(t *testing.T) {
 	rows := []any{}
 	for i := 0; i < 25; i++ {

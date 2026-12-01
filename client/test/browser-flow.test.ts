@@ -46,6 +46,7 @@ test(
     );
     const { destination: dist, ...built } = sharedClientBuild();
     const mutations: unknown[] = [];
+    const draftRequests: any[] = [];
     const reads = new Set<string>();
     let emptyList = false,
       listReads = 0;
@@ -281,13 +282,51 @@ test(
       status: 'requested',
       requested_at: '2026-11-01T00:00:00Z',
     };
-    const todoWrites: { id?: string; text?: string; revision?: string }[] = [];
+    type TodoWrite = {
+      id: string;
+      text: string;
+      provider: string;
+      consultationProvider?: string;
+      revision: string;
+    };
+    const todoWrites: TodoWrite[] = [];
+    const todoEdits: TodoWrite[] = [];
+    const editedTodo = {
+      id: fixtureID,
+      project: 'owner/repo',
+      body: '保存済みTODO',
+      images: [],
+      revision: 'fixture-todo',
+      actions: ['save'],
+      provider: 'codex',
+      requestId: '',
+    };
+    const imageTodoId = '24f680eb-dee2-4f78-a9db-dfb4ee01ff44';
+    const todoImageId = '60a2f237-7a88-4275-82f6-2db93f4a83bb';
+    const imageTodo = {
+      ...editedTodo,
+      id: imageTodoId,
+      body: '画像付きのTODO',
+      actions: ['save', 'start'],
+      provider: 'claude',
+      consultationProvider: 'antigravity',
+      images: [{ id: todoImageId, width: 1, height: 1, mime: 'image/png' }],
+    };
+    const imageTodoStarts: Array<{
+      provider: string;
+      consultationProvider?: string;
+      revision: string;
+      tier: string;
+    }> = [];
+    let promotedTodo: unknown;
     let todo = {
       id: '',
       project: 'owner/repo',
       body: '',
       images: [],
       revision: 'first-todo',
+      provider: 'codex',
+      requestId: '',
       updatedAt: '2026-11-01T00:00:00Z',
     };
     let resolveBrowser: (result: {
@@ -441,7 +480,12 @@ test(
           emptyList = target.searchParams.get('empty') !== 'false';
         response.setHeader('Content-Type', 'application/json');
         response.end(
-          JSON.stringify({ listReads, listAuxReads, drainRequests }),
+          JSON.stringify({
+            listReads,
+            listAuxReads,
+            drainRequests,
+            draftRequests,
+          }),
         );
         return;
       }
@@ -484,8 +528,37 @@ test(
             break;
           case '/api/meta':
             value = {
-              providers: [{ id: 'codex', name: 'Codex', ready: true }],
-              projects: [{ id: 'owner/repo', name: 'repo' }],
+              providers: [
+                { id: 'codex', name: 'Codex', ready: true },
+                {
+                  id: 'claude',
+                  name: 'Claude',
+                  ready: true,
+                  byProject: {
+                    'owner/other': { ready: false, reason: '停止中' },
+                  },
+                },
+                {
+                  id: 'antigravity',
+                  name: 'Antigravity',
+                  ready: null,
+                  reason: '能力未報告',
+                  byProject: {
+                    'owner/repo': { ready: false, reason: '担当PCは非対応' },
+                    'owner/other': { ready: true, reason: '' },
+                  },
+                },
+              ],
+              projects: [
+                { id: 'owner/repo', name: 'repo' },
+                { id: 'owner/other', name: 'other' },
+              ],
+              consultationAntigravity: {
+                id: 'antigravity',
+                name: 'Antigravity',
+                ready: false,
+                reason: '受付の契約認証が未確認',
+              },
               worker: true,
               projectCreation: { owner: 'owner' },
             };
@@ -566,8 +639,22 @@ test(
             value = {
               locked: true,
               overrides: [],
-              defaults: {},
-              steps: [],
+              defaults: {
+                review: {
+                  mode: 'codex',
+                  provider: 'codex',
+                  model: 'gpt-main',
+                  effort: 'medium',
+                  tiers: {
+                    light: {
+                      provider: 'codex',
+                      model: 'gpt-light',
+                      effort: 'low',
+                    },
+                  },
+                },
+              },
+              steps: [{ id: 'review', name: '独立レビュー' }],
               providers: ['codex'],
               efforts: [],
             };
@@ -599,16 +686,30 @@ test(
           case '/api/drafts/' + fixtureID:
             value = draft;
             break;
+          case '/api/todos/' + imageTodoId:
+            value = imageTodo;
+            break;
+          case '/api/drafts/' + imageTodoId:
+            value = promotedTodo;
+            break;
+          case '/api/images/' + todoImageId: {
+            assert.equal(target.searchParams.get('project'), imageTodo.project);
+            assert.equal(
+              target.searchParams.get('todo') ??
+                target.searchParams.get('draft'),
+              imageTodoId,
+            );
+            response.writeHead(200, { 'Content-Type': 'image/png' });
+            response.end(
+              Buffer.from(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC',
+                'base64',
+              ),
+            );
+            return;
+          }
           case '/api/todos/' + fixtureID:
-            value = {
-              id: fixtureID,
-              project: 'owner/repo',
-              body: '保存済みTODO',
-              images: [],
-              revision: 'fixture-todo',
-              actions: ['save'],
-              provider: 'codex',
-            };
+            value = editedTodo;
             break;
           case '/api/stats/overview':
             value = {
@@ -681,6 +782,22 @@ test(
             liveResponses.add(response);
             response.on('close', () => liveResponses.delete(response));
             return;
+          case '/api/drafts': {
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            draftRequests.push(
+              JSON.parse(Buffer.concat(chunks).toString('utf8')),
+            );
+            value = {
+              ...draft,
+              provider: draftRequests.at(-1).provider,
+              consultationProvider: draftRequests.at(-1).consultationProvider,
+            };
+            break;
+          }
+          case '/api/drafts/' + fixtureID + '/chat':
+            value = {};
+            break;
           case '/api/todos': {
             if (request.method === 'GET') {
               value = {
@@ -696,8 +813,47 @@ test(
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(Buffer.from(chunk));
             const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            todo.id = input.id;
+            if (todo.id) assert.equal(input.id, todo.id);
+            else todo = { ...todo, id: input.id, provider: input.provider };
             value = todo;
+            break;
+          }
+          case '/api/todos/' + imageTodoId + '/start': {
+            assert.equal(request.headers['x-csrf-token'], 'browser-csrf');
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            imageTodoStarts.push(input);
+            if (
+              (input.consultationProvider ?? imageTodo.consultationProvider) ===
+              'antigravity'
+            ) {
+              response.writeHead(400);
+              response.end(
+                JSON.stringify({
+                  error:
+                    '画像付きの相談にはCodexまたはClaudeを選んでください。',
+                }),
+              );
+              return;
+            }
+            response.statusCode = 202;
+            value = promotedTodo = {
+              id: imageTodoId,
+              project: imageTodo.project,
+              status: 'thinking',
+              provider: input.provider,
+              consultationProvider: input.consultationProvider,
+              messages: [
+                {
+                  id: imageTodoId,
+                  role: 'user',
+                  text: imageTodo.body,
+                  images: imageTodo.images,
+                },
+              ],
+              actions: [],
+            };
             break;
           }
           case '/api/comment': {
@@ -715,8 +871,68 @@ test(
               for await (const chunk of request)
                 chunks.push(Buffer.from(chunk));
               const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              if (target.pathname === '/api/todos/' + imageTodoId + '/save') {
+                assert.equal(input.revision, imageTodo.revision);
+                assert.equal(input.provider, imageTodo.provider);
+                assert.equal(input.consultationProvider, undefined);
+                assert.deepEqual(input.images, [todoImageId]);
+                Object.assign(imageTodo, {
+                  revision: input.id,
+                  requestId: input.id,
+                });
+                value = imageTodo;
+                break;
+              }
+              if (target.pathname === '/api/todos/' + fixtureID + '/save') {
+                todoEdits.push(input);
+                if (!editedTodo.requestId) {
+                  Object.assign(editedTodo, {
+                    requestId: input.id,
+                    body: input.text,
+                    provider: input.provider,
+                    revision: 'first-edit-saved',
+                  });
+                  // 保存を済ませてから応答だけを失う。
+                  response.writeHead(200);
+                  response.write('{', () => response.destroy());
+                  return;
+                }
+                if (
+                  editedTodo.requestId === input.id &&
+                  editedTodo.provider !== input.provider
+                ) {
+                  response.writeHead(409);
+                  response.end(
+                    JSON.stringify({
+                      error: '送信IDは保存済みの内容で使用済みです。',
+                    }),
+                  );
+                  return;
+                }
+                assert.equal(input.revision, editedTodo.revision);
+                Object.assign(editedTodo, {
+                  requestId: input.id,
+                  provider: input.provider,
+                  revision: 'second-edit-saved',
+                });
+                value = editedTodo;
+                break;
+              }
               todoWrites.push(input);
-              todo = { ...todo, body: input.text, revision: 'saved-todo' };
+              assert.equal(input.revision, todo.revision);
+              const firstSave = !todo.requestId;
+              todo = {
+                ...todo,
+                body: input.text,
+                provider: input.provider,
+                requestId: input.id,
+                revision: firstSave ? 'saved-todo' : 'updated-todo',
+              };
+              if (firstSave) {
+                response.writeHead(200);
+                response.write('{', () => response.destroy());
+                return;
+              }
               value = todo;
               break;
             }
@@ -897,14 +1113,90 @@ try {
   await wait(() => document.querySelector('h1')?.textContent === '依頼一覧');
   location.hash = '#/new';
   await wait(() => document.querySelector('textarea[aria-label="変更したいこと"]')?.disabled === false);
+  const selectors = [...document.querySelectorAll('select[aria-label="実行先"]')];
+  check(selectors.length === 2, '実装先と相談先がありません');
+  check([...selectors[0].options].map(o => o.value).join(',') === 'codex,claude,antigravity', '実装先の選択肢が違います');
+  check([...selectors[1].options].map(o => o.value).join(',') === 'codex,claude,antigravity', '受付用Antigravityを相談先に選べません');
+  selectors[1].value = 'antigravity'; selectors[1].dispatchEvent(new Event('change'));
+  check(document.body.innerText.includes('受付の契約認証が未確認') && selectors[0].value !== 'antigravity', '受付側の可否や実装先の独立性が保たれていません');
+  selectors[1].value = 'codex'; selectors[1].dispatchEvent(new Event('change'));
+  selectors[0].value = 'antigravity'; selectors[0].dispatchEvent(new Event('change'));
+  check(document.body.innerText.includes('Antigravityの利用可否は未確認') && selectors[0].value === 'antigravity', '未確認を表示できないか選択が変わりました');
   const project = document.querySelector('select[aria-label="プロジェクト"]');
+  project.value = 'owner/repo'; project.dispatchEvent(new Event('change'));
+  check(document.body.innerText.includes('Antigravityは現在実行できません') && document.body.innerText.includes('担当PCは非対応'), '選んだプロジェクトの利用不可が表示されません');
+  project.value = 'owner/other'; project.dispatchEvent(new Event('change'));
+  check(!document.body.innerText.includes('Antigravityは現在実行できません') && selectors[0].value === 'antigravity', '利用可能なプロジェクトに変更しても警告が残るか選択が変わりました');
+  selectors[0].value = 'claude'; selectors[0].dispatchEvent(new Event('change'));
+  check(document.body.innerText.includes('Claudeは現在実行できません') && document.body.innerText.includes('他の実行先へは切り替えません') && selectors[0].value === 'claude', '利用不可の表示または選択が違います');
+  selectors[0].value = 'codex'; selectors[0].dispatchEvent(new Event('change'));
+  selectors[1].value = 'claude'; selectors[1].dispatchEvent(new Event('change'));
   project.value = 'owner/repo'; project.dispatchEvent(new Event('change'));
   const body = document.querySelector('textarea[aria-label="変更したいこと"]');
   body.value = 'あとで相談する内容'; body.dispatchEvent(new Event('input', {bubbles:true}));
   await pause(); await pause();
-  [...document.querySelectorAll('button')].find(button => button.textContent === 'TODOとして保存').click();
+  const keepTodo = [...document.querySelectorAll('button')].find(button => button.textContent === 'TODOとして保存');
+  document.querySelector('#notice').click();
+  keepTodo.click();
+  await wait(() => document.querySelector('#notice')?.hidden === false && !keepTodo.disabled);
+  const fetchTodo = window.fetch;
+  let releaseTodo;
+  window.fetch = async (...args) => {
+    const response = await fetchTodo(...args);
+    if (args[0] === '/api/todos' && args[1]?.method === 'POST') {
+      await new Promise(resolve => { releaseTodo = resolve; });
+    }
+    return response;
+  };
+  keepTodo.click();
+  await wait(() => releaseTodo);
+  check(!selectors[0].disabled && !selectors[0].closest('[inert]'), 'TODO作成の応答を待つ間に実行先が選べません');
+  selectors[0].value = 'antigravity'; selectors[0].dispatchEvent(new Event('change'));
+  window.fetch = fetchTodo;
+  releaseTodo();
   await wait(() => document.querySelector('h1')?.textContent === '依頼一覧' && document.querySelector('#toast')?.textContent.includes('TODOを保存'));
   await visit('#/todos/${fixtureID}', () => document.querySelector('textarea[aria-label="TODOの内容"]')?.value === '保存済みTODO');
+  const todoProvider = () => document.querySelector('select[aria-label="実行先"]');
+  const todoText = () => document.querySelector('textarea[aria-label="TODOの内容"]');
+  const saveTodo = () => [...document.querySelectorAll('button')].find(button => button.textContent === '保存');
+  check([...todoProvider().options].map(o => o.value).join(',') === 'codex,claude,antigravity', 'TODOの実装先にAntigravityがありません');
+  await wait(() => document.querySelector('textarea[aria-label="問題"]')?.disabled === false);
+  todoText().value = '応答を失った保存の本文';
+  todoText().dispatchEvent(new Event('input', { bubbles: true }));
+  saveTodo().click();
+  await wait(() => document.querySelector('#notice')?.hidden === false && !saveTodo().disabled);
+  todoProvider().value = 'antigravity';
+  todoProvider().dispatchEvent(new Event('change'));
+  check(document.body.innerText.includes('担当PCは非対応'), 'TODOのプロジェクトの利用不可が表示されません');
+  saveTodo().click();
+  await wait(() => document.querySelector('#notice')?.textContent.includes('送信IDは保存済みの内容で使用済み'));
+  await visit('#/list/todos', () => document.querySelector('h1')?.textContent === '依頼一覧');
+  await visit('#/todos/${fixtureID}', () => document.querySelector('textarea[aria-label="問題"]')?.disabled === false);
+  check(todoProvider().value === 'antigravity' && todoText().value === '応答を失った保存の本文', '応答を失った保存から開き直すと実行先の編集が消えます');
+  const beforeSave = todoProvider();
+  saveTodo().click();
+  await wait(() => todoProvider() !== beforeSave && todoProvider()?.value === 'antigravity');
+
+  const beginTodo = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'AIと相談を始める →');
+  const selectTodoTier = () => { document.querySelector('select[aria-label="相談の難易度"]').value = 'light'; };
+  const selectTodoConsultation = () => document.querySelector('select[aria-label="相談するAI"]');
+  const imageTodoReady = () => document.querySelector('textarea[aria-label="問題"]')?.disabled === false &&
+    document.querySelector('img[alt="添付画像 ${todoImageId}"]')?.naturalWidth === 1;
+  await visit('#/todos/${imageTodoId}', imageTodoReady);
+  selectTodoTier();
+  beginTodo().click();
+  await wait(() => document.querySelector('#notice')?.textContent.includes('画像付きの相談にはCodexまたはClaudeを選んでください。'));
+  await wait(imageTodoReady);
+  check(selectTodoConsultation()?.value === 'antigravity' && todoProvider().value === 'claude', '保存済みの相談先・実装先が表示されません');
+  selectTodoConsultation().value = 'codex';
+  selectTodoConsultation().dispatchEvent(new Event('change'));
+  check(todoProvider().value === 'claude', '相談先の変更で実装先が変わりました');
+  selectTodoTier();
+  beginTodo().click();
+  await wait(() => location.hash === '#/drafts/${imageTodoId}' &&
+    document.querySelector('.conversation')?.innerText.includes('画像付きのTODO') &&
+    document.querySelector('.conversation img[src$="draft=${imageTodoId}"][alt="添付画像 ${todoImageId}"]')?.naturalWidth === 1);
+
   await visit('#/drafts/${fixtureID}', () => document.querySelector('textarea[aria-label="AIへのメッセージ"]')?.disabled === false);
   check(document.body.innerText.includes('相談本文'), '相談の本文が表示されません');
   const answer = document.querySelector('.conversation .message.assistant .md')?.innerText;
@@ -948,6 +1240,8 @@ try {
   check((await fetch('/__resize?width=1200')).ok, '画面幅を戻せません');
   await wait(() => innerWidth === 1200);
   await visit('#/models', () => document.querySelector('#model-overrides')?.innerText.includes('固定規則'));
+  check(document.querySelector('#model-overrides')?.innerText.includes('gpt-light'), 'レビューの難易度別モデルが表示されません');
+  check(document.querySelector('#model-overrides')?.innerText.includes('旧Worker'), '旧Workerへの適用状態が未確認であることが表示されません');
   await visit('#/tokens', () => document.querySelector('.token-name')?.textContent === 'test-host');
   await visit('#/ssh-tickets', () => document.querySelector('a[href="#/ssh-tickets/${fixtureID}"]'));
   await visit('#/ssh-tickets/${fixtureID}', () => document.body.innerText.includes('接続を確認'));
@@ -985,6 +1279,31 @@ try {
   check(tierPanels[0].getClientRects().length > 0 && tierPanels[1].getClientRects().length === 0, '最初は実装の難易度だけを表示していません');
   tierTabs[1].click();
   check(tierPanels[0].getClientRects().length === 0 && tierPanels[1].getClientRects().length > 0 && tierTabs[1].getAttribute('aria-selected') === 'true', 'タブで相談の難易度へ切り替わりません');
+  await visit('#/new', () => document.querySelector('textarea[aria-label="変更したいこと"]')?.disabled === false);
+  const impl = document.querySelectorAll('select[aria-label="実行先"]')[0];
+  const consult = document.querySelectorAll('select[aria-label="実行先"]')[1];
+  impl.value = 'antigravity'; impl.dispatchEvent(new Event('change'));
+  consult.value = 'claude'; consult.dispatchEvent(new Event('change'));
+  const project2 = document.querySelector('select[aria-label="プロジェクト"]');
+  project2.value = 'owner/repo'; project2.dispatchEvent(new Event('change'));
+  const tier = document.querySelector('select[aria-label="相談の難易度"]');
+  tier.value = 'standard'; tier.dispatchEvent(new Event('change'));
+  const message = document.querySelector('textarea[aria-label="変更したいこと"]');
+  message.value = '実装と相談の選択'; message.dispatchEvent(new Event('input', {bubbles:true}));
+  [...document.querySelectorAll('button')].find(button => button.textContent.includes('AIと相談を始める')).click();
+  let sent;
+  for (let i = 0; i < 300; i++) { sent = (await readList()).draftRequests; if (sent.length) break; await pause(); }
+  check(sent.length === 1 && sent[0].provider === 'antigravity' && sent[0].consultationProvider === 'claude', '相談送信の選択値が違います');
+  await wait(() => location.hash === '#/drafts/${fixtureID}' && document.querySelector('.conversation'));
+  await visit('#/new', () => document.querySelector('textarea[aria-label="変更したいこと"]')?.disabled === false);
+  check(document.querySelectorAll('select[aria-label="実行先"]')[0].value === 'antigravity', '送信後に開き直したフォームで実装先が復元されません');
+  check(document.querySelectorAll('select[aria-label="実行先"]')[1].value === 'claude', '送信後に開き直したフォームで相談先が復元されません');
+  const defaultsKey = 'issue-desk:new-request';
+  const saved = JSON.parse(localStorage.getItem(defaultsKey));
+  localStorage.setItem(defaultsKey, JSON.stringify({...saved, consultationProvider: 'antigravity'}));
+  await visit('#/list/issues', () => document.querySelector('h1')?.textContent === '依頼一覧');
+  await visit('#/new', () => document.querySelector('textarea[aria-label="変更したいこと"]')?.disabled === false);
+  check(document.querySelectorAll('select[aria-label="実行先"]')[1].value === 'codex', '利用不可の保存済み相談先から既定のCodexに戻りません');
   await fetch('/__browser_result', {method:'POST', body:JSON.stringify({success:true})});
 } catch(error) {
   await fetch('/__browser_result', {method:'POST',body:JSON.stringify({success:false,message:error.message})});
@@ -1068,10 +1387,45 @@ try {
     for (const item of handoffs)
       assert.ok(reads.has('/api/drafts/' + item.id), item.id);
     assert.deepEqual(mutations, [], '詳細から変更要求が発生しました');
-    assert.equal(todoWrites.length, 1);
+    assert.equal(todoWrites.length, 2);
     assert.equal(todoWrites[0].text, 'あとで相談する内容');
     assert.equal(todoWrites[0].revision, 'first-todo');
     assert.ok(todoWrites[0].id);
+    assert.equal(todoWrites[0].provider, 'codex');
+    assert.notEqual(todoWrites[1].id, todoWrites[0].id);
+    assert.equal(todoWrites[1].text, todoWrites[0].text);
+    assert.equal(todoWrites[1].revision, 'saved-todo');
+    assert.equal(todoWrites[1].provider, 'antigravity');
+    assert.equal(todoWrites[1].consultationProvider, 'claude');
+    assert.equal(todo.provider, 'antigravity');
+    assert.equal(todoEdits.length, 3);
+    assert.ok(todoEdits[0].id);
+    assert.deepEqual(
+      todoEdits.map((edit) => edit.provider),
+      ['codex', 'antigravity', 'antigravity'],
+    );
+    assert.equal(todoEdits[1].id, todoEdits[0].id);
+    assert.notEqual(todoEdits[2].id, todoEdits[0].id);
+    assert.equal(todoEdits[2].revision, 'first-edit-saved');
+    assert.equal(editedTodo.provider, 'antigravity');
+    assert.deepEqual(
+      imageTodoStarts.map(({ provider, consultationProvider, tier }) => ({
+        provider,
+        consultationProvider:
+          consultationProvider ?? imageTodo.consultationProvider,
+        tier,
+      })),
+      [
+        {
+          provider: 'claude',
+          consultationProvider: 'antigravity',
+          tier: 'light',
+        },
+        { provider: 'claude', consultationProvider: 'codex', tier: 'light' },
+      ],
+    );
+    assert.equal(imageTodoStarts[1].revision, imageTodo.revision);
+    assert.notEqual(imageTodoStarts[0].revision, imageTodoStarts[1].revision);
     for (const endpoint of [
       '/api/model-overrides',
       '/api/tokens',

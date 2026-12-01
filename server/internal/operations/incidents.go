@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"regexp"
@@ -27,7 +28,7 @@ func (s *Service) IncidentAction(ctx context.Context, id, action, token string, 
 	defer tx.Rollback()
 	var raw string
 	e = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='incident-deadline' AND(expires_at IS NULL OR expires_at>$1) FOR UPDATE", at).Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, contract.NewProblem(404, "有事の記録が見つかりません。", "")
 	}
 	if e != nil {
@@ -118,7 +119,7 @@ func (s *Service) AcknowledgeReview(ctx context.Context, round int64) (any, erro
 	}
 	var exists int
 	e = c.QueryRowContext(ctx, bindSQL("SELECT 1 FROM usage_review_rounds WHERE round=?"), round).Scan(&exists)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, contract.NewProblem(404, "利用量の見直しの回が見つかりません。", "")
 	}
 	if e != nil {

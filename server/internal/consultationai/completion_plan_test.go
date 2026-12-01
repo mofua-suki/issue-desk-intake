@@ -717,7 +717,7 @@ func TestCompletionPlanChildrenRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{"../../schemas/intake.schema.json", "../../../api/schemas/intake.schema.json"} {
+			for _, path := range []string{"../../schemas/intake.schema.json"} {
 				schema, err := ai.Compile(filepath.Clean(path))
 				if err != nil {
 					t.Fatal(err)

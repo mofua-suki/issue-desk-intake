@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process');
 const [home, dry, daysText] = process.argv.slice(2);
 const days = Number(daysText);
 const roots = [
-  { root: path.join(home, 'rc'), keep: new Set([process.env.RC_CLEANUP_PRIMARY, ...(process.env.RC_CLEANUP_KEEP || '').split(/\s+/), 'polling-kit', 'demo-image-culling', 'sample-scraper']) },
+  { root: path.join(home, 'rc'), keep: new Set([process.env.RC_CLEANUP_PRIMARY, ...(process.env.RC_CLEANUP_KEEP || '').split(/\s+/), 'polling-kit', 'demo-image-culling', 'sample-scraper', 'strategy-officer']) },
   { root: path.join(home, 'Workspace'), keep: new Set(['issue-desk-intake', 'image-review-client', ...(process.env.RC_CLEANUP_WORKSPACE_KEEP ?? 'issue-desk-intake issue-desk-worker sample-scraper demo-image-culling polling-kit game-laboratory').split(/\s+/)]) },
 ];
 let keep;

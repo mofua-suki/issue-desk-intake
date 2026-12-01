@@ -9,7 +9,6 @@ const repo = path.resolve(import.meta.dirname, '..');
 const paths = [
   'skills/issue-desk-operations/SKILL.md',
   'skills/issue-desk-operations/refs/tier-and-splitting.md',
-  'skills/issue-intake/SKILL.md',
   'skills/issue-desk-finalization/SKILL.md',
   'api/schemas/tier.schema.json',
 ];
@@ -72,7 +71,6 @@ test('難易度の生成を照合し、各配布物のずれを検出して書�
     for (const [file, stale] of [
       [paths[0], '通常は `light`'],
       [paths[1], '通常は Sonnet'],
-      [paths[2], 'Sonnetで始め相談ごとに見直す。'],
     ]) {
       const target = path.join(fixture, file),
         original = fs.readFileSync(target, 'utf8');
@@ -90,7 +88,7 @@ test('難易度の生成を照合し、各配布物のずれを検出して書�
     }
     const skill = path.join(fixture, paths[0]);
     fs.appendFileSync(skill, '\n生成外の運用条件は保持する。\n');
-    const schema = path.join(fixture, paths[4]),
+    const schema = path.join(fixture, paths[3]),
       value = JSON.parse(fs.readFileSync(schema, 'utf8'));
     value.properties.reason.maxLength = 300;
     fs.writeFileSync(schema, JSON.stringify(value));

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"issue-desk-intake/server/internal/fleet"
+	"issue-desk-intake/server/internal/issueapi"
 	"issue-desk-intake/server/internal/jobs"
 	"issue-desk-intake/server/internal/operations"
 )
@@ -74,6 +75,14 @@ func (a *App) recoverJobs(ctx context.Context) error {
 	resolver := &operations.PrerequisiteResolver{Service: r.Service, Store: a.Jobs, Control: jobs.ControlOptions{RunLimit: r.RunLimit, UsageLimit: r.UsageLimit, UsageWeights: r.UsageWeights}}
 	merged := &operations.MergedPredecessorResolver{Service: r.Service}
 	return runRecoveryCycle(ctx, func(ctx context.Context) error { return errors.Join(resolver.Resolve(ctx), merged.Resolve(ctx)) }, r.Candidates, boundedRecoveryAct(r, actions.Act))
+}
+
+func (a *App) observeStoppedWork(ctx context.Context) error {
+	service, err := a.Operations()
+	if err != nil {
+		return err
+	}
+	return (&operations.StoppedWork{Service: service, Issues: a.Gitea.Issues, Job: a.Jobs.ByIssue, Coordination: issueapi.IsCoordination}).Observe(ctx)
 }
 
 func runRecoveryCycle(ctx context.Context, resolve func(context.Context) error, candidates func(context.Context) ([]operations.RecoveryCandidate, error), act func(context.Context, operations.RecoveryCandidate) (operations.RecoveryResult, error)) error {

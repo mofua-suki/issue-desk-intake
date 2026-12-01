@@ -1511,6 +1511,30 @@ function allowResponse(now: () => Date, warning: string | null = null): string {
   }
 }
 
+/**
+ * issue-desk-intake のリポジトリ（作業用の複製を含む。guard-gitea.sh の (b) と同じ考え方）か
+ * ~/.issue-desk の中なら true。それ以外のプロジェクトでは検査しない。
+ */
+export function isIntakeScopeCwd(
+  cwd: unknown,
+  home: string = os.homedir(),
+): boolean {
+  if (typeof cwd !== 'string' || !cwd.trim()) return false;
+  const normalized = path.posix
+    .normalize(cwd.replaceAll('\\', '/'))
+    .replace(/\/+$/, '');
+  if (/(?:^|\/)issue-desk-intake(?:\/|$|-[0-9a-f]|__)/.test(normalized))
+    return true;
+  if (/^~\/\.issue-desk(?:\/|$)/.test(normalized)) return true;
+  if (!home.trim()) return false;
+  const normalizedHome = path.posix.normalize(home.replaceAll('\\', '/'));
+  const deskDir =
+    normalizedHome === '/'
+      ? '/.issue-desk'
+      : `${normalizedHome.replace(/\/+$/, '')}/.issue-desk`;
+  return normalized === deskDir || normalized.startsWith(`${deskDir}/`);
+}
+
 /** I/O adapter kept injectable so malformed input/read errors need no subprocess tests. */
 export function stopHookResponse(
   raw: string,
@@ -1518,10 +1542,12 @@ export function stopHookResponse(
     fs.readFileSync(file, 'utf8'),
   now: () => Date = () => new Date(),
   record: (fires: Inspection['fires'], cwd: unknown) => void = () => {},
+  home: string = os.homedir(),
 ): string {
   try {
     const input = JSON.parse(raw);
     if (typeof input?.transcript_path !== 'string') return allowResponse(now);
+    if (!isIntakeScopeCwd(input.cwd, home)) return allowResponse(now);
     const { block, warning, fires } = inspectTurn(
       input,
       readTranscript(input.transcript_path),

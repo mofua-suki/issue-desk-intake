@@ -75,6 +75,25 @@ function retargetNotice(
 }
 // この端末の前回の選択だけを覚える。本文・資格情報はここへ入れず、サーバーにも既定値を持たせない。
 const defaultsKey = 'issue-desk:new-request';
+function consultationChoices() {
+  return meta.providers
+    .filter((p) => p.id !== 'antigravity')
+    .concat(meta.consultationAntigravity ? [meta.consultationAntigravity] : []);
+}
+function providerTemporarilyDisabled(
+  p: MetaResponse['providers'][number] | undefined,
+  availability?: { disabled?: boolean },
+) {
+  if (!p) return false;
+  if (p.disabled === true || availability?.disabled === true) return true;
+  return (
+    p.id === 'antigravity' &&
+    typeof providerDisableView !== 'undefined' &&
+    (providerDisableView?.disables || []).some(
+      (entry) => entry.provider === 'antigravity',
+    )
+  );
+}
 function savedDefaults() {
   try {
     const saved = JSON.parse(localStorage.getItem(defaultsKey) || 'null');
@@ -83,17 +102,34 @@ function savedDefaults() {
       project: (meta.projects || []).some((p) => p.id === saved.project)
         ? saved.project
         : '',
-      provider: (meta.providers || []).some((p) => p.id === saved.provider)
+      provider: (meta.providers || []).some(
+        (p) => p.id === saved.provider && !providerTemporarilyDisabled(p),
+      )
         ? saved.provider
+        : 'codex',
+      consultationProvider: consultationChoices().some(
+        (p) =>
+          p.id === saved.consultationProvider &&
+          p.ready === true &&
+          !providerTemporarilyDisabled(p),
+      )
+        ? saved.consultationProvider
         : 'codex',
     };
   } catch {
     return {};
   }
 }
-function rememberDefaults(project: string | null, provider: string) {
+function rememberDefaults(
+  project: string | null,
+  provider: string,
+  consultationProvider: string,
+) {
   try {
-    localStorage.setItem(defaultsKey, JSON.stringify({ project, provider }));
+    localStorage.setItem(
+      defaultsKey,
+      JSON.stringify({ project, provider, consultationProvider }),
+    );
   } catch {}
 }
 // The requester picks who implements; model and reasoning effort are fixed per provider on the server.
@@ -101,23 +137,53 @@ function providerField(
   provider: string,
   label = '3. どのAIに実装させますか？',
   onChange = () => {},
+  implementation = false,
+  project = () => '',
+  requireSelection = false,
 ) {
+  const choices = implementation ? meta.providers : consultationChoices();
   const providers = el(
     'select',
-    { 'aria-label': '実行先' },
-    meta.providers.map((p) =>
-      el('option', { value: p.id, text: p.name, selected: p.id === provider }),
-    ),
+    { 'aria-label': requireSelection ? label : '実行先' },
+    requireSelection && !choices.some((p) => p.id === provider)
+      ? el('option', {
+          value: '',
+          text: '選んでください（保存済みの相談先は利用できません）',
+          selected: true,
+          disabled: true,
+        })
+      : null,
+    choices.map((p) => {
+      const disabled = providerTemporarilyDisabled(p);
+      return el('option', {
+        value: p.id,
+        text: disabled ? `${p.name}（無効）` : p.name,
+        selected: p.id === provider,
+        disabled: disabled && p.id !== provider,
+      });
+    }),
   );
   const warning = el('div', { class: 'error-box', hidden: true });
   function update() {
     // 選択肢に残っていても実行できない実行先は警告を出す。自動では切り替えない。
-    const p = meta.providers.find((x) => x.id === providers.value);
-    const blocked = !!p && !p.ready;
-    warning.textContent = blocked
-      ? `${p.name}は現在実行できません。このまま依頼すると失敗として通知されます（他の実行先へは切り替えません）。
-${p.reason}`
-      : '';
+    const p = choices.find((x) => x.id === providers.value);
+    const availability =
+      implementation && p?.byProject ? p.byProject[project()] : p;
+    const disabled = providerTemporarilyDisabled(p, availability);
+    const blocked = !!p && (disabled || availability?.ready !== true);
+    warning.textContent =
+      disabled && p
+        ? `${p.name}は現在無効です（一時無効）。${
+            implementation
+              ? 'このまま依頼しても実装は配布されません。'
+              : 'このまま相談すると別の実行先で動きます。'
+          }${availability?.reason ? `\n${availability.reason}` : ''}`
+        : p && availability?.ready == null
+          ? `${p.name}の利用可否は未確認です。${availability?.reason || ''}`
+          : blocked
+            ? `${p.name}は現在実行できません。このまま依頼すると失敗として通知されます（他の実行先へは切り替えません）。
+${availability?.reason || ''}`
+            : '';
     warning.hidden = !blocked;
   }
   update();
@@ -136,10 +202,11 @@ ${p.reason}`
       ),
       warning,
     ),
+    update,
     value: () => ({ provider: providers.value }),
     // 復元した編集状態の実行先を、選び直したときと同じように表示へ反映する（選択は変えられるまま）。
     set(id: unknown) {
-      if (!meta.providers.some((p) => p.id === id)) return;
+      if (!choices.some((p) => p.id === id)) return;
       selectOption(providers, id);
       update();
     },

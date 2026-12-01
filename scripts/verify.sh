@@ -54,6 +54,7 @@ consultations_race() {
     GO="$GO" "$NODE" "$ROOT/scripts/verify-consultations-race.ts"
   fi
 }
+nas_caddy_test='^TestNASCaddyHandoff$'
 go_tests() {
   packages=$("$GO" list ./...) || return $?
   set -f
@@ -68,7 +69,9 @@ go_tests() {
     return 1
   fi
   set -- $selected
-  GO="$GO" "$NODE" "$ROOT/scripts/verify-review-notes.ts" --normal-go "$@"
+  # NASの2件は専用段で実行する。通常Goでは親テスト名が完全一致するものだけを外す。
+  GO="$GO" "$NODE" "$ROOT/scripts/verify-review-notes.ts" --normal-go \
+    -skip "$nas_caddy_test|^TestNASBoundedHealthVerifierPreservesPipeAndStrictMeaning$" "$@"
 }
 parallel_go_checks() {
   (VERIFY_STAGE_FILE="$VERIFY_LOG_DIR/go-stage"; stage go-test go_tests) >"$VERIFY_LOG_DIR/go" 2>&1 &
@@ -89,7 +92,7 @@ server_checks() {
   stage go-quality env GO="$GO" sh "$ROOT/scripts/check-go-quality.sh" &&
   stage test-postgres "$NODE" "$ROOT/scripts/verify-review-notes.ts" --check-dsn &&
   stage nas-node env GO="$GO" NODE="$NODE" "$NODE" "$ROOT/scripts/verify-nas-node.ts" &&
-  stage nas-caddy "$GO" test ./internal/startup -run '^TestNASCaddyHandoff$' -count=1 -v &&
+  stage nas-caddy "$GO" test ./internal/startup -run "$nas_caddy_test" -count=1 -v &&
   parallel_go_checks &&
   stage openapi-race env GO="$GO" "$NODE" "$ROOT/scripts/verify-openapi-race.ts" &&
   stage go-vet "$GO" vet ./...
@@ -132,6 +135,7 @@ client_checks() {
   read_node_test_targets || return
   stage pnpm-install "$PNPM" --dir client install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --config.minimum-release-age=20160 --config.confirmModulesPurge=false &&
   stage desk-contract "$NODE" scripts/generate-desk-contract.ts &&
+  stage references "$NODE" scripts/check-references.ts &&
   stage ts-format "$NODE" scripts/check-ts-quality.ts format &&
   stage ts-lint "$NODE" scripts/check-ts-quality.ts lint &&
   stage ts-unused "$NODE" scripts/check-ts-quality.ts exports &&

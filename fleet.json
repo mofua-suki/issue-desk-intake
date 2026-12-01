@@ -46,6 +46,10 @@
             "sh",
             "scripts/verify.sh"
           ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
+          ],
           "autoMerge": true,
           "autoDeploy": false
         }
@@ -174,6 +178,10 @@
           "testCommand": [
             "sh",
             "scripts/verify.sh"
+          ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
           ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
@@ -401,6 +409,10 @@
             "sh",
             "scripts/verify.sh"
           ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
+          ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
             "reviewBy": "2026-12-12",
@@ -570,6 +582,10 @@
             "sh",
             "scripts/verify.sh"
           ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
+          ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
             "reviewBy": "2026-12-12",
@@ -736,6 +752,10 @@
             "sh",
             "scripts/verify.sh"
           ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
+          ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
             "reviewBy": "2026-12-12",
@@ -871,6 +891,10 @@
           "testCommand": [
             "sh",
             "scripts/verify.sh"
+          ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
           ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
@@ -1066,8 +1090,8 @@
           ],
           "testCommand": [
             "sh",
-            "scripts/verify-apple.sh",
-            "ios"
+            "-c",
+            "sh scripts/verify-apple.sh ios && sh scripts/verify-apple.sh alarmkit"
           ]
         }
       ]

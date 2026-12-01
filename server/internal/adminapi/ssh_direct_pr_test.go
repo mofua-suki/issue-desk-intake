@@ -20,9 +20,10 @@ func TestSSHDirectPRVerificationApproval(t *testing.T) {
 		"hosts": map[string]any{
 			"test-host": map[string]any{"principal": "issue-desk-repair-test-host", "user": "test", "machine": "test-host.example.net"},
 			"second":    map[string]any{"principal": "issue-desk-repair-second", "user": "test", "machine": "second.example.net"},
+			"fallback":  map[string]any{"principal": "issue-desk-repair-fallback", "user": "test", "machine": "fallback.example.net"},
 		},
 		"operations":           map[string]any{"verify": "/usr/bin/true", "verify-intake": "/usr/bin/true"},
-		"directPRVerification": map[string]any{repo: map[string]any{"requester": "delegate", "host": "test-host"}},
+		"directPRVerification": map[string]any{repo: map[string]any{"requester": "delegate", "hosts": []any{"test-host", "fallback"}}},
 	}
 	save := func() {
 		raw, err := json.Marshal(policy)
@@ -47,6 +48,7 @@ func TestSSHDirectPRVerificationApproval(t *testing.T) {
 		approved                                           bool
 	}{
 		{"direct-pr", "delegate", "test-host", "verify", repo, head, 201, true},
+		{"listed-fallback-host", "delegate", "fallback", "verify", repo, head, 201, true},
 		{"no-purpose", "delegate", "test-host", "verify", "", "", 201, false},
 		{"wrong-repository", "delegate", "test-host", "verify", "owner/other", head, 403, false},
 		{"wrong-host", "delegate", "second", "verify", repo, head, 403, false},
@@ -76,7 +78,7 @@ func TestSSHDirectPRVerificationApproval(t *testing.T) {
 				save()
 				code, value = f.call("POST", "/api/ssh-tickets/"+id+"/issue", "signer", map[string]any{})
 				status(t, code, 409, value)
-				policy["directPRVerification"] = map[string]any{repo: map[string]any{"requester": "delegate", "host": "test-host"}}
+				policy["directPRVerification"] = map[string]any{repo: map[string]any{"requester": "delegate", "hosts": []any{"test-host", "fallback"}}}
 				save()
 				code, value = f.call("POST", "/api/ssh-tickets/"+id+"/issue", "signer", map[string]any{})
 				status(t, code, 200, value)

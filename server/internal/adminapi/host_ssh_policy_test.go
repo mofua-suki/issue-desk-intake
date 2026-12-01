@@ -70,3 +70,25 @@ func TestDBReadGrantKind(t *testing.T) {
 		status(t, code, 400, value)
 	})
 }
+
+func TestHostSSHConnectionMode(t *testing.T) {
+	file, err := filepath.Abs(filepath.Join("..", "..", "..", "host-ssh.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{Options: Options{Config: map[string]any{"hostSshPolicyFile": file}}}
+	p, err := s.repairPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"", "tailscale-ssh", "unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			host := p.Hosts["x1-pro1"]
+			host.ConnectionMode = mode
+			p.Hosts["x1-pro1"] = host
+			if got, want := p.valid(), mode != "unknown"; got != want {
+				t.Fatalf("valid() = %v, want %v", got, want)
+			}
+		})
+	}
+}

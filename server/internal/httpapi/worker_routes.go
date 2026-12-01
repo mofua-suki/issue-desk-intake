@@ -66,6 +66,8 @@ type WorkerRoutes struct {
 	fleet      *fleet.Service
 	hosts      *hosts.Service
 	jobs       *jobs.Store
+	// caches は要求ごとに作る operations.Service に共有させるキャッシュを持つ。
+	caches *operations.Service
 }
 
 func RegisterWorkerRoutes(mux *http.ServeMux, options WorkerRouteOptions) error {
@@ -98,7 +100,8 @@ func RegisterWorkerRoutes(mux *http.ServeMux, options WorkerRouteOptions) error 
 	if err != nil {
 		return err
 	}
-	s := &WorkerRoutes{startedAt: options.Now(), options: options, fleet: config, hosts: &hosts.Service{DB: options.DB, Now: options.Now, StartedAt: options.Now()}, jobs: store}
+	s := &WorkerRoutes{startedAt: options.Now(), options: options, fleet: config, hosts: &hosts.Service{DB: options.DB, Now: options.Now, StartedAt: options.Now()}, jobs: store, caches: &operations.Service{}}
+	s.caches.InitSystemTreeCache()
 	compat := 3
 	if options.HostDriftCompatReleases != nil {
 		compat = *options.HostDriftCompatReleases

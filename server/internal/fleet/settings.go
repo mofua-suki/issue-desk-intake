@@ -12,7 +12,10 @@ import (
 )
 
 func (s *Service) Settings(ctx context.Context) (map[string]any, string, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT key,value,expires_at FROM settings ORDER BY key")
+	// 依頼の追跡の記録（issue-tracking:）・有事の期限（incident-deadline）・自動復旧（job-recovery）・
+	// 異常の原因（incident-causes）は受付の内部状態で、各PCは読まない。配る設定とその版には含めない
+	// （受付は OperationalSetting や直接のSQLで読む）。含めると更新のたびに全PCが全文を取り直す。
+	rows, err := s.DB.QueryContext(ctx, "SELECT key,value,expires_at FROM settings WHERE key NOT LIKE 'issue-tracking:%' AND key NOT IN ('incident-deadline','job-recovery','incident-causes') ORDER BY key")
 	if err != nil {
 		return nil, "", err
 	}
