@@ -158,8 +158,12 @@ func TestNASCaddyHandoff(t *testing.T) {
 	}
 	defer func() { cmd.Process.Kill(); cmd.Wait() }()
 	client := &http.Client{Timeout: 5 * time.Second}
-	get := func(path, want string) error {
-		resp, e := client.Get("http://" + address + path)
+	getWithContext := func(ctx context.Context, path, want string) error {
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+path, nil)
+		if e != nil {
+			return e
+		}
+		resp, e := client.Do(req)
 		if e != nil {
 			return e
 		}
@@ -169,6 +173,9 @@ func TestNASCaddyHandoff(t *testing.T) {
 			return fmt.Errorf("%s: status=%d body=%q err=%v", path, resp.StatusCode, b, e)
 		}
 		return nil
+	}
+	get := func(path, want string) error {
+		return getWithContext(context.Background(), path, want)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -205,14 +212,20 @@ func TestNASCaddyHandoff(t *testing.T) {
 	forwarded.Store(0)
 	owner.Store(0)
 	checks := [2]int32{healthChecks[0].Load(), healthChecks[1].Load()}
-	healthDeadline := time.NewTimer(10 * time.Second)
-	defer healthDeadline.Stop()
-	for healthChecks[0].Load() <= checks[0] || healthChecks[1].Load() <= checks[1] {
+	healthCtx, cancelHealth := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelHealth()
+	wantBlueHealth := `{"ok":true,"role":"standby","revision":"` + strings.Repeat("a", 40) + `"}`
+	for {
+		// The checks are counted before Caddy processes their responses.
+		if healthChecks[0].Load() > checks[0] && healthChecks[1].Load() > checks[1] &&
+			getWithContext(healthCtx, "/healthz", wantBlueHealth) == nil && healthCtx.Err() == nil {
+			break
+		}
 		select {
 		case result := <-deployDone:
-			t.Fatalf("deployment stopped while waiting for Caddy health checks: %v: %s", result.err, result.output)
-		case <-healthDeadline.C:
-			t.Fatal("Caddy did not health-check both upstreams after reload")
+			t.Fatalf("deployment stopped while waiting for Caddy to route to blue standby: %v: %s", result.err, result.output)
+		case <-healthCtx.Done():
+			t.Fatal("Caddy did not health-check both upstreams and route to blue standby")
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

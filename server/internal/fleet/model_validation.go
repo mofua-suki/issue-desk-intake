@@ -7,7 +7,7 @@ import (
 
 func modelSchema() map[string]any {
 	tier := map[string]any{"model": "model", "claudeModel": "model", "reasoningEffort": "effort"}
-	return map[string]any{"model": "model", "claudeModel": "model", "reasoningEffort": "effort", "codexEquivalents": "table", "implementation": map[string]any{"disableLightTier": "bool", "tiers": map[string]any{"light": tier, "standard": tier, "heavy": tier}}, "intake": map[string]any{"claudeModel": "model", "reasoningEffort": "effort", "tiers": map[string]any{"light": tier, "standard": tier, "heavy": tier, "filingCheck": tier}}, "review": map[string]any{"claudeModel": "model", "tiers": map[string]any{"light": tier, "standard": tier, "heavy": tier}}, "priority": map[string]any{"claudeModel": "model"}, "antigravity": map[string]any{"model": "antigravity"}}
+	return map[string]any{"model": "model", "claudeModel": "model", "reasoningEffort": "effort", "codexEquivalents": "table", "implementation": map[string]any{"disableLightTier": "bool", "tiers": map[string]any{"light": tier, "standard": tier, "heavy": tier}}, "intake": map[string]any{"claudeModel": "model", "reasoningEffort": "effort", "tiers": map[string]any{"light": tier, "standard": tier, "heavy": tier, "filingCheck": tier}}, "review": map[string]any{"provider": "reviewProvider", "claudeModel": "model", "tiers": map[string]any{"light": tier, "standard": tier, "heavy": tier}}, "priority": map[string]any{"claudeModel": "model"}, "antigravity": map[string]any{"model": "antigravity"}}
 }
 func normalizeModelValue(value, spec any) (any, error) {
 	bad := func() (any, error) {
@@ -33,6 +33,13 @@ func normalizeModelValue(value, spec any) (any, error) {
 		return out, nil
 	}
 	switch spec {
+	case "reviewProvider":
+		name, ok := value.(string)
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !ok || (name != "codex" && name != "claude" && name != "antigravity" && name != "opposite") {
+			return bad()
+		}
+		return name, nil
 	case "bool":
 		if _, ok := value.(bool); !ok {
 			return bad()

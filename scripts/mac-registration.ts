@@ -93,7 +93,14 @@ export function registration(
         nativeTestHost: tester,
         nativeNetwork: true,
         nativeToolRoots: [`${home}/development/flutter`],
-        testCommand: ['sh', 'scripts/verify-apple.sh', 'ios'],
+        testCommand:
+          repo === 'mofua-suki/alarm-checklist'
+            ? [
+                'sh',
+                '-c',
+                'sh scripts/verify-apple.sh ios && sh scripts/verify-apple.sh alarmkit',
+              ]
+            : ['sh', 'scripts/verify-apple.sh', 'ios'],
       },
     ],
   };

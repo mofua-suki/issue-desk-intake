@@ -1,8 +1,7 @@
 // 稼働実績の「相談の難易度と結末」（Issue #433。Issue #570 で client/src/ui/app-stats.js から分けた）。相談＋実装の合計の列と、前後の
 // 期間ごとの通った割合・安く済んで通った割合の表（Issue #570）。client/src/ui/app.js の一部で、単独のモジュールではない。受付は
-// client/scripts/build.ts の順に app.js とつないだ1つのモジュールとして /app.js を配信する。値は server/src/usage-outcomes.mjs、
+// client/scripts/build.ts の順に app.js とつないだ1つのモジュールとして /app.js を配信する。値は server/internal/statistics/usage_outcomes.go、
 // 定義の注記は client/src/ui/request-list.js の tierOutcomeNotes。
-// 難易度の表示名は server/src/intake-tiers.mjs の tierNames と同じ。
 const tierRateLevelLabels: Record<string, string> = {
   light: '低',
   standard: '中',

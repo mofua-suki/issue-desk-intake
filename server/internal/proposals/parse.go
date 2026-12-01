@@ -145,7 +145,7 @@ func parse(body string) (Object, string, error) {
 			return nil, "", fail(409, "案に必須項目がありません。")
 		}
 	}
-	if p["version"] != float64(version) || !proposalID.MatchString(str(p["id"])) || !validReference(str(p["source"])) || !contract.FilledText(p["title"], 200) || strings.ContainsAny(str(p["title"]), "\r\n") || !(p["kind"] == "followup" || p["kind"] == "improvements" || p["kind"] == "split") || !(p["provider"] == "codex" || p["provider"] == "claude") {
+	if p["version"] != float64(version) || !proposalID.MatchString(str(p["id"])) || !validReference(str(p["source"])) || !contract.FilledText(p["title"], 200) || strings.ContainsAny(str(p["title"]), "\r\n") || !(p["kind"] == "followup" || p["kind"] == "improvements" || p["kind"] == "split") || !(p["provider"] == "codex" || p["provider"] == "claude" || p["provider"] == "antigravity") {
 		return nil, "", fail(409, "案の識別子・対象・種類が不正です。")
 	}
 	deps, ok := p["dependsOn"].([]any)

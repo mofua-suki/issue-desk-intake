@@ -3,6 +3,7 @@ package issueapi
 import (
 	"context"
 	"fmt"
+	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 )
 
@@ -46,7 +47,7 @@ func (s *Service) watchMergeEvidence(ctx context.Context, repo string, issue int
 	if number != n || pr["merged"] != true || !sha.MatchString(commit) ||
 		fleet.ObjectOrEmpty(head["repo"])["full_name"] != repo || baseRepo["full_name"] != repo ||
 		baseBranch == "" || base["ref"] != baseBranch ||
-		(wantHead != "" && (head["sha"] != wantHead || head["ref"] != wantBranch)) {
+		(wantHead != "" && (head["sha"] != wantHead || !contract.PullHeadIs(head, n, wantBranch))) {
 		return nil
 	}
 	return Object{"repo": repo, "pr": n, "mergeCommitSha": commit}

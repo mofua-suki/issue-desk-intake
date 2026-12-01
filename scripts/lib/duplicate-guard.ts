@@ -140,6 +140,14 @@ export function recordSent(
   }
 }
 
+function duplicateIssueLabel(row, project) {
+  if (Number.isSafeInteger(row.desk) && row.desk > 0)
+    return `共通番号 ${row.desk}`;
+  if (Number.isSafeInteger(row.number) && row.number > 0)
+    return `Gitea番号 ${project}#${row.number}`;
+  return '';
+}
+
 /** 止めるときは表示する文を返し、通すときは null。notDuplicate が明示されていれば通す。 */
 export function duplicateStop({
   text,
@@ -160,10 +168,13 @@ export function duplicateStop({
   if (!existing.length && !sent.length) return null;
   const lines = [
     '二重起票の疑いがあるため、何も送らずに止めました（終了コード1）。',
-    ...existing.map(
-      (row) =>
-        `  既存の${row.kind ?? '依頼'}: ${rowTitle(row) || row.id || row.number}${row.number ? `（共通番号 ${row.desk ?? row.number}）` : ''}`,
-    ),
+    ...existing.map((row) => {
+      const label = duplicateIssueLabel(row, project);
+      const title = rowTitle(row) || row.id;
+      const description =
+        title && label ? `${title}（${label}）` : title || label;
+      return `  既存の${row.kind ?? '依頼'}: ${description}`;
+    }),
     ...sent.map(
       (entry) =>
         `  自分が${entry.at}に送った依頼: ${entry.title}${entry.draft ? `（下書き ${entry.draft}）` : ''}`,

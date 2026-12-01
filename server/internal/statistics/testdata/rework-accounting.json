@@ -706,6 +706,8 @@
             "rate": 0
           },
           "switchedToClaude": 1,
+          "switchedToCodex": 0,
+          "switched": 1,
           "perIssue": {
             "inputTokens": {
               "known": 0,
@@ -770,6 +772,8 @@
             "rate": null
           },
           "switchedToClaude": 0,
+          "switchedToCodex": 0,
+          "switched": 0,
           "perIssue": {
             "inputTokens": {
               "known": 0,
@@ -832,6 +836,8 @@
             "rate": 1
           },
           "switchedToClaude": 0,
+          "switchedToCodex": 0,
+          "switched": 0,
           "perIssue": {
             "inputTokens": {
               "known": 1,

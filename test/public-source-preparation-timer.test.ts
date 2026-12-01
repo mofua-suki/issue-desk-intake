@@ -10,6 +10,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  readdirSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -44,6 +46,7 @@ while [ "$#" -gt 0 ]; do
 done
 status=prepared
 [ ! -f '${dir}/status' ] || status=$(cat '${dir}/status')
+[ ! -f "${dir}/status-$target" ] || status=$(cat "${dir}/status-$target")
 if [ "$status" != skipped ]; then
   mkdir "$out"
   if [ -f '${dir}/new-value' ]; then printf 'new-synthetic-value\n' > "$out/item.txt"; else printf 'synthetic-value\n' > "$out/item.txt"; fi
@@ -290,7 +293,7 @@ printf '%s\\n' "$@" > '${calls}'
 [ -z "\${SSH_AUTH_SOCK:-}" ] || exit 9
 [ ! -f '${f.dir}/alter-tree' ] || printf 'altered' >> "$(find '${f.runs}' -name item.txt | head -1)"
 [ ! -f '${f.dir}/alter-record' ] || printf ' ' >> "$(find '${f.runs}' -name one.json | head -1)"
-[ ! -f '${f.dir}/scan-fail' ] || exit 7
+[ ! -f '${f.dir}/scan-fail' ] || exit 1
 [ ! -f '${f.dir}/missing-report' ] || exit 0
 cat '${report}'
 [ ! -f '${f.dir}/empty-report' ] || exit 0
@@ -404,5 +407,105 @@ test('設定なしとno-diff・skippedは準備と送信見送りを保つ', () 
     } finally {
       rmSync(f.dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('機密検査の記録は検査済みの候補ごとに保存される', () => {
+  const f = fixture();
+  try {
+    const s = configureScan(f);
+    const jobs = JSON.parse(readFileSync(f.jobs, 'utf8'));
+    jobs.three = jobs.one;
+    writeFileSync(f.jobs, JSON.stringify(jobs));
+    const registry = jobs.one.registry;
+    const registrations = JSON.parse(readFileSync(registry, 'utf8'));
+    registrations.three = registrations.one;
+    writeFileSync(registry, JSON.stringify(registrations));
+    writeFileSync(path.join(f.dir, 'status-two'), 'no-diff');
+    writeFileSync(path.join(f.dir, 'status-three'), 'skipped');
+    writeFileSync(s.report, '[]');
+    writeFileSync(path.join(f.dir, 'empty-report'), '');
+    const result = f.run({ PUBLIC_SOURCE_SCAN_CONFIG: s.config });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const run = path.join(
+      f.runs,
+      readFileSync(path.join(f.runs, '.latest-prepared'), 'utf8').trim(),
+    );
+    for (const target of ['one', 'two']) {
+      const candidate = readFileSync(path.join(run, target + '.json'));
+      const evidence = JSON.parse(candidate.toString());
+      const file = path.join(run, target + '.scan.json');
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
+        target,
+        status: 'clean',
+        image:
+          'ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f',
+        treeSha256: evidence.treeSha256,
+        candidateSha256: createHash('sha256').update(candidate).digest('hex'),
+      });
+    }
+    assert.equal(existsSync(path.join(run, 'three.scan.json')), false);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('機密検査の記録は未知の検出や検査コマンド失敗時に残さない', () => {
+  for (const scenario of ['unknown', 'command']) {
+    const f = fixture();
+    try {
+      const s = configureScan(f);
+      if (scenario === 'unknown')
+        writeFileSync(
+          s.report,
+          JSON.stringify([{ ...s.finding, RuleID: 'unknown-rule' }]),
+        );
+      else writeFileSync(path.join(f.dir, 'scan-fail'), '');
+      const result = f.run({ PUBLIC_SOURCE_SCAN_CONFIG: s.config });
+      assert.notEqual(result.status, 0, scenario);
+      assert.equal(existsSync(path.join(f.runs, '.latest-prepared')), false);
+      const run = readdirSync(f.runs).find((name) => name.startsWith('run-'));
+      assert.ok(run);
+      assert.deepEqual(
+        readdirSync(path.join(f.runs, run)).filter((name) =>
+          name.endsWith('.scan.json'),
+        ),
+        [],
+      );
+    } finally {
+      rmSync(f.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('機密検査の記録は既存ファイルを上書きしない', () => {
+  const f = fixture();
+  try {
+    const s = configureScan(f);
+    writeFileSync(s.report, '[]');
+    writeFileSync(path.join(f.dir, 'empty-report'), '');
+    const result = f.run({ PUBLIC_SOURCE_SCAN_CONFIG: s.config });
+    assert.equal(result.status, 0, result.stderr);
+    const run = path.join(
+      f.runs,
+      readFileSync(path.join(f.runs, '.latest-prepared'), 'utf8').trim(),
+    );
+    const file = path.join(run, 'one.scan.json');
+    const before = readFileSync(file);
+    const repeat = spawnSync(
+      process.execPath,
+      [
+        path.join(root, 'scripts/scan-public-source-candidates.cjs'),
+        s.config,
+        f.jobs,
+        run,
+      ],
+      { env: f.env, encoding: 'utf8' },
+    );
+    assert.notEqual(repeat.status, 0);
+    assert.deepEqual(readFileSync(file), before);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
   }
 });

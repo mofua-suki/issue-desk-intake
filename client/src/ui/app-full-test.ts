@@ -1,5 +1,5 @@
-// 要対応の「main の全部のテストが落ちています」（Issue #790。受付の GET /api/full-test/alerts、docs/test-selection.md の
-// 「main での全部のテスト（2/3）」）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js と
+// 要対応の「main の全部のテストが落ちています」（Issue #790。受付の GET /api/full-test/alerts）。
+// client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js と
 // つなぐ）。依頼一覧の分類（client/src/ui/request-list.js の requestGroups）の後に要対応へ足す。知らせるだけで確認済みの操作は無く、
 // 後の全部の実行が合格すると受付が返さなくなり、行が消える。
 const fullTestGuidance =

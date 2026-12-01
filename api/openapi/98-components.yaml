@@ -106,7 +106,7 @@
               'type': 'object',
               'readOnly': true,
               'required': ['available', 'complete', 'reasons'],
-              'description': '認証後putHostStatus到達分のみの受付プロセス内計測。認証前拒否、hostd、ローカル生存ファイル、定期refresh、配布は除外。追加DBクエリ・書込み・タイマー・毎回ログはない。最大128PC、1分180バケット/PC（現在分と前179分）。GET時も期限切れを除外し、再起動で消失。本文・資格情報・SQL引数・例外本文は保持しない。CPU消費、物理I/O、通信量、送信側処理とネットワーク所要時間は未計測。画面・CLI既定テキストは変更しない。比較手順と固定例はissue-desk-worker/docs/intake-api-hosts.md。',
+              'description': '認証後putHostStatus到達分のみの受付プロセス内計測。認証前拒否、hostd、ローカル生存ファイル、定期refresh、配布は除外。追加DBクエリ・書込み・タイマー・毎回ログはない。最大128PC、1分180バケット/PC（現在分と前179分）。GET時も期限切れを除外し、再起動で消失。本文・資格情報・SQL引数・例外本文は保持しない。CPU消費、物理I/O、通信量、送信側処理とネットワーク所要時間は未計測。画面・CLI既定テキストは変更しない。',
               'properties':
                 {
                   'available': { 'type': 'boolean', 'description': '対象PCの受信標本がある。falseは理由付き欠測。' },

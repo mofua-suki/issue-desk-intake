@@ -1,0 +1,1 @@
+{"create":"/v1/sessions/create","send":"/v1/sessions/send","open":"/v1/sessions/open","approval":"/v1/sessions/approval/respond"}

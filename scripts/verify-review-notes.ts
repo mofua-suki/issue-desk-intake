@@ -156,6 +156,8 @@ export function verifyReviewNotes({
 }
 
 // Keep evidence from the full Go run without retaining all test output.
+const timeoutSeparator = '\n... 時間切れの先頭。以下は出力の末尾 ...\n';
+
 export async function verifyGoResults(
   packages: string[],
   {
@@ -169,6 +171,12 @@ export async function verifyGoResults(
   );
   const actions = new Map<string, string>();
   const tails = new Map<string, string>();
+  // 時間切れの先頭（panic と running tests: の一覧）は、
+  // 続く goroutine のダンプで末尾の保持から押し出される。
+  // 別に取っておいて診断の先頭に出す。
+  const timeouts = new Map<string, string>();
+  const timeoutsDone = new Set<string>();
+  const elapsed = new Map<string, number>();
   let invalid = false;
   const child = spawn(
     env.GO || 'go',
@@ -188,7 +196,9 @@ export async function verifyGoResults(
     child.on('close', resolve);
   });
   const printDiagnostic = (key: string) => {
-    let diagnostic = tails.get(key) || '';
+    const timeout = timeouts.get(key);
+    const head = timeout ? timeout + timeoutSeparator : '';
+    let diagnostic = head + (tails.get(key) || '');
     if (!diagnostic) return;
     const dsn = env.ISSUE_DESK_TEST_POSTGRES_DSN || '';
     if (dsn) {
@@ -214,11 +224,24 @@ export async function verifyGoResults(
     }
     const pkg = event.Package || '';
     const outputKey = event.ImportPath ? 'build:' + event.ImportPath : pkg;
-    if (typeof event.Output === 'string')
+    if (typeof event.Output === 'string') {
       tails.set(
         outputKey,
         ((tails.get(outputKey) || '') + event.Output).slice(-20000),
       );
+      const header = timeouts.get(outputKey);
+      if (header === undefined) {
+        if (event.Output.startsWith('panic: test timed out'))
+          timeouts.set(outputKey, event.Output.trimEnd());
+      } else if (event.Output.startsWith('goroutine ')) {
+        timeoutsDone.add(outputKey);
+      } else if (!timeoutsDone.has(outputKey) && header.length < 4000) {
+        timeouts.set(
+          outputKey,
+          (header + '\n' + event.Output.trimEnd()).slice(0, 4000),
+        );
+      }
+    }
     if (event.Action === 'build-fail') {
       invalid = true;
       printDiagnostic(outputKey);
@@ -243,13 +266,26 @@ export async function verifyGoResults(
       }
       printDiagnostic(pkg);
     }
-    if (!event.Test && ['pass', 'fail', 'skip'].includes(event.Action))
-      console.log(
-        `${event.Action === 'pass' ? 'ok' : event.Action.toUpperCase()}\t${pkg}`,
-      );
+    if (!event.Test && ['pass', 'fail', 'skip'].includes(event.Action)) {
+      const timed = typeof event.Elapsed === 'number';
+      const seconds = timed ? `\t${event.Elapsed.toFixed(1)}s` : '';
+      if (timed) elapsed.set(pkg, event.Elapsed);
+      const action = event.Action;
+      const label = action === 'pass' ? 'ok' : action.toUpperCase();
+      console.log(`${label}\t${pkg}${seconds}`);
+    }
   }
   const status = await closed;
   if (status !== 0) invalid = true;
+  if (invalid && elapsed.size > 0) {
+    const slowest = [...elapsed]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([pkg, seconds]) => `${pkg} ${seconds.toFixed(1)}s`);
+    const count = slowest.length;
+    const list = slowest.join('、');
+    console.log(`遅いパッケージ（上位${count}件）: ${list}`);
+  }
   for (const [pkg, test] of required) {
     const action = actions.get(`${pkg}#${test}`);
     console.log(

@@ -38,6 +38,7 @@ type Options struct {
 	RuntimeMeasurements  func() map[string]any
 	Meta                 func(context.Context) (Object, error)
 	Providers            func(context.Context) (any, error)
+	IntakeAntigravity    func() Object
 	Lists                map[string]ListReader
 	Entries              map[string]EntryReader
 	Aux                  map[string]func(context.Context) (any, error)

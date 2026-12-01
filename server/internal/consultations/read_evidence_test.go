@@ -2,6 +2,7 @@ package consultations
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"issue-desk-intake/server/internal/fleet"
 	"net/http"
@@ -177,4 +178,97 @@ func TestReadEvidenceReceiptRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatReadEvidence(t *testing.T) {
+	s, _, _ := fixture(t)
+	ctx := context.Background()
+	p := auth.Principal{Kind: auth.PC, TokenID: "one"}
+	if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, p, false); err != nil {
+		t.Fatal(err)
+	}
+	input := Record{"messageId": sendID, "text": "資料です", "expectedRevision": 0, "readEvidence": evidenceInput()}
+	d, err := s.Chat(ctx, todoID, input, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record(fleet.Items(d["messages"])[0])["readEvidence"] == nil {
+		t.Fatal("missing reply evidence")
+	}
+	if _, err = s.Chat(ctx, todoID, input, p); err != nil {
+		t.Fatal(err)
+	}
+	changed := evidenceInput()
+	changed["documents"].([]any)[0].(map[string]any)["text"] = "different"
+	if _, err = s.Chat(ctx, todoID, Record{"messageId": sendID, "text": "資料です", "readEvidence": changed}, p); err == nil || problem(err).Status != 409 {
+		t.Fatalf("changed resend: %v", err)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "古い", "expectedRevision": 0, "readEvidence": evidenceInput()}, p); err == nil || problem(err).Status != 409 {
+		t.Fatalf("stale: %v", err)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "他人", "readEvidence": evidenceInput()}, auth.Principal{Kind: auth.PC, TokenID: "other"}); err == nil {
+		t.Fatal("other owner accepted")
+	}
+	d, err = s.Draft(ctx, todoID, p)
+	if err != nil || len(fleet.Items(d["messages"])) != 1 {
+		t.Fatalf("messages: %v %v", d, err)
+	}
+}
+
+func TestChatReadEvidenceGates(t *testing.T) {
+	ctx := context.Background()
+	t.Run("budget stop rejects replay", func(t *testing.T) {
+		s, _, calls := fixture(t)
+		p := auth.Principal{Kind: auth.PC, TokenID: "one"}
+		if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, p, false); err != nil {
+			t.Fatal(err)
+		}
+		input := Record{"messageId": sendID, "text": "資料です", "expectedRevision": 0, "readEvidence": evidenceInput()}
+		if _, err := s.Chat(ctx, todoID, input, p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+			d["status"] = "draft"
+			d["consultationBudget"] = Record{"stopped": Record{"reason": "limit"}}
+			return d, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		before := calls.Load()
+		if _, err := s.Chat(ctx, todoID, input, p); err == nil || problem(err).Status != 409 {
+			t.Fatalf("replay while stopped: %v", err)
+		}
+		if _, err := s.Chat(ctx, todoID, Record{"text": "新しい資料", "readEvidence": evidenceInput()}, p); err == nil || problem(err).Status != 409 {
+			t.Fatalf("new reply while stopped: %v", err)
+		}
+		d, err := s.Draft(ctx, todoID, p)
+		if err != nil || len(fleet.Items(d["messages"])) != 1 || calls.Load() != before {
+			t.Fatalf("state advanced: %v %v", d, err)
+		}
+	})
+	t.Run("approval and filing remain gated", func(t *testing.T) {
+		s, _, _ := fixture(t)
+		p := auth.Principal{Kind: auth.PC, TokenID: "one"}
+		if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, p, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+			d["crossProposal"] = Record{"fingerprint": "proposal", "scopes": []any{Record{"project": "owner/other", "scope": "除外: 変更なし"}}}
+			d["messages"] = []any{Record{"role": "assistant", "crossProposal": "proposal"}}
+			return d, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.Chat(ctx, todoID, Record{"text": "了承します", "approvalFingerprint": "proposal", "readEvidence": evidenceInput()}, p)
+		if err == nil || problem(err).Status != 403 {
+			t.Fatalf("approval bypass: %v", err)
+		}
+		if _, err = s.AcceptSubmission(ctx, todoID, Record{"revision": 0}, p); err == nil {
+			t.Fatal("unready consultation submitted")
+		}
+		d, err := s.Draft(ctx, todoID, p)
+		if err != nil || len(fleet.Items(d["messages"])) != 1 || d["submissionRequest"] != nil {
+			t.Fatalf("state advanced: %v %v", d, err)
+		}
+	})
 }

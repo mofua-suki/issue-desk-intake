@@ -1,7 +1,7 @@
 // 受付画面のIssueの詳細の画面の組み立て。「内容・状況」の2節を1画面に並べる（Issue #2419）。
 // 開く・読み直す処理と部品は client/src/ui/app-issue.js。client/src/ui/app.js の一部（Issue #457）で、単独のモジュールではない。
 // 受付は client/scripts/build.ts の順に app.js とつないだ1つのモジュールとして /app.js を配信する。
-// 画面が受け取るのは GET /api/issue?view=summary の軽量応答（server/src/intake-issue-summary.mjs）。全文・添付画像と
+// 画面が受け取るのは GET /api/issue?view=summary の軽量応答（server/internal/issueapi/summary.go）。全文・添付画像と
 // 会話履歴は、開いたときだけ従来の詳細（view 指定なし）を取得して描く。
 // 全文・会話履歴を開いているか。同じIssueの自動更新では保ち、別のIssueを開くと閉じる（renderIssue が戻す）。
 let issueBodyOpen = false,

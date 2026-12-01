@@ -148,6 +148,18 @@ func TestOperationsModelsAndStatisticsUseDelegatedIdentity(t *testing.T) {
 	if status != 200 || result["cancelled"] != true {
 		t.Fatal(status, result)
 	}
+	status, result = workerRequest(t, handler, token, "POST", "/api/provider-disables/antigravity", `{}`)
+	if status != 200 || result["set"] == nil || result["set"].(map[string]any)["provider"] != "antigravity" {
+		t.Fatal(status, result)
+	}
+	status, result = workerRequest(t, handler, token, "GET", "/api/provider-disables", "")
+	if status != 200 || len(result["disables"].([]any)) != 1 || result["disables"].([]any)[0].(map[string]any)["provider"] != "antigravity" {
+		t.Fatal(status, result)
+	}
+	status, result = workerRequest(t, handler, token, "POST", "/api/provider-disables/antigravity/cancel", `{}`)
+	if status != 200 || result["cancelled"] != true || len(result["disables"].([]any)) != 0 {
+		t.Fatal(status, result)
+	}
 	plain, _, plainToken := workerFixture(t)
 	for _, path := range []string{"/api/stats", "/api/v1/ops/usage-anomalies", "/api/provider-disables"} {
 		status, _ := workerRequest(t, plain, plainToken, "GET", path, "")
@@ -306,6 +318,47 @@ func TestStatsStopChecksSelection(t *testing.T) {
 		report, ok := result["stopChecks"].(map[string]any)
 		if !ok || len(report["rows"].([]any)) == 0 {
 			t.Fatalf("%s: %v", path, result)
+		}
+	}
+}
+
+func TestStatsExplicitPeriodHTTP(t *testing.T) {
+	handler, _, token := workerFixtureOptions(t, true, func(o *WorkerRouteOptions) {
+		o.StatisticsDrafts = func(context.Context) ([]map[string]any, error) { return []map[string]any{}, nil }
+	})
+	status, result := workerRequest(t, handler, token, "GET", "/api/stats?tables=usage,waits,stalls&from=2026-11-30T23:00&to=2026-12-01T23:00", "")
+	if status != 200 {
+		t.Fatalf("status=%d result=%v", status, result)
+	}
+	for _, name := range []string{"usage", "waits", "stalls"} {
+		table, ok := result[name].(map[string]any)
+		if !ok {
+			t.Fatalf("%s unavailable: %v", name, result)
+		}
+		after, ok := table["after"].(map[string]any)
+		if !ok || after["from"] != "2026-11-30T14:00:00.000Z" || after["to"] != "2026-12-01T14:00:00.000Z" {
+			t.Errorf("%s after=%v", name, table["after"])
+		}
+		before, ok := table["before"].(map[string]any)
+		if !ok || before["from"] != "2026-11-29T14:00:00.000Z" || before["to"] != "2026-11-30T14:00:00.000Z" {
+			t.Errorf("%s before=%v", name, table["before"])
+		}
+	}
+}
+
+func TestStatsInvalidExplicitPeriodHTTP(t *testing.T) {
+	handler, _, token := workerFixtureOptions(t, true, nil)
+	for _, from := range []string{"2026-11-30T23", "abc"} {
+		status, result := workerRequest(t, handler, token, "GET", "/api/stats?tables=usage&from="+from+"&to=2026-12-01T23:00", "")
+		message, ok := result["error"].(string)
+		if status != 400 || !ok || message == "" {
+			t.Errorf("from=%s status=%d result=%v", from, status, result)
+		}
+	}
+	for _, query := range []string{"from=2026-11-30T23:00", "from=&to=2026-12-01T23:00", "from=2026-12-01T23:00&to=2026-11-30T23:00", "from=2026-11-30T23:00&to=2026-12-01T23:00&afterFrom=2026-11-30"} {
+		status, result := workerRequest(t, handler, token, "GET", "/api/stats?tables=usage&"+query, "")
+		if message, ok := result["error"].(string); status != 400 || !ok || message == "" {
+			t.Errorf("query=%s status=%d result=%v", query, status, result)
 		}
 	}
 }
@@ -663,11 +716,17 @@ func TestStatsFailuresAreNotCachedHTTP(t *testing.T) {
 	if second.Code != 200 || !json.Valid(second.Body.Bytes()) || count.Load() != 2 {
 		t.Fatalf("marshal recovery: %d count=%d %s", second.Code, count.Load(), second.Body.String())
 	}
-	// Rework translates a database read error into a 200 with unavailable.
 	s3, token3 := statsHTTPFixture(t, nil)
 	if _, err := s3.options.DB.Exec("ALTER TABLE jobs RENAME TO jobs_stats_unavailable"); err != nil {
 		t.Fatal(err)
 	}
+	if w := statsHTTP(s3, token3, "GET", "/api/stats?tables=unknown", nil); w.Code != 400 {
+		t.Errorf("invalid tables during database failure: %d %s", w.Code, w.Body.String())
+	}
+	if w := statsHTTP(s3, token3, "GET", "/api/stats?tables=tiers", nil); w.Code != 503 {
+		t.Errorf("valid tables during database failure: %d %s", w.Code, w.Body.String())
+	}
+	// Rework translates a database read error into a 200 with unavailable.
 	failed := statsHTTP(s3, token3, "GET", "/api/stats/rework", nil)
 	if failed.Code != 200 || !strings.Contains(failed.Body.String(), "共有DBを読めませんでした") {
 		t.Fatalf("rework failure: %d %s", failed.Code, failed.Body.String())

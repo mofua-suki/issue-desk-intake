@@ -54,6 +54,7 @@ interface TodoCheck {
 }
 export interface ComposerTodo {
   requestId?: string;
+  provider?: string;
   body: string;
   revision?: string;
   images?: ImageDescriptor[];

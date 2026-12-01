@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const root = path.resolve(import.meta.dirname, '..');
 function fixture() {
@@ -26,12 +27,40 @@ function fixture() {
     'run-public-source-sending.sh',
   ])
     copyFileSync(path.join(root, 'deploy/nas', name), path.join(nas, name));
+  copyFileSync(
+    path.join(root, 'scripts/update-public-source-policy.cjs'),
+    path.join(scripts, 'update-public-source-policy.cjs'),
+  );
   const runs = path.join(dir, 'runs');
   mkdirSync(runs, { mode: 0o700 });
   const log = path.join(dir, 'calls');
   writeFileSync(
     path.join(scripts, 'run-public-source-jobs.sh'),
     `#!/bin/sh\nprintf 'prepare:%s\\n' "\${GH_TOKEN-unset}" >> '${log}'\nwhile [ "$#" -gt 0 ]; do case "$1" in --output) out=$2; shift 2;; *) shift;; esac; done\nmkdir "$out"\n[ ! -f '${dir}/fail' ]\n`,
+  );
+  writeFileSync(
+    path.join(scripts, 'review-public-source-candidates.cjs'),
+    `
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+if (require.main !== module) {
+  module.exports = require(${JSON.stringify(path.join(root, 'scripts/review-public-source-candidates.cjs'))});
+} else {
+const dir = process.argv[process.argv.indexOf('--prepared-dir') + 1];
+if (fs.existsSync(dir)) {
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.json') || name.endsWith('.ai-review.json')) continue;
+    const bytes = fs.readFileSync(path.join(dir, name));
+    const candidate = JSON.parse(bytes);
+    if (candidate.status !== 'prepared') continue;
+    const review = { target: candidate.target, status: 'clean', commit: candidate.commit,
+      candidateSha256: createHash('sha256').update(bytes).digest('hex'), findings: fs.existsSync(${JSON.stringify(path.join(dir, 'note'))}) ? [{kind:'internal-endpoint',path:'README.md'}] : [] };
+    fs.writeFileSync(path.join(dir, candidate.target + '.ai-review.json'), JSON.stringify(review), { mode: 0o600 });
+  }
+}
+}
+`,
   );
   writeFileSync(
     path.join(scripts, 'run-approved-public-source-jobs.cjs'),
@@ -97,6 +126,129 @@ test('準備後に承認済み保存先で一巡し、待ちと失敗は同じ�
       assert.equal(call.env.GH_TOKEN, undefined);
       assert.doesNotMatch(line, /synthetic-secret/);
     }
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('注意付き検査後に方針を更新して定時送信する', () => {
+  const f = fixture();
+  try {
+    const scripts = path.join(f.dir, 'scripts');
+    for (const name of [
+      'run-approved-public-source-jobs.cjs',
+      'public-source-release-policy.cjs',
+    ])
+      copyFileSync(path.join(root, 'scripts', name), path.join(scripts, name));
+    const repo = path.join(f.dir, 'repo');
+    mkdirSync(repo);
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', ['-C', repo, ...args], {
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git('init', '-q');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.invalid');
+    writeFileSync(path.join(repo, 'README.md'), 'before\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    git('branch', '-M', 'main');
+    const base = git('rev-parse', 'HEAD');
+    writeFileSync(path.join(repo, 'README.md'), 'after\n');
+    git('add', '.');
+    const tree = git('write-tree');
+    const commitResult = spawnSync(
+      'git',
+      ['-C', repo, 'commit-tree', tree, '-p', base],
+      { input: 'candidate\n', encoding: 'utf8' },
+    );
+    assert.equal(commitResult.status, 0, commitResult.stderr);
+    const entry = {
+      source: { repo, paths: ['README.md'], ci: 'intake', verify: 'intake' },
+      ref: 'refs/heads/main',
+      publicRepo: repo,
+      publicRef: 'refs/heads/main',
+      send: { repository: 'example/project', base: 'refs/heads/main' },
+    };
+    const config = createHash('sha256')
+      .update(
+        JSON.stringify({
+          target: 'one',
+          ...entry,
+          source: { ...entry.source, sha: undefined },
+        }),
+      )
+      .digest('hex');
+    const old = 'a'.repeat(64);
+    const policy = path.join(f.dir, 'policy');
+    const registry = path.join(f.dir, 'registry');
+    const write = (file: string, value: unknown) =>
+      writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+    write(registry, { one: entry });
+    write(f.env.JOBS_REGISTRY, {
+      one: { entry: 'public-source', registry, policy },
+    });
+    write(policy, {
+      target: 'one',
+      repository: entry.send.repository,
+      base: entry.send.base,
+      publicRepo: repo,
+      publicRef: entry.publicRef,
+      sourceRepo: repo,
+      sourceRef: entry.ref,
+      preparedRoot: f.dir,
+      configSha256: old,
+      generatorSha256: 'b'.repeat(64),
+      ciSha256: 'c'.repeat(64),
+      ci: 'intake',
+      verify: 'intake',
+      paths: ['README.md'],
+    });
+    mkdirSync(f.env.SEND_PREPARED_DIR, { mode: 0o700 });
+    mkdirSync(path.join(f.env.SEND_PREPARED_DIR, 'one.tree'), { mode: 0o700 });
+    mkdirSync(f.env.SEND_CONFIRMATIONS_DIR, { mode: 0o700 });
+    write(f.env.SEND_ISSUER_REGISTRY, {});
+    write(path.join(f.env.SEND_PREPARED_DIR, 'one.json'), {
+      target: 'one',
+      status: 'prepared',
+      commit: commitResult.stdout.trim(),
+      inputSha: base,
+      publicBase: base,
+      generatedTree: tree,
+      configSha256: config,
+      generatorSha256: 'b'.repeat(64),
+      ciSha256: 'c'.repeat(64),
+    });
+    write(path.join(f.env.SEND_PREPARED_DIR, 'one.registry-update.json'), {
+      target: 'one',
+      changed: ['source.paths'],
+      beforeConfigSha256: old,
+      afterConfigSha256: config,
+    });
+    writeFileSync(path.join(f.dir, 'note'), '');
+    writeFileSync(
+      path.join(scripts, 'publish-public-source.sh'),
+      `#!/bin/sh\nprintf '{"status":"preview","target":"one","confirmation":"${'d'.repeat(64)}","repository":"example/project","head":"${commitResult.stdout.trim()}","base":"${base}","tree":"${tree}"}\\n'\n`,
+    );
+    writeFileSync(
+      path.join(scripts, 'issue-public-source-github-app.cjs'),
+      "process.stdout.write('issued');",
+    );
+    writeFileSync(
+      path.join(scripts, 'run-public-source-jobs.cjs'),
+      `require('node:fs').appendFileSync(${JSON.stringify(f.log)}, 'sent\\n'); console.log('merged');`,
+    );
+    const result = f.run('run-public-source-sending.sh');
+    assert.equal(JSON.parse(readFileSync(policy, 'utf8')).configSha256, config);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(
+      result.stdout,
+      'one: AI検査の注意 1件（送信は止めない）\none: merged\n',
+    );
+    assert.equal(readFileSync(f.log, 'utf8'), 'sent\n');
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -229,7 +381,11 @@ test('実際の一巡入口は登録対象を検査し、承認済み候補だ�
       });
       writeFileSync(
         path.join(f.env.SEND_PREPARED_DIR, id + '.json'),
-        JSON.stringify({ target: id, status: 'prepared' }),
+        JSON.stringify({
+          target: id,
+          status: 'prepared',
+          commit: 'a'.repeat(40),
+        }),
         { mode: 0o600 },
       );
       writeFileSync(
@@ -325,7 +481,7 @@ test('実際の一巡と送信入口は確認値の不一致を拒否し非準�
     assert.equal(result.status, 1);
     assert.equal(
       result.stdout,
-      'mismatch: failed\nno-diff: failed\nskipped: failed\n',
+      'mismatch: failed（preview）\nno-diff: failed（policy）\nskipped: failed（policy）\n',
     );
     assert.equal(existsSync(f.log), false);
   } finally {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ type Options struct {
 	Project            func(string) error
 	RepositoryArchived func(context.Context, string) (bool, error)
 	Providers          func() []string
+	AntigravityEnabled bool
 	InitialTier        func(string, string, time.Time) (Record, error)
 	ChangeTier         func(Record, string, time.Time) (Record, error)
 	Start              func(context.Context, string, Record, auth.Principal) (Record, error)
@@ -103,14 +105,35 @@ func (s *Service) provider(v string) (string, error) {
 	}
 	return "", refuse(400, "この実行先は使えません。")
 }
-func consultationProvider(v string) (string, error) {
+
+const antigravityImagesUnsupported = "画像付きの相談にはCodexまたはClaudeを選んでください。"
+
+func (s *Service) consultationProvider(v string) (string, error) {
+	provider, err := validateConsultationProvider(v)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkConsultationProviderEnabled(provider); err != nil {
+		return "", err
+	}
+	return provider, nil
+}
+
+func validateConsultationProvider(v string) (string, error) {
 	if v == "" {
 		return "codex", nil
 	}
-	if v != "codex" && v != "claude" {
-		return "", refuse(400, "相談元はcodexまたはclaudeを指定してください。")
+	if v != "codex" && v != "claude" && v != "antigravity" {
+		return "", refuse(400, "相談元はcodex、claude、antigravityから指定してください。")
 	}
 	return v, nil
+}
+
+func (s *Service) checkConsultationProviderEnabled(v string) error {
+	if v == "antigravity" && !s.options.AntigravityEnabled {
+		return refuse(503, "受付用Antigravityを設定してから相談先に選んでください。")
+	}
+	return nil
 }
 
 func (s *Service) CreateTodo(ctx context.Context, data Record, p auth.Principal) (Record, error) {
@@ -122,11 +145,12 @@ func (s *Service) CreateTodo(ctx context.Context, data Record, p auth.Principal)
 	if err := s.checkProject(project); err != nil {
 		return nil, err
 	}
-	provider, err := s.provider(text(data["provider"]))
+	rawProvider := text(data["provider"])
+	provider, err := s.provider(rawProvider)
 	if err != nil {
 		return nil, err
 	}
-	cp, err := consultationProvider(text(data["consultationProvider"]))
+	cp, err := s.consultationProvider(text(data["consultationProvider"]))
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +163,7 @@ func (s *Service) CreateTodo(ctx context.Context, data Record, p auth.Principal)
 			if existingCP == "" {
 				existingCP = "codex"
 			}
-			if owner(p) != "" && (text(current["provider"]) != provider || existingCP != cp) {
+			if owner(p) != "" && (rawProvider != "" && text(current["provider"]) != provider || existingCP != cp) {
 				return nil, refuse(409, "TODO IDは別の実行先で使用済みです。")
 			}
 			return current, nil
@@ -192,7 +216,7 @@ func (s *Service) SaveTodo(ctx context.Context, id string, data Record, p auth.P
 		if p.Kind == auth.PC || cp == "" {
 			cp = text(current["consultationProvider"])
 		}
-		cp, err = consultationProvider(cp)
+		cp, err = validateConsultationProvider(cp)
 		if err != nil {
 			return nil, err
 		}
@@ -200,8 +224,21 @@ func (s *Service) SaveTodo(ctx context.Context, id string, data Record, p auth.P
 		if oldCP == "" {
 			oldCP = "codex"
 		}
+		if cp != oldCP {
+			if err := s.checkConsultationProviderEnabled(cp); err != nil {
+				return nil, err
+			}
+		}
+		storedProvider := text(current["provider"])
+		if storedProvider == "" {
+			storedProvider = "codex"
+		}
+		provider := storedProvider
+		if requested := text(data["provider"]); p.Kind != auth.PC && requested != "" {
+			provider = requested
+		}
 		if requestID != "" && text(current["requestId"]) == requestID {
-			if strings.TrimSpace(body) != text(current["body"]) || cp != oldCP || !sameImageIDs(images, current["images"]) {
+			if strings.TrimSpace(body) != text(current["body"]) || provider != storedProvider || cp != oldCP || !sameImageIDs(images, current["images"]) {
 				return nil, refuse(409, "送信IDは保存済みの内容で使用済みです。")
 			}
 			return current, nil
@@ -210,10 +247,6 @@ func (s *Service) SaveTodo(ctx context.Context, id string, data Record, p auth.P
 		previous, _ := integer(current["revision"])
 		if !valid || revision != previous {
 			return nil, refuse(409, "TODOは別の画面から更新されています。")
-		}
-		provider := text(current["provider"])
-		if p.Kind != auth.PC && text(data["provider"]) != "" {
-			provider = text(data["provider"])
 		}
 		provider, err = s.provider(provider)
 		if err != nil {
@@ -296,7 +329,7 @@ func (s *Service) todoImages(ctx context.Context, tx *sql.Tx, id string, data Re
 		seen[image] = true
 		var raw string
 		err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM images WHERE id=? AND scope=?"), image, "todo:"+id).Scan(&raw)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			if p.Kind == auth.PC || p.Kind == auth.CLI && !provided {
 				continue
 			}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"issue-desk-intake/server/internal/contract"
 	"strconv"
 	"strings"
 
@@ -145,7 +146,7 @@ func (r *MergedPredecessorResolver) rejectedReportMerge(ctx context.Context, c m
 	defaultBranch := fleet.Text(baseRepo["default_branch"])
 	commit := fleet.Text(pull["merge_commit_sha"])
 	if fleet.WholeNumber(pull["number"]) != c.pr.Int64 || pull["merged"] != true ||
-		!revision.MatchString(commit) || head["sha"] != c.head.String || head["ref"] != c.branch.String ||
+		!revision.MatchString(commit) || head["sha"] != c.head.String || !contract.PullHeadIs(head, c.pr.Int64, c.branch.String) ||
 		headRepo["full_name"] != c.repo || baseRepo["full_name"] != c.repo || defaultBranch == "" || base["ref"] != defaultBranch {
 		return "", nil
 	}

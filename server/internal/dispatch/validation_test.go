@@ -131,3 +131,38 @@ func TestMergeManualApprovalRequestShape(t *testing.T) {
 		t.Fatal("承認発言と approvalRequest の同時指定を受け入れました")
 	}
 }
+
+func TestPrClosePayload(t *testing.T) {
+	for _, payload := range []map[string]any{{"number": float64(1)}, {"number": float64(2), "issue": float64(3)}} {
+		out, err := ValidatePayload("pr_close", "o/r", payload)
+		if err != nil || len(out) != len(payload) {
+			t.Fatalf("valid payload: %v %v", out, err)
+		}
+		for key, value := range payload {
+			if out[key] != value {
+				t.Fatalf("lost %s: %v", key, out)
+			}
+		}
+	}
+	for _, bad := range []any{nil, float64(0), float64(-1), float64(1.5), float64(9007199254740992), "1"} {
+		for _, payload := range []map[string]any{{"number": bad}, {"number": float64(1), "issue": bad}} {
+			if _, err := ValidatePayload("pr_close", "o/r", payload); err == nil {
+				t.Fatalf("accepted %v", payload)
+			}
+		}
+	}
+	if _, err := ValidatePayload("pr_close", "o/r", map[string]any{}); err == nil {
+		t.Fatal("accepted missing number")
+	}
+}
+
+func TestPrCloseResult(t *testing.T) {
+	for _, status := range []string{"closed", "already_closed", "skipped", "refused", "failed"} {
+		if err := ValidateResult("pr_close", map[string]any{"status": status}); err != nil {
+			t.Fatalf("%s: %v", status, err)
+		}
+	}
+	if err := ValidateResult("pr_close", map[string]any{"status": "unknown"}); err == nil {
+		t.Fatal("accepted unknown result")
+	}
+}

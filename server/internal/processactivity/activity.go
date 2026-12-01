@@ -18,6 +18,9 @@ const RowsPerHour = 1000
 var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
+// requestID は直接PRなどの依頼ID（<ミリ秒>-<16進8桁>）。IDごとに別の行になり、合計を読めなかった。
+var requestID = regexp.MustCompile(`(?i)^[0-9]{10,}-[0-9a-f]{8}$`)
+
 type Row struct {
 	Kind       string        `json:"kind"`
 	Name       string        `json:"name"`
@@ -54,7 +57,7 @@ func Normalize(path string) string {
 	for i, p := range parts {
 		if digits.MatchString(p) {
 			parts[i] = "{n}"
-		} else if uuid.MatchString(p) {
+		} else if uuid.MatchString(p) || requestID.MatchString(p) {
 			parts[i] = "{id}"
 		}
 	}

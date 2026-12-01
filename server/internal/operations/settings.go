@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/contract"
 )
 
@@ -13,7 +14,7 @@ func (s *Service) OperationalSetting(ctx context.Context, key string) (any, erro
 	}
 	var raw string
 	e := s.PostgreSQL.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=$1 AND(expires_at IS NULL OR expires_at>$2)", key, s.now()).Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {

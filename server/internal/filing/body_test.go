@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"issue-desk-intake/server/internal/fleet"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ func configFixture() BuildConfig {
 }
 func TestPrepareBodyMarkersFoldScopeDependenciesAndTier(t *testing.T) {
 	d := draftFixture()
+	d["consultationProvider"] = "antigravity"
 	d["dependencies"] = []any{Record{"repo": "owner/repo", "number": float64(5)}}
 	d["precedingIssues"] = []any{Record{"repo": "owner/repo", "gitea": float64(5), "desk": float64(77)}, Record{"repo": "owner/other", "gitea": float64(6), "desk": float64(78)}}
 	d["context"] = Record{"branch": "main", "revision": strings.Repeat("a", 40), "files": []any{Record{"path": "README.md", "sha256": strings.Repeat("b", 64)}}}
@@ -33,7 +35,7 @@ func TestPrepareBodyMarkersFoldScopeDependenciesAndTier(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, part := range []string{"依頼の", "<!-- issue-desk-dependencies:[5,\"owner/other#6\"] -->", "<!-- issue-desk-reference:start -->", "&lt;/details>", "&lt;!-- issue-desk:aaaaaaaa", "<!-- issue-desk-scope:", "実装モデル: light-model", "\"tier\":\"light\"", "<!-- issue-desk:" + draftUUID + " -->"} {
+	for _, part := range []string{"依頼の", "<!-- issue-desk-dependencies:[5,\"owner/other#6\"] -->", "<!-- issue-desk-reference:start -->", "&lt;/details>", "&lt;!-- issue-desk:aaaaaaaa", "<!-- issue-desk-scope:", "実装モデル: light-model", "\"tier\":\"light\"", "\"consultationProvider\":\"antigravity\"", "<!-- issue-desk:" + draftUUID + " -->"} {
 		if part == "依頼の" {
 			continue
 		}
@@ -53,6 +55,40 @@ func TestPrepareBodyMarkersFoldScopeDependenciesAndTier(t *testing.T) {
 	}
 	if d["implementationTier"] != nil {
 		t.Fatal("prepare mutated saved draft")
+	}
+}
+
+// 相談の見込みの大きさは、本文の節と同じ値をジョブにも残し、本文から読み戻す復旧の経路と同じ形にする。
+// 見込みと実績の比較の統計がジョブの estimate を読むため。見込みが無い・不正なら残さない。
+func TestPrepareKeepsEstimateOnJob(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		estimate any
+		want     bool
+	}{
+		{"見込みあり", Record{"lines": float64(160), "files": float64(4)}, true},
+		{"見込みなし", nil, false},
+		{"負の値", Record{"lines": float64(-1), "files": float64(4)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := draftFixture()
+			d["estimate"] = tc.estimate
+			prepared, e := Prepare(context.Background(), configFixture(), d)
+			if e != nil {
+				t.Fatal(e)
+			}
+			got, has := prepared.Job.View["estimate"]
+			if has != tc.want {
+				t.Fatalf("estimate=%v", got)
+			}
+			if !tc.want {
+				return
+			}
+			restored, ok := issueEstimate(prepared.Body)
+			if !ok || !reflect.DeepEqual(row(got), restored) || restored["lines"] != int64(160) || restored["files"] != int64(4) {
+				t.Fatalf("job=%v body=%v", got, restored)
+			}
+		})
 	}
 }
 

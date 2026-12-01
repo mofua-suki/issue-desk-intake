@@ -2,15 +2,15 @@
 
 `scripts/publish-public-source.sh` は信頼済みのローカル Git を使い、1対象の検査済み公開木を準備する。Git、Node.js 24以上、生成器の検査環境が必要。生成器の隔離条件と公開前の目視確認は [公開ソースの生成](public-source.md) に従う。公開先の取得と基点の信頼性確認は実行前に行う。準備処理はネットワークへの送信、push、PR作成を行わない。
 
-非公開の登録 JSON は対象IDをキーとし、各値に `source`、`ref`、`publicRepo`、`publicRef` を設定する。`source` は生成器の登録定義から `sha` を除いたもの、`ref` は入力リポジトリの信頼済み基点、`publicRepo` は公開先のローカル Git リポジトリの絶対パス、`publicRef` は照合する公開先の基点である。追加対象も同じ書式で登録する。登録と両基点は運用担当が審査する。任意の `author` に `name` と GitHub の `users.noreply.github.com` メールを指定すると候補の著者に使う。両方を省略する場合は `author` 自体を省略し、著者は Public Source となる。コミッターは常に Public Source である。名前は空白のみ、前後の空白、制御文字、山括弧を含められない。メールはユーザー名または `ID+ユーザー名` 形式に限る。
+非公開の登録 JSON は対象IDをキーとし、各値に `source`、`ref`、`publicRepo`、`publicRef` を設定する。`source` は生成器の登録定義から `sha` を除いたもの、`ref` は入力リポジトリの信頼済み基点、`publicRepo` は公開先のローカル Git リポジトリの絶対パス、`publicRef` は照合する公開先の基点である。登録方式では `paths` にない入力コミットの通常ファイルも、禁止パスや出力先との衝突を除いて自動収録し、公開前検査を行う。任意の `source.exclude` は自動収録から除くパスの配列で、完全一致または末尾 `/` のディレクトリ接頭辞を指定する。`paths` に指定したファイルが入力に存在しない場合は候補から外す。`terms` を指定すると入力コミットの通常ファイルに長い語から一度だけ同時に置換を適用し、`exclude` と禁止パスを除く。`from` は空・重複不可、`to` にどの `from` も含められない。この方式では `paths` は省略または空にできる。`replacements` を指定したファイルには全文置換を適用し、対応表は適用しない。置換後にも対応表の `from` と `reject` が残らないことを検査する。置換後の内容と出力パスに `reject` または `from` が残る場合や、UTF-8 でない内容に `from` がある場合は失敗する。公開版の runner と `host-ssh.json` が両方ある場合、後者の `install-github-actions-runner` 操作内の唯一の64桁16進値を公開版 runner の SHA-256 に更新する。追加対象も同じ書式で登録する。登録と両基点は運用担当が審査する。任意の `author` に `name` と GitHub の `users.noreply.github.com` メールを指定すると候補の著者に使う。両方を省略する場合は `author` 自体を省略し、著者は Public Source となる。コミッターは常に Public Source である。名前は空白のみ、前後の空白、制御文字、山括弧を含められない。メールはユーザー名または `ID+ユーザー名` 形式に限る。
 
 ```json
 {
   "example": {
     "source": {
       "repo": "/private/source",
-      "paths": ["README.md"],
-      "replacements": [],
+      "terms": [{"from": "internal-name", "to": "public-name"}],
+      "exclude": ["private/"],
       "reject": [],
       "ci": "intake",
       "verify": "intake",
@@ -27,7 +27,7 @@
 sh scripts/publish-public-source.sh --target example --registry /private/publish-registry.json --output /private/candidate > /private/prepared.json
 ```
 
-出力は JSON で、`status` が `prepared` なら生成木と公開先に差分がある。`no-diff` は生成・検査した木が公開先と同じことを示す。`skipped` は前回マージ済みの記録と対象・入力SHA・公開設定・生成器版・CI定義版が一致し、手動指定の場合は保存された候補木の識別値も一致したことを示す。`prepared` と `no-diff` では指定先に検査済みの木を残す。これらはマージ済み記録を更新しない。
+出力は JSON で、`status` が `prepared` なら生成木と公開先に差分がある。`no-diff` は生成・検査した木が公開先と同じことを示す。`skipped` は前回マージ済みの記録と対象・入力SHA・公開設定・生成器版・CI定義版が一致し、手動指定の場合は保存された候補木の識別値も一致したことを示す。`prepared` と `no-diff` では指定先に検査済みの木を残す。`prepared` と `no-diff` の `autoAddedCount` は自動収録した件数であり、ファイル名は含まない。これらはマージ済み記録を更新しない。
 
 準備時に候補の全ファイルのパス・内容・実行属性を一時インデックスと照合し、不一致なら失敗する。`prepared` の JSON は送信用ローカルコミットの OID を `commit`、その唯一の親となる固定公開基点の OID を `publicBase` に含む。コミットの木は `generatedTree` と一致する。`no-diff` と `skipped` には `commit` と `publicBase` を含めない。ローカル参照は更新しない。
 
@@ -38,6 +38,23 @@ sh scripts/publish-public-source.sh --target example --registry /private/publish
 ```
 
 `send.mergeMethod` が `merge` の登録では、マージを公開先で照合した後に `stateDir/<対象>.merged.json` を原子的に更新する。次回の準備はこの記録のリポジトリと証拠を照合し、マージコミットが現在のローカル公開基点から到達可能で、その木と二つの親が記録と一致する場合に自動で見送る。記録は実行ユーザー所有のモード0600の通常ファイルとし、リンクや正規化されていない状態ディレクトリのパスは使えない。記録がない場合や証拠が一致しない場合は生成する。手動指定にも候補木を保存できる。公開先と同じ木の場合は `stateDir/<対象>.no-diff.json` に別途記録し、マージ済み記録は更新しない。公開先のローカル参照は準備前に取得・照合する。失敗時は原因を確認し、出力先が残っていれば内容を確認してから別の存在しない出力先で再実行する。候補木や登録には非公開情報が含まれる可能性があるため非公開の場所で管理する。
+
+## 定時準備時の登録修復
+
+定時準備は、登録方式で3方向マージが衝突した場合または公開前検査が失敗した場合、利用可能で無効化されていないAIに秘匿化した入力から公開版を生成させ、通常の生成・検査を再実行する。AIが使えない場合や再検査が失敗した場合は準備を失敗とする。定時準備の機密検査が設定され、成功した場合だけ登録を更新し、同じディレクトリに `.backup-` を含むモード0600の控えを残す。準備出力の `<対象>.registry-update.json` は変更したパス、項目、前後の設定ハッシュと控えのファイル名を記録する。登録と控えは非公開の場所で管理する。
+
+登録を戻すときは定時準備を停止し、実行中の準備がないことを確認する。更新記録の控えのファイル名と対象を確認してから現在の登録を別の非公開ファイルに退避し、控えを登録の元のパスに戻す。所有者とモード0600を確認し、新しい出力先で準備と機密検査を再実行する。登録を戻すと設定ハッシュも戻るため、送信方針との一致を確認する。
+
+## 全文置換の登録の移行
+
+移行する登録を非公開の場所に退避し、入力リポジトリの信頼済みコミット SHA と存在しない出力先を指定する。生成器と同じ検査環境が必要である。
+
+```sh
+cp -p /private/publish-registry.json /private/publish-registry.backup.json
+node scripts/migrate-public-source-terms.cjs --registry /private/publish-registry.json --target example --sha <入力コミットSHA> --output /private/publish-registry.new.json
+```
+
+旧登録と新登録から同じ SHA の公開木を生成・検査し、差分を JSON 行で表示する。`type` は `added`・`deleted`・`changed`、`added`・`removed` は行数で、バイナリの変更は `binary` と表示する。パスが非公開の語を含む場合などは `[非表示]` とする。語の置換として再現できないファイルは除外される。対応表は候補なので、運用者は差分一覧と非公開の登録を確認し、必要なら対応表・除外一覧を調整して新方式で公開候補を再生成・検査する。出力はモード0600の新規ファイルで、元の登録は変更されない。確認後に運用者が登録を置き換える。問題があれば退避した登録を戻して再生成する。登録と退避ファイルは非公開の場所で管理する。
 
 ## 送信前の資格情報照合
 

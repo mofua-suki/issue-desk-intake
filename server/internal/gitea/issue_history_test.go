@@ -211,7 +211,7 @@ func TestIssueHistoryCopyDoesNotBlockOtherRepository(t *testing.T) {
 	}
 }
 
-func TestIssueHistoryUsesIncrementalBoundaryAndFiveMinuteReconciliation(t *testing.T) {
+func TestIssueHistoryUsesIncrementalBoundaryAndPeriodicReconciliation(t *testing.T) {
 	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	queries := []string{}
 	c := fixtureClient(t, func(r *http.Request) (*http.Response, error) {
@@ -224,6 +224,11 @@ func TestIssueHistoryUsesIncrementalBoundaryAndFiveMinuteReconciliation(t *testi
 				t.Fatal(r.URL.String())
 			}
 			return response(200, `[{"number":3,"state":"open"},{"number":1,"state":"closed"}]`), nil
+		case 3:
+			if r.URL.Query().Get("since") == "" {
+				t.Fatal("全件の期限の前に全件取得", r.URL.String())
+			}
+			return response(200, `[]`), nil
 		default:
 			if r.URL.Query().Get("since") != "" {
 				t.Fatal("全件の期限でも差分取得", r.URL.String())
@@ -246,7 +251,12 @@ func TestIssueHistoryUsesIncrementalBoundaryAndFiveMinuteReconciliation(t *testi
 	if fmt.Sprint(second[0]["number"]) != "3" || second[1]["state"] != "open" || second[1]["user"].(map[string]any)["login"] != "owner" || second[2]["state"] != "closed" {
 		t.Fatal(second)
 	}
-	now = now.Add(4 * time.Minute)
+	// 全件の期限（30分）の前は、5分を過ぎても差分で読む。
+	now = now.Add(28 * time.Minute)
+	if _, e = c.Issues(context.Background(), "owner/repo", "all"); e != nil || len(queries) != 3 || !strings.Contains(queries[2], "since=") {
+		t.Fatal(queries, e)
+	}
+	now = now.Add(time.Minute)
 	third, e := c.Issues(context.Background(), "owner/repo", "all")
 	if e != nil || len(third) != 1 || third[0]["state"] != "closed" {
 		t.Fatal(third, e)

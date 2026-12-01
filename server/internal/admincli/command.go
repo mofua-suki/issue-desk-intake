@@ -184,7 +184,7 @@ func registerRelease(ctx context.Context, db *sql.DB, config *startup.Config, in
 		return errors.New("版のJSONを標準入力から読み取れません")
 	}
 	var extra any
-	if decoder.Decode(&extra) != io.EOF {
+	if !errors.Is(decoder.Decode(&extra), io.EOF) {
 		return errors.New("版のJSONに余分な内容があります")
 	}
 	f := &fleet.Service{DB: db, FleetPath: config.FleetPath, AssignmentsPath: config.AssignmentsPath}

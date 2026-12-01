@@ -5,11 +5,16 @@ export interface SessionResponse {
   publicUrl?: string;
 }
 
-interface Provider {
+interface ProviderAvailability {
+  ready?: boolean | null;
+  disabled?: boolean;
+  reason?: string;
+}
+
+interface Provider extends ProviderAvailability {
   id: string;
   name: string;
-  ready?: boolean;
-  reason?: string;
+  byProject?: Record<string, ProviderAvailability>;
 }
 
 interface ProjectSummary {
@@ -25,6 +30,7 @@ export interface GiteaAccount {
 
 export interface MetaResponse {
   providers: Provider[];
+  consultationAntigravity?: Provider;
   projects: ProjectSummary[];
   worker?: boolean;
   workerId?: string;

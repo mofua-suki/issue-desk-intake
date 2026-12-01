@@ -19,6 +19,7 @@ description: Issueの起票・依頼文の作成・TODO保存（汎用API窓口�
 - 受付画面のボタン・入力欄はどれも受付のAPIの呼び出しなので、「画面でしかできない」と言う前に `api/openapi/` の経路を確かめる（利用者だけに許した操作は除く）。
 - 止まった・失敗した Issue は原因を調べて自分で直し、最後まで通す（チャットの変更は chat-instructions.md の直接PRの明示条件に従い、通常は受付へ修正依頼）。途中の進捗の報告はしない（完了か利用者の判断時だけ報告）。目的は利用枠あたりの Issue の処理件数。無駄を削りペースは落とさない。
 - Issueの作成・読み取り・終了・再試行とTODOの保存は、下のスクリプトで受付サービスを通す。GiteaのIssue API・Web画面・`/codex retry` の手書きコメントで直接操作しない。受付が止まっていて使えないときは、別の方法で回り込まず利用者に伝える。
+- 自分が作った相談・Issueが別経路で済んだ、取り下げられた、または不要と分かったら、その回に対象・状態・終了条件を確認する。相談は [手動操作](../issue-desk-admin/refs/manual-operations.md#相談の終了破棄todoへ戻す) のfinish、Issueは [終了手順](../issue-desk-issue-control/refs/close-issue.md) のクローズ依頼を使う。分割は親子と起票済みIssueを照合し、子が起票済み・終了済み・不要になったら親を終える。未起票の不要な子は条件を満たせば個別にfinishでき、親で終える場合は残る未起票の子も終わるため、必要な内容は別の依頼として出し直す。操作後に相談・Issueと起票済みIssueの保持を確認し、`scripts/desk-alerts.ts` または同じ受付API一覧で対象の要対応が解消したか確認する。読取失敗や残存は未確認・未解消として扱う。
 - 依頼文を書く前に `~/.issue-desk/desk create-issue.ts --spec` の「依頼1件の大きさ」を読む。変更対象は1件につき4ファイルが目安で、超えると送信時に警告して相談を続ける。分割禁止を利用者の判断として記す場合は、その判断を支持する発言の原文を「」で引用し、発言日時を添える。資料を圧縮しても入力上限を超えたときの自動分割は、利用者発言に含まれる文字列「分割しない」で停止するため、出典規則と結果が異なる場合がある。件数の数え方と自動分割の制約も同じ節で確認する。
 - 対象は `--project <owner/repo>` で指定する（受付に登録されたプロジェクトだけ）。作業中のリポジトリがissue-desk以外でも同じスクリプトを使う。
 - `--number` はGiteaのIssue番号。利用者への報告は受付の共通番号（`desk`）で行う。
@@ -82,13 +83,13 @@ description: Issueの起票・依頼文の作成・TODO保存（汎用API窓口�
 2. 照合して書き直した本文を、点検警告の確認・修正後に送る。
 
 ```
-~/.issue-desk/desk create-issue.ts --project <owner/repo> --tier light|standard|heavy --provider codex|claude --consultation-provider codex|claude --file <依頼.md>
+~/.issue-desk/desk create-issue.ts --project <owner/repo> --tier light|standard|heavy --provider codex|claude|antigravity --consultation-provider codex|claude --file <依頼.md>
 ~/.issue-desk/desk create-issue.ts --draft <下書きID> --text "<受付AIの質問への回答>"
 ~/.issue-desk/desk create-issue.ts --draft <下書きID> --submit
 ~/.issue-desk/desk create-issue.ts --check <下書きID>
 ```
 
-- `--provider` は実装の実行先。利用者がClaudeを指示したときだけ `claude` にし、指示が無ければ `codex` を指定する（利用者に確認しない。省略時もcodex。新しい依頼にだけ付け、`--draft` とは同時に付けない）。
+- `--provider` は実装の実行先。利用者がClaudeまたはAntigravityを明示したときは、それぞれ `claude` または `antigravity` にし、指示が無ければ `codex` を指定する（利用者に確認しない。省略時もcodex。新しい依頼にだけ付け、`--draft` とは同時に付けない）。
 - `--priority high|normal` は利用者が明示したときに付ける（`high` は「割り込み」: 実行中の作業を中断せず、AIの判定や通常依頼／フォローアップの区分より先に着手する。以前の「優先」と同じ値。新しい依頼にだけ。省略すると自動）。
 - `high` は、エージェントの判断による割り込みの条件（パイプラインを止めている・止めかけている問題の修正、利用枠・時間の大きな無駄を止める対策、利用者が急ぎと言ったもの、先に入らないと後続の依頼が進まない土台）に当てはまると判断したときも自分で付けてよい。普通の機能追加・フォローアップ・資料の整理には付けない。
 - `high` には `--priority-reason "<理由>"`（1〜500文字）を必ず添える。受付が記録して画面に出す。同じプロジェクトで待っている割り込みの件数では断られない。
@@ -138,7 +139,7 @@ description: Issueの起票・依頼文の作成・TODO保存（汎用API窓口�
 - 相談の1発言は8000文字、会話全体は80000文字、分割案は25件まで。
 - 出典規則（本文・分割判断・heavyReason）: 「## 利用者の判断と根拠」に判断・根拠の事実（確認済み／推定）・確認コード／資料を記す。該当判断を支持する利用者発言の原文引用（「」付き）と日時がある場合だけ「利用者の判断」「利用者の指定」。他は「依頼者の指定」、根拠は「依頼文（依頼者のAI）」。無関係な引用、否定された指定（「分けるなとか言わない」）、過去事例・規則説明は裏付けにしない。
 - 受付AI: 「利用者の判断と根拠」・assumptionsをコード・資料と照合し basisConflicts: [{fact, reason, kind, resolution}] に返す。節なし・食い違いなしは[]。未確認を食い違いと扱わない。requester_fact・user_decision・不明・混在とも、依頼者のAIが同じ相談へ訂正と進め方を返信して再照合する（利用者の再判断を待たない。進め方が破壊的な操作・取り返しのつかない操作・新しい権限・上限超えの再試行に当たるときだけ利用者へ聞く）。resolutionは訂正を反映済みの食い違いだけ解決内容（保存・確定可）、他はnullで保留。
-- 実装先は利用者の明示Claude指定時だけ claude、他は codex（確認不要。create-issue.ts の --provider 省略時も codex）。
+- 実装先は利用者がClaudeまたはAntigravityを明示したとき、それぞれ claude または antigravity を指定し、指定がなければ codex（確認不要。create-issue.ts の --provider 省略時も codex）。
 - 細部は「細部は受付AIが決めてよい（利用者の判断は不要）」と任せる範囲を明記。決定済みの方針・値と判断が要る未決事項を分ける。
 - 目的・背景の根拠（Issue番号・数字・ログ行等）を付け、共通番号とGitea番号を区別。
 - 資料・対象ファイルは該当節・行範囲で名指し。探させず重複なく伝える。固定版に無いファイルは未確認として版・パスを報告。複数リポジトリは別依頼。

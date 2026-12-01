@@ -65,7 +65,7 @@ fs.readlinkSync = function(p, ...args) {
   };
   const cleanup = (extra = {}) => {
     const script =
-      '. "$SCRIPT"; say() { printf "%s\\n" "$*"; }; rc_cleanup; printf "return=%s\\n" "$?"';
+      'if [ -n "${SINGLE_SCRIPT:-}" ]; then . "$SINGLE_SCRIPT"; fi; . "$SCRIPT"; say() { printf "%s\\n" "$*"; }; rc_cleanup; printf "return=%s\\n" "$?"';
     const r = spawnSync('sh', ['-c', script], {
       encoding: 'utf8',
       env: {
@@ -92,6 +92,7 @@ test('rc-cleanup: keep names links active and new directories', (t) => {
     'polling-kit',
     'demo-image-culling',
     'sample-scraper',
+    'strategy-officer',
     'active',
     'new',
   ];
@@ -105,6 +106,31 @@ test('rc-cleanup: keep names links active and new directories', (t) => {
   ]);
   for (const n of [...retained, 'link'])
     assert.ok(fs.existsSync(path.join(f.rc, n)), n);
+});
+
+test('rc-cleanup: keeps update-remote-control-single defaults and strategy-officer', (t) => {
+  const f = fixture(t);
+  const protectedNames = [
+    'issue-desk-intake',
+    'issue-desk-worker',
+    'demo-image-generator',
+    'image-review-client',
+    'second-opinion',
+    'strategy-officer',
+  ];
+  for (const name of [...protectedNames, 'old-temp']) {
+    f.old(f.clone(name));
+  }
+  const lines = f.cleanup({
+    SINGLE_SCRIPT: path.resolve('deploy/nas/update-remote-control-single.sh'),
+  });
+  for (const name of protectedNames) {
+    assert.ok(fs.existsSync(path.join(f.rc, name)), name);
+  }
+  assert.equal(fs.existsSync(path.join(f.rc, 'old-temp')), false);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /old-temp: 削除しました/);
+  assert.equal(lines[1], 'return=0');
 });
 
 test('rc-cleanup: unsafe changes local branches and fetch failure', (t) => {
