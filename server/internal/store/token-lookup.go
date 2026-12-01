@@ -11,6 +11,7 @@ import (
 func (s *SQLite) TokenByID(ctx context.Context, id string) (auth.Token, bool, error) {
 	return s.tokenWhere(ctx, `SELECT t.id,t.name,CASE WHEN g.token_id IS NULL THEN 0 ELSE 1 END FROM api_tokens t LEFT JOIN api_token_grants g ON t.id=g.token_id WHERE t.id=?`, id)
 }
+
 func (s *SQLite) TokenNames(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT name FROM api_tokens ORDER BY name")
 	if err != nil {

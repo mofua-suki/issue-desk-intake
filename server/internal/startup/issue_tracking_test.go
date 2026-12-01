@@ -192,7 +192,71 @@ func TestIssueTrackingLifecycle(t *testing.T) {
 		t.Fatal(ledger)
 	}
 	t.Run("persistent_stop_and_restart", trackingPersistentStopAndRestart)
+	t.Run("unchanged_final_is_not_reread", trackingUnchangedFinalIsNotReread)
 	t.Run("wait_limit_and_recovery", trackingWaitLimitAndRecovery)
+	t.Run("notice_failure_defers_rest", trackingNoticeFailureDefersRest)
+}
+
+// 1件の通知の配信に失敗したら、その周期の残りは送らずに未配信のまま次の周期へ回し、次の周期で全件を送る。
+// 通知先が断っている間に残り全件を1件ずつ送り続け、1周に数千回の送信と1時間超の待ちがかかっていた。
+func trackingNoticeFailureDefersRest(t *testing.T) {
+	ctx := t.Context()
+	a := reviewNotesApp(t)
+	now := time.Now().UTC()
+	store, err := jobs.New(a.DB, jobs.Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range []int{91, 92, 93} {
+		if _, err = a.DB.ExecContext(ctx, `INSERT INTO jobs(repo,issue,title,status,hold_reason,result,updated_at) VALUES('owner/repo',$1,'質問','held','question','{"questions":["確認事項"]}',$2)`, issue, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := &operations.Service{PostgreSQL: a.DB, DB: a.SQLite.DB(), Now: func() time.Time { return now }, Repositories: func() ([]string, error) { return []string{"owner/repo"}, nil }}
+	calls, failing := 0, true
+	tracker := &operations.IssueTracking{Service: service, List: store.List, ReadJob: store.ByIssue,
+		Detail: func(context.Context, string, int64) (map[string]any, error) {
+			return map[string]any{"requiresUser": true, "nextAction": "利用者の判断を確認する"}, nil
+		}, Pull: func(context.Context, string, int64) (map[string]any, error) {
+			return nil, errors.New("unexpected PR read")
+		},
+		Notify: func(context.Context, map[string]any) (map[string]any, error) {
+			calls++
+			if failing {
+				return map[string]any{"sent": 0, "failed": 1, "subscriptions": 1}, nil
+			}
+			return map[string]any{"sent": 1, "failed": 0, "subscriptions": 1}, nil
+		}}
+	pending := func() int {
+		var n int
+		if err := a.DB.QueryRowContext(ctx, `SELECT count(*) FROM settings WHERE key LIKE 'issue-tracking:%' AND COALESCE((value->>'pending')::boolean,false)`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err = tracker.Reconcile(ctx); err == nil || !strings.Contains(err.Error(), "残り2件") || calls != 1 || pending() != 3 {
+		t.Fatalf("err=%v calls=%d pending=%d", err, calls, pending())
+	}
+	failing = false
+	if err = tracker.Reconcile(ctx); err != nil || calls != 4 || pending() != 0 {
+		t.Fatalf("err=%v calls=%d pending=%d", err, calls, pending())
+	}
+	if err = tracker.Reconcile(ctx); err != nil || calls != 4 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+	// 一部の端末だけが断るとき（送信1・失敗1）は回さず、全件を送る。
+	for _, issue := range []int{94, 95} {
+		if _, err = a.DB.ExecContext(ctx, `INSERT INTO jobs(repo,issue,title,status,hold_reason,result,updated_at) VALUES('owner/repo',$1,'質問','held','question','{"questions":["確認事項"]}',$2)`, issue, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracker.Notify = func(ctx context.Context, notice map[string]any) (map[string]any, error) {
+		calls++
+		return map[string]any{"sent": 1, "failed": 1, "subscriptions": 2}, nil
+	}
+	if err = tracker.Reconcile(ctx); err == nil || strings.Contains(err.Error(), "次の周期へ回しました") || calls != 6 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
 }
 
 func trackingWaitLimitAndRecovery(t *testing.T) {
@@ -356,5 +420,67 @@ func trackingPersistentStopAndRestart(t *testing.T) {
 	}
 	if err = tracker().Reconcile(ctx); err != nil || sends != 2 {
 		t.Fatal(err, sends)
+	}
+}
+
+// マージを確認したマージ済みの仕事は、仕事の行が変わらず、通知も済み、停止指示も無ければ、PRを読み直さない。
+// 数千件のマージ済みを毎周期読み直すと周期が終わらず、同じ周期の有事の判定まで止まっていた。終了済みは
+// Issueの再オープンや終了理由の保存し直しが仕事の行と別に起きるので、毎回読み直す。
+func trackingUnchangedFinalIsNotReread(t *testing.T) {
+	ctx := t.Context()
+	a := reviewNotesApp(t)
+	db := a.DB
+	now := time.Now().UTC()
+	store, err := jobs.New(db, jobs.Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.Repeat("a", 40)
+	var merged int64
+	if err = db.QueryRowContext(ctx, `INSERT INTO jobs(repo,issue,title,status,lease_host,pr,head_sha,branch) VALUES('owner/repo',1,'マージ済み','merged','worker',9,$1,'work') RETURNING id`, head).Scan(&merged); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `INSERT INTO jobs(repo,issue,title,status) VALUES('owner/repo',2,'終了済み','closed')`); err != nil {
+		t.Fatal(err)
+	}
+	pulls, details, targets := 0, 0, 0
+	service := &operations.Service{PostgreSQL: db, Now: func() time.Time { return now }, Repositories: func() ([]string, error) { return []string{"owner/repo"}, nil }}
+	tracker := &operations.IssueTracking{Service: service, List: store.List, ReadJob: store.ByIssue,
+		Detail: func(context.Context, string, int64) (map[string]any, error) {
+			details++
+			return map[string]any{"state": "closed", "closeReason": map[string]any{"reason": "voluntary", "source": "manual"}}, nil
+		},
+		ReadTarget: func(context.Context, string, int64) (map[string]any, error) {
+			targets++
+			return map[string]any{"stopped": false}, nil
+		},
+		PendingStop: func(ctx context.Context, j *jobs.Job) (bool, error) {
+			var pending bool
+			e := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_commands WHERE repo=$1 AND issue=$2 AND target_host=$3 AND kind='stop' AND status IN ('queued','acked'))`, j.Repo, j.Issue, *j.LeaseHost).Scan(&pending)
+			return pending, e
+		},
+		Pull: func(context.Context, string, int64) (map[string]any, error) {
+			pulls++
+			// マージ後に作業枝を消したPRの形（Gitea は head.ref を refs/pull/<番号>/head にし、枝名は label に残す）。
+			return map[string]any{"number": float64(9), "merged": true, "merge_commit_sha": strings.Repeat("b", 40), "head": map[string]any{"sha": head, "ref": "refs/pull/9/head", "label": "work", "repo": map[string]any{"full_name": "owner/repo"}}, "base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "owner/repo", "default_branch": "main"}}}, nil
+		},
+		// 通知の配信が失敗し続けても、通常の完了は通知の対象でないので読み飛ばしは効く。
+		Notify: func(context.Context, map[string]any) (map[string]any, error) {
+			return map[string]any{"sent": 0, "failed": 1, "subscriptions": 1}, nil
+		},
+	}
+	if err = tracker.Reconcile(ctx); err != nil || pulls != 1 || targets != 1 || details != 1 {
+		t.Fatal(err, pulls, targets, details)
+	}
+	// マージを確認したマージ済みは、Issue（停止の確認）もPRも読み直さない。終了済みは読み直す。
+	if err = tracker.Reconcile(ctx); err != nil || pulls != 1 || targets != 1 || details != 2 {
+		t.Fatalf("err=%v pulls=%d targets=%d details=%d", err, pulls, targets, details)
+	}
+	// 仕事の行が変わったら読み直す。
+	if _, err = db.ExecContext(ctx, `UPDATE jobs SET updated_at=updated_at + interval '1 second' WHERE id=$1`, merged); err != nil {
+		t.Fatal(err)
+	}
+	if err = tracker.Reconcile(ctx); err != nil || pulls != 2 || targets != 2 {
+		t.Fatal(err, pulls, targets, details)
 	}
 }

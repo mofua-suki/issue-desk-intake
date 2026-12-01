@@ -225,9 +225,9 @@
             },
           'ConsultationBudgetStats':
             {
-              'type': 'object',
+              'type': ['object', 'null'],
               'required': ['before', 'after', 'reason'],
-              'description': '下書きの停止・続行履歴を操作時刻で前後の期間ごとに集計。project指定で絞る。読取失敗は両期間nullと理由を返し、他の表は継続。',
+              'description': '下書きの停止・続行履歴を操作時刻で前後の期間ごとに集計。project指定で絞る。読取失敗時はconsultationBudgetがnullとなり、応答全体のunavailableに理由が入る。',
               'properties':
                 {
                   'before':
@@ -318,7 +318,7 @@
                       'type': ['string', 'null'],
                       'maxLength': 80,
                       'pattern': "^[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)*(?![\\s\\S])",
-                      'description': 'draft_formatだけの欄名。配列の添字・値・本文は含めない。それ以外はnull。',
+                      'description': 'draft_formatは直した欄名（配列の添字・値・本文は含めない）。execution_planは直しを求めた検査の符号で、planInvalid（計画の形式）・planMissing（計画なし）・acceptanceCoverage（受入条件の網羅）・splitChildren（分割案との対応）・fixedTestMissing（変更範囲があるのに固定テストなし）・suiteClass（固定テストの種別）・inputNotDelivered（必要資料の未配信）・capability（実行先の能力）のどれか。旧行とほかの種類はnull。',
                     },
                   'rows': { 'type': 'integer', 'minimum': 1 },
                   'weighted': { '$ref': '#/components/schemas/UsageDraftWeighted' },

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"time"
 
+	"issue-desk-intake/server/internal/appsql"
 	"issue-desk-intake/server/internal/auth"
 )
 
@@ -30,6 +31,40 @@ func (s *SQLite) AddPCToken(ctx context.Context, token PCTokenRecord) (bool, err
 	}
 	count, err := result.RowsAffected()
 	return count == 1, err
+}
+
+// ReplacePCToken revokes the token issued under token.Name, if any, and issues token
+// in one transaction, carrying the old delegation over. A failure leaves the old
+// token and its delegation as they were.
+func (s *SQLite) ReplacePCToken(ctx context.Context, token PCTokenRecord) error {
+	if !pcNamePattern.MatchString(token.Name) {
+		return ErrInvalidPCName
+	}
+	return appsql.Within(ctx, s.db.transactions, nil, func(tx appsql.Tx) error {
+		db := &applicationDB{dialect: s.db.dialect, runner: tx}
+		var oldID string
+		var delegated int
+		err := db.QueryRowContext(ctx, "SELECT t.id,CASE WHEN g.token_id IS NULL THEN 0 ELSE 1 END FROM api_tokens t LEFT JOIN api_token_grants g ON t.id=g.token_id WHERE t.name=?", token.Name).Scan(&oldID, &delegated)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if oldID != "" {
+			if _, err = db.ExecContext(ctx, "DELETE FROM api_token_grants WHERE token_id=?", oldID); err != nil {
+				return err
+			}
+			if _, err = db.ExecContext(ctx, "DELETE FROM api_tokens WHERE id=?", oldID); err != nil {
+				return err
+			}
+		}
+		at := token.IssuedAt.UTC().Format(time.RFC3339Nano)
+		if _, err = db.ExecContext(ctx, "INSERT INTO api_tokens(id,name,hash,issued_at) VALUES(?,?,?,?)", token.ID, token.Name, token.Hash, at); err != nil {
+			return err
+		}
+		if delegated == 1 {
+			_, err = db.ExecContext(ctx, "INSERT INTO api_token_grants(token_id,granted_at) VALUES(?,?)", token.ID, at)
+		}
+		return err
+	})
 }
 
 func (s *SQLite) PCToken(ctx context.Context, hash string) (auth.Token, bool, error) {

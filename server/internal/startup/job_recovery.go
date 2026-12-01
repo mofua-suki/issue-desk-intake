@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"issue-desk-intake/server/internal/fleet"
+	"issue-desk-intake/server/internal/issueapi"
 	"issue-desk-intake/server/internal/jobs"
 	"issue-desk-intake/server/internal/operations"
 )
@@ -34,7 +35,7 @@ func jobRecoveryPolicy(source *operations.Service, config map[string]any) (*oper
 	if run < 1 || review < 1 || usage < 1 {
 		return nil, errors.New("自動復旧の上限が未確認です。既定値へ切り替えません")
 	}
-	return &operations.JobRecovery{Service: source, MinAge: time.Minute, Limit: 3, RunLimit: int64(run), ReviewLimit: int64(review), UsageLimit: usage, UsageWeights: fleet.Object(config["usageWeights"])}, nil
+	return &operations.JobRecovery{Service: source, MinAge: time.Minute, Limit: 3, RunLimit: int64(run), ReviewLimit: int64(review), UsageLimit: usage, UsageWeights: fleet.Object(config["usageWeights"]), SkipObserved: true}, nil
 }
 
 func (a *App) jobRecoveryActions() (*operations.RecoveryActions, error) {
@@ -73,7 +74,30 @@ func (a *App) recoverJobs(ctx context.Context) error {
 	r := actions.Recovery
 	resolver := &operations.PrerequisiteResolver{Service: r.Service, Store: a.Jobs, Control: jobs.ControlOptions{RunLimit: r.RunLimit, UsageLimit: r.UsageLimit, UsageWeights: r.UsageWeights}}
 	merged := &operations.MergedPredecessorResolver{Service: r.Service}
-	return runRecoveryCycle(ctx, func(ctx context.Context) error { return errors.Join(resolver.Resolve(ctx), merged.Resolve(ctx)) }, r.Candidates, boundedRecoveryAct(r, actions.Act))
+	remaining := r.Limit
+	return runRecoveryCycle(ctx, func(ctx context.Context) error {
+		first, second := resolver.Resolve(ctx), merged.Resolve(ctx)
+		count, err := actions.RecheckStoppedWorkCount(ctx)
+		remaining -= count
+		return errors.Join(first, second, err)
+	}, func(ctx context.Context) ([]operations.RecoveryCandidate, error) {
+		if remaining <= 0 {
+			return nil, nil
+		}
+		candidates, err := r.Candidates(ctx)
+		if len(candidates) > remaining {
+			candidates = candidates[:remaining]
+		}
+		return candidates, err
+	}, boundedRecoveryAct(r, actions.Act))
+}
+
+func (a *App) observeStoppedWork(ctx context.Context) error {
+	service, err := a.Operations()
+	if err != nil {
+		return err
+	}
+	return (&operations.StoppedWork{Service: service, Issues: a.Gitea.Issues, Job: a.Jobs.ByIssue, Coordination: issueapi.IsCoordination}).Observe(ctx)
 }
 
 func runRecoveryCycle(ctx context.Context, resolve func(context.Context) error, candidates func(context.Context) ([]operations.RecoveryCandidate, error), act func(context.Context, operations.RecoveryCandidate) (operations.RecoveryResult, error)) error {

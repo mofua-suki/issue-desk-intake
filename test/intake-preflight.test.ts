@@ -126,6 +126,66 @@ test('依頼の一覧が複数ページでも全ページを読み、途中失�
   assert.equal(failed.rows.filter((row) => row.kind === '依頼').length, 0);
 });
 
+test('起票前照合は依頼一覧の完全性を確認してから候補を判定する', async (t) => {
+  const firstPage = Array.from({ length: 100 }, (_, i) => issue(i + 1));
+  const last = { ...issue(101), body: '対象の修正内容' };
+  const cases = [
+    {
+      name: '安定した一覧の末尾に重複候補',
+      total: 101,
+      issues: [last],
+      found: true,
+    },
+    { name: '先頭の依頼が閉じて件数が変動', total: 100, issues: [] },
+    { name: '前ページとの重複', total: 101, issues: [firstPage[99]] },
+    { name: '末尾ページの件数が不足', total: 101, issues: [] },
+    {
+      name: '末尾ページがHTTP 503',
+      error: Object.assign(Error(), { status: 503 }),
+    },
+  ];
+  for (const { name, total, issues, found, error } of cases) {
+    await t.test(name, async () => {
+      const warnings = [];
+      const pages = [];
+      const warningTypes = await consultationPreflight({
+        text: '対象の修正内容を調べる。関連資料は `scripts/create-issue.ts`。',
+        project: 'owner/repo',
+        call: async (_method, route) => {
+          const url = new URL(route, 'http://local');
+          if (url.pathname === '/api/issues/search') {
+            const page = Number(url.searchParams.get('page'));
+            pages.push(page);
+            if (page === 1)
+              return { total: 101, issues: firstPage, hasMore: true };
+            if (error) throw error;
+            return { total, issues, hasMore: false };
+          }
+          if (url.pathname === '/api/issue') {
+            const number = Number(url.searchParams.get('number'));
+            return number === last.number ? last : issue(number);
+          }
+          return emptyOtherLists(route);
+        },
+        warn: (line) => warnings.push(line),
+      });
+      assert.deepEqual(pages, [1, 2]);
+      assert.deepEqual(warningTypes, [
+        'reference_scope',
+        found ? 'duplicate_candidate' : 'duplicate_unavailable',
+      ]);
+      if (found)
+        assert.ok(warnings.some((line) => line.includes('依頼: 依頼 101')));
+      else assert.ok(warnings.some((line) => line.includes('候補照合不能')));
+      assert.ok(
+        !warnings.some((line) =>
+          line.includes('重複候補は見つかりませんでした'),
+        ),
+      );
+    });
+  }
+});
+
 test('依頼の空の継続ページや不正な応答は候補なしと判定しない', async () => {
   for (const response of [
     { total: 1, issues: [], hasMore: true },

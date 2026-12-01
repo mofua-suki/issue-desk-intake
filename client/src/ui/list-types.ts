@@ -25,6 +25,7 @@ export interface RequestRow extends importAlertDetail {
   generation?: number;
   nextActor?: string;
   nextAction?: string;
+  recheckAt?: string;
   attentionClass?: 'decision' | 'handoff';
   attentionMembers?: RequestRow[];
   permissionApproval?: { head?: string; unavailable?: string };
@@ -128,6 +129,7 @@ export interface WorkState {
   reason: string;
   nextActor: string;
   nextAction: string;
+  recheckAt?: string;
   waitCondition?: string;
   resumeBy?: string;
 }

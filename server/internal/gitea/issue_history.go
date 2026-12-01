@@ -17,7 +17,11 @@ import (
 )
 
 // 全履歴だけを共有し、開閉などで絞った取得は混ぜない。
-// 旧shared/src/gitea-issues.tsと同じく5分全件・その間は1秒重なる差分。
+// 全件の読み直しは issueHistoryFullInterval ごと、その間は1秒重なる差分（since）で読む。
+// 全件で分かるのはIssueの削除と差分の取りこぼしだけで、受付はIssueを削除しない。旧実装と同じ5分では、
+// 全件の読取が受付のGitea読取の約86%（毎時約1.3GB）を占めていた。
+const issueHistoryFullInterval = 30 * time.Minute
+
 type issueHistory struct {
 	mu    sync.Mutex
 	repos map[string]*issueSnapshot
@@ -267,7 +271,7 @@ func (c *Client) issueHistorySelected(ctx context.Context, repo, base string, ma
 	pending := &issueRead{done: make(chan struct{})}
 	state.pending = pending
 	started := h.now()
-	full := state.rows == nil || started.Before(state.fullAt) || started.Sub(state.fullAt) >= 5*time.Minute
+	full := state.rows == nil || started.Before(state.fullAt) || started.Sub(state.fullAt) >= issueHistoryFullInterval
 	since := state.since
 	h.mu.Unlock()
 	route := base + "/issues?type=issues&state=all"

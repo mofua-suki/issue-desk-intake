@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"regexp"
@@ -26,9 +27,47 @@ func safe(value any, max int) bool {
 
 var untilPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$`)
 
+var disableProviders = []string{"codex", "claude", "antigravity"}
+
+func validDisableProvider(provider string) bool {
+	return provider == "codex" || provider == "claude" || provider == "antigravity"
+}
+
+func providerReady(ready []map[string]any, provider string) bool {
+	for _, r := range ready {
+		if r["id"] == provider && r["ready"] == true {
+			return true
+		}
+	}
+	return false
+}
+
+// ActiveDisableEntry reports whether a stored providerDisable row is active at now.
+func ActiveDisableEntry(raw []byte, expires sql.NullTime, now time.Time) (map[string]any, bool) {
+	var entry map[string]any
+	if json.Unmarshal(raw, &entry) != nil || !activeEntry(entry, expires, now) {
+		return nil, false
+	}
+	return entry, true
+}
+
+func txActiveDisable(ctx context.Context, tx *sql.Tx, provider string, now time.Time) (bool, error) {
+	var raw []byte
+	var expires sql.NullTime
+	err := tx.QueryRowContext(ctx, "SELECT value,expires_at FROM settings WHERE key=$1", "providerDisable."+provider).Scan(&raw, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, active := ActiveDisableEntry(raw, expires, now)
+	return active, nil
+}
+
 func ValidateDisable(provider string, data map[string]any, by string, now time.Time) (map[string]any, error) {
-	if provider != "codex" && provider != "claude" {
-		return nil, contract.NewProblem(400, "無効にできる実行先は codex・claude です。", "")
+	if !validDisableProvider(provider) {
+		return nil, contract.NewProblem(400, "無効にできる実行先は codex・claude・antigravity です。", "")
 	}
 	if !safe(by, 100) {
 		return nil, contract.NewProblem(400, "設定者は制御文字を含まない100文字以内にしてください。", "")
@@ -71,7 +110,7 @@ func (s *Service) now() time.Time {
 }
 func (s *Service) Disables(ctx context.Context, ready []map[string]any) (map[string]any, error) {
 	out := []any{}
-	for _, p := range []string{"codex", "claude"} {
+	for _, p := range disableProviders {
 		entry, e := s.active(ctx, p)
 		if e != nil {
 			return nil, e
@@ -96,6 +135,12 @@ func (s *Service) Disables(ctx context.Context, ready []map[string]any) (map[str
 		}
 		providers = append(providers, found)
 	}
+	for _, item := range ready {
+		if item["id"] == "antigravity" {
+			providers = append(providers, item)
+			break
+		}
+	}
 	return map[string]any{"disables": out, "providers": providers, "maxDays": 7, "defaultUntil": contract.ISO(now.Add(24 * time.Hour)), "maxUntil": contract.ISO(now.Add(7 * 24 * time.Hour))}, nil
 }
 func (s *Service) SetDisable(ctx context.Context, p string, data map[string]any, by string, ready []map[string]any) (map[string]any, error) {
@@ -103,18 +148,18 @@ func (s *Service) SetDisable(ctx context.Context, p string, data map[string]any,
 	if e != nil {
 		return nil, e
 	}
-	other := "codex"
-	if p == other {
-		other = "claude"
-	}
-	available := false
-	for _, r := range ready {
-		if r["id"] == other && r["ready"] == true {
-			available = true
+	if p == "antigravity" {
+		if !providerReady(ready, "codex") && !providerReady(ready, "claude") {
+			return nil, contract.NewProblem(400, "codex・claude の準備ができていません。", "")
 		}
-	}
-	if !available {
-		return nil, contract.NewProblem(400, other+" の準備ができていません。", "")
+	} else {
+		other := "codex"
+		if p == other {
+			other = "claude"
+		}
+		if !providerReady(ready, other) {
+			return nil, contract.NewProblem(400, other+" の準備ができていません。", "")
+		}
 	}
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -125,15 +170,35 @@ func (s *Service) SetDisable(ctx context.Context, p string, data map[string]any,
 		return nil, e
 	}
 
-	var otherRaw []byte
-	var otherExpires sql.NullTime
-	e = tx.QueryRowContext(ctx, "SELECT value,expires_at FROM settings WHERE key=$1", "providerDisable."+other).Scan(&otherRaw, &otherExpires)
-	if e != nil && e != sql.ErrNoRows {
-		return nil, e
-	}
-	if e == nil {
-		var otherEntry map[string]any
-		if json.Unmarshal(otherRaw, &otherEntry) == nil && activeEntry(otherEntry, otherExpires, s.now()) {
+	if p == "antigravity" {
+		codexDisabled, err := txActiveDisable(ctx, tx, "codex", s.now())
+		if err != nil {
+			return nil, err
+		}
+		claudeDisabled, err := txActiveDisable(ctx, tx, "claude", s.now())
+		if err != nil {
+			return nil, err
+		}
+		if codexDisabled && claudeDisabled {
+			return nil, contract.NewProblem(400, "Codex・Claude がともに無効のため、Antigravity を無効にはできません。先に取り消してください。", "")
+		}
+		fallback := "codex"
+		if codexDisabled {
+			fallback = "claude"
+		}
+		if !providerReady(ready, fallback) {
+			return nil, contract.NewProblem(400, fallback+" の準備ができていません。", "")
+		}
+	} else {
+		other := "codex"
+		if p == other {
+			other = "claude"
+		}
+		blocked, err := txActiveDisable(ctx, tx, other, s.now())
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
 			return nil, contract.NewProblem(400, "Codex と Claude を同時に無効にはできません。先にもう一方を取り消してください。", "")
 		}
 	}
@@ -176,8 +241,8 @@ func activeEntry(entry map[string]any, expires sql.NullTime, now time.Time) bool
 }
 
 func (s *Service) CancelDisable(ctx context.Context, provider string) (bool, error) {
-	if provider != "codex" && provider != "claude" {
-		return false, contract.NewProblem(400, "無効にできる実行先は codex・claude です。", "")
+	if !validDisableProvider(provider) {
+		return false, contract.NewProblem(400, "無効にできる実行先は codex・claude・antigravity です。", "")
 	}
 	entry, e := s.active(ctx, provider)
 	if e != nil || entry == nil {

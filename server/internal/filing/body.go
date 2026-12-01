@@ -316,6 +316,11 @@ func Prepare(ctx context.Context, c BuildConfig, d Record) (Prepared, error) {
 	job := jobs.NewJob{Repo: repo, Title: title(d), Kind: "normal", Priority: priority, Scope: paths, ScopeSource: source, Provider: &provider, View: map[string]any{"workType": normalizedWork(d["workType"]), "draft": d["id"]}}
 	dependencies := jobDependencies(repo, fields)
 	job.View["dependsOnIssues"] = dependencies
+	// 本文の「見込みの大きさ」と同じ値をジョブにも残す。統計（見込みと実績の比較）はジョブの estimate を読み、
+	// 本文から読み戻すのは復旧の経路（JobFromIssue）だけのため。
+	if lines, files, ok := estimate(d["estimate"]); ok {
+		job.View["estimate"] = Record{"lines": lines, "files": files}
+	}
 	if tier != nil {
 		level := fleet.Text(tier["level"])
 		job.Tier = &level
@@ -418,8 +423,9 @@ func referenceSections(c BuildConfig, d Record, reference string) []string {
 // settingsMarker returns the settings recorded in the issue marker and the job priority.
 func settingsMarker(d Record, provider string, tier Record) (Record, int) {
 	markerValue := Record{"provider": provider}
-	if d["consultationProvider"] == "claude" {
-		markerValue["consultationProvider"] = "claude"
+	switch consultationProvider := fleet.Text(d["consultationProvider"]); consultationProvider {
+	case "claude", "antigravity":
+		markerValue["consultationProvider"] = consultationProvider
 	}
 	priority := 0
 	if d["priority"] == "high" || d["priority"] == "normal" {

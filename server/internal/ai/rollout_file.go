@@ -60,7 +60,7 @@ func readRolloutLine(reader *bufio.Reader) ([]byte, error) {
 			return nil, errRolloutLineTooLarge
 		}
 		line = append(line, part...)
-		if err != bufio.ErrBufferFull {
+		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line, err
 		}
 	}
@@ -73,20 +73,20 @@ func scanRollout(reader io.Reader, visit func(map[string]any) bool) bool {
 	lines := bufio.NewReader(reader)
 	for {
 		line, err := readRolloutLine(lines)
-		if err == io.EOF && len(line) == 0 {
+		if errors.Is(err, io.EOF) && len(line) == 0 {
 			return true
 		}
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return false
 		}
 		d := json.NewDecoder(bytes.NewReader(line))
 		d.UseNumber()
 		var row map[string]any
 		var extra any
-		if d.Decode(&row) != nil || row == nil || d.Decode(&extra) != io.EOF || !visit(row) {
+		if d.Decode(&row) != nil || row == nil || !errors.Is(d.Decode(&extra), io.EOF) || !visit(row) {
 			return false
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return true
 		}
 	}

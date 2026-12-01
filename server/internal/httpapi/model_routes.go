@@ -105,8 +105,8 @@ func (s *WorkerRoutes) providerDisableAction(r *http.Request, service *models.Se
 			parts := strings.Split(strings.TrimPrefix(path, "/api/provider-disables/"), "/")
 			if len(parts) > 2 || (len(parts) == 2 && parts[1] != "cancel") {
 				err = contract.NewProblem(404, "経路が見つかりません。", "")
-			} else if parts[0] != "codex" && parts[0] != "claude" {
-				err = contract.NewProblem(400, "無効にできる実行先は codex・claude です。", "")
+			} else if parts[0] != "codex" && parts[0] != "claude" && parts[0] != "antigravity" {
+				err = contract.NewProblem(400, "無効にできる実行先は codex・claude・antigravity です。", "")
 			} else if err = workerMethod(r, "POST"); err == nil {
 				var body map[string]any
 				body, err = workerBody(r)

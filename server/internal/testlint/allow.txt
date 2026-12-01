@@ -7,6 +7,7 @@ server/internal/attachments/sql_guard_test.go|(ファイル単位: テスト名�
 server/internal/attachments/sql_guard_test.go|(ファイル単位: テスト名を特定不可)|b:go/parser	SQLの安全性と永続化の制約を守る検査
 server/internal/attachments/sql_guard_test.go|TestAttachmentSQLHasNoDialectSpecificOrDestructiveSyntax|a:製品ファイルの文字列照合	SQLの安全性と永続化の制約を守る検査
 server/internal/consultationai/usage_detail_test.go|TestConsultationUsageSavedAndReloaded|a:製品ファイルの文字列照合	利用量の保存と再読込を検証する
+server/internal/fleet/native_tests_test.go|TestAlarmChecklistNativeAssignmentAndCommand|a:製品ファイルの文字列照合	配備設定を読み込んで割当と固定コマンドの実行順・終了コードを検証する
 server/internal/projects/consultation_projection_spec_test.go|TestConsultationProjectionSpec|a:製品ファイルの文字列照合	公開仕様とプロジェクト相談APIの上限時の拒否・保存結果を照合する
 server/internal/consultations/draft_detail_compat_test.go|TestDraftDetailLegacyCompatibility|d:旧実装との比較	旧実装を仕様の参照として、権限拒否・欠損・読取失敗時の全件読取への戻りを含む現行の詳細応答を実PostgreSQLで検証する
 server/internal/consultations/draft_detail_compat_test.go|TestDraftDetailLegacyMeasurement|d:旧実装との比較	同じ応答のまま無関係な行を読まないこと（読取量の削減）を実PostgreSQLで検証する
@@ -85,6 +86,8 @@ server/internal/schemadefaults/defaults_test.go|TestEnsureDefaultsRepairsLegacyT
 server/internal/screenapi/sql_guard_test.go|(ファイル単位: テスト名を特定不可)|b:go/ast	SQLの安全性と永続化の制約を守る検査
 server/internal/screenapi/sql_guard_test.go|(ファイル単位: テスト名を特定不可)|b:go/parser	SQLの安全性と永続化の制約を守る検査
 server/internal/screenapi/sql_guard_test.go|TestSQLGuard|a:製品ファイルの文字列照合	SQLの安全性と永続化の制約を守る検査
+server/internal/sentinelcompare/sentinelcompare_test.go|(ファイル単位: テスト名を特定不可)|b:go/ast	製品コードの番兵エラーの直接比較（== / != / switch の case）を止める検査で、型を使わず構文で判定する
+server/internal/sentinelcompare/sentinelcompare_test.go|(ファイル単位: テスト名を特定不可)|b:go/parser	製品コードの番兵エラーの直接比較（== / != / switch の case）を止める検査で、型を使わず構文で判定する
 server/internal/startup/app_integration_test.go|TestOpenAppRegistersBusinessAPIsAndPreservesStatePostgres|a:製品ファイルの文字列照合	起動とAPIの実際の動作・互換性を検証する
 server/internal/startup/consultation_reads_test.go|TestDraftEntryAuthorizationAndTodo|d:旧実装との比較	起動とAPIの実際の動作・互換性を検証する
 server/internal/startup/consultation_reads_test.go|TestDraftEntryFailures|d:旧実装との比較	起動とAPIの実際の動作・互換性を検証する
@@ -129,7 +132,6 @@ server/internal/anomalies/service_test.go|TestPostgresDetectMatchesLegacy|d:旧�
 server/internal/filingcheck/material_equivalence_test.go|TestMaterialMatchesLegacyFullRead|d:旧実装との比較	旧方式との比較と個別の結果を検証する
 server/internal/screenapi/topic_links_test.go|TestTopicProjectionMatchesLegacy|d:旧実装との比較	結果や境界条件も確認する比較検査
 server/internal/statistics/overview_performance_test.go|TestOverviewIndexedMatchesLegacy|d:旧実装との比較	結果や境界条件も確認する比較検査
-server/internal/statistics/stats_timing_test.go|TestStatsTimingFixture|d:旧実装との比較	結果や境界条件も確認する比較検査
 server/internal/adminapi/diagnostics_activity_test.go|TestDiagnosticsActivity|a:製品ファイルの文字列照合	実際の認証済みAPI応答を配布OpenAPIのスキーマで検証するため。
 server/internal/startup/entry_equivalence_test.go|TestDraftEntryHTTPAllFamilyStates|d:旧実装との比較	実HTTP応答の状態と操作を従来動作に照合し後方互換性を検証する
 server/internal/jobs/report_release_test.go|TestReportPreservesServerDependencyMerges|d:旧実装との比較	旧形式の準備補助名が目印に一致するが、現行Reportで照合記録が保持される挙動を検証する

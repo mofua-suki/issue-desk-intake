@@ -4,7 +4,7 @@ const scopeMarker = '<!-- issue-desk-scope:';
 const scopeVersion = 1;
 const scopeLimits = { paths: 40, path: 200, reason: 200 };
 const scopeHeading = '## 変更範囲（受付の宣言）';
-// 受付の区切り線（shared/src/proposal-body.mjs の intakeTrailer の先頭）。宣言の節はこの直前に付く。
+// 受付の区切り線（server/internal/filing/scope.go の trailerStart と同じ）。宣言の節はこの直前に付く。
 const trailerStart = '\n\n---\n受付: ';
 
 // 大文字小文字の比較キー。Windows（NTFS）が同じ名前とみなす組に近づけるため、1文字ずつ単純な大文字へそろえる
@@ -117,7 +117,7 @@ const inDeclarationPlace = (before) => {
 
 // Issue本文から宣言を読む。本文の最後のマーカーだけを使い、受付が付けた位置にあるときだけ宣言とみなす:
 // 「## 変更範囲（受付の宣言）」見出しと箇条書きの直後で、閉じた直後に受付の区切り線（---）が続くこと。
-// 作者（受付専用アカウントの起票か）は本文からは分からないので、呼び出し側が確かめる（shared/src/parallel.mjs の jobScope）。
+// 作者（受付専用アカウントの起票か）は本文からは分からないので、呼び出し側が確かめる。
 // absent: マーカーが無い、または宣言の位置に無い（宣言の無い既存Issue、背景資料・画像の確認文・人の書いた
 // 文章に紛れたもの）。unknown: 不明の宣言、または宣言の位置にあるが読めないマーカー。
 // declared: 正規化済みのパス。マーカーに「後から付けた」印（backfilled: true）があれば backfilled: true を添える

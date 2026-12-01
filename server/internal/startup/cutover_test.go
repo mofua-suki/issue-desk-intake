@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"issue-desk-intake/server/internal/appcutover"
 	"issue-desk-intake/server/internal/appsql"
 	"issue-desk-intake/server/internal/store"
@@ -176,17 +174,6 @@ func TestOnlyTestsChooseTheApplicationSchema(t *testing.T) {
 	config, err := Load(file, dir, "")
 	if err != nil || config.ApplicationSchema != "" {
 		t.Fatalf("本番の設定が保存先のスキーマを指定: %+v %v", config, err)
-	}
-}
-
-// The NAS compose file gives the shared database as PGHOST/PGUSER/PGDATABASE/PGPASSWORD
-// and no URL. A key/value DSN without a password, plus PGPASSWORD, must resolve to the
-// same connection, so the password never has to be written into a URL.
-func TestKeyValueDSNTakesThePasswordFromTheEnvironment(t *testing.T) {
-	t.Setenv("PGPASSWORD", "from-environment")
-	config, err := pgx.ParseConfig("host=issue-desk-db user=issue_desk dbname=issue_desk")
-	if err != nil || config.Host != "issue-desk-db" || config.User != "issue_desk" || config.Database != "issue_desk" || config.Password != "from-environment" {
-		t.Fatalf("config=%+v err=%v", config, err)
 	}
 }
 

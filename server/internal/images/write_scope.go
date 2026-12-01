@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/auth"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
@@ -28,7 +29,7 @@ func (h *Handler) checkWriteScope(ctx context.Context, tx *sql.Tx, scope string,
 		e = tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=?"), id).Scan(&raw)
 	}
 	if e != nil {
-		if e == sql.ErrNoRows {
+		if errors.Is(e, sql.ErrNoRows) {
 			return fail(404, "画像の相談が見つかりません。")
 		}
 		return e

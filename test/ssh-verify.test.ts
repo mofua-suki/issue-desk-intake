@@ -245,7 +245,7 @@ process.exit(want ? Number(fs.readFileSync('code.txt', 'utf8')) : 9);
     fs.writeFileSync(path.join(source, 'code.txt'), '0');
     git('add', '.');
     git('commit', '-qm', 'base');
-    git('remote', 'add', 'origin', 'gitea-nas:mofua-suki/demo.git');
+    git('remote', 'add', 'origin', 'example-git:mofua-suki/demo.git');
     fs.rmSync(path.join(source, 'gone.txt'));
     fs.writeFileSync(path.join(source, 'new.txt'), '未コミット');
     const config = {
@@ -533,17 +533,17 @@ test('段ごとの上限の合計が容器全体の上限を超える指定は�
 test('originは末尾の .git の有無と大文字小文字を問わず照合し、Macのネイティブ検証は断る', async () => {
   const { originMatches } = await import('../scripts/ssh-verify.ts');
   for (const remote of [
-    'gitea-nas:mofua-suki/demo.git',
-    'gitea-nas:mofua-suki/demo',
+    'example-git:mofua-suki/demo.git',
+    'example-git:mofua-suki/demo',
     'http://192.168.0.10:3000/Mofua-suki/Demo.git',
     'ssh://git@host/mofua-suki/demo/',
-    'gitea-nas:MOFUA-SUKI/demo.GIT\n',
+    'example-git:MOFUA-SUKI/demo.GIT\n',
   ])
     assert.ok(originMatches(remote, 'mofua-suki/demo'), remote);
   for (const remote of [
-    'gitea-nas:mofua-suki/demo-other.git',
-    'gitea-nas:other/demo.git',
-    'gitea-nas:mofua-suki/demo.git.bak',
+    'example-git:mofua-suki/demo-other.git',
+    'example-git:other/demo.git',
+    'example-git:mofua-suki/demo.git.bak',
     'demo',
   ])
     assert.ok(!originMatches(remote, 'mofua-suki/demo'), remote);
@@ -598,7 +598,7 @@ test('入口はoriginが違う作業ツリーと上限超えの指定を、申�
       { mode: 0o755 },
     );
     git('init', '-q');
-    git('remote', 'add', 'origin', 'gitea-nas:mofua-suki/other.git');
+    git('remote', 'add', 'origin', 'example-git:mofua-suki/other.git');
     const config = (extra = {}) => ({
       fleet: {
         hosts: {
@@ -623,7 +623,7 @@ test('入口はoriginが違う作業ツリーと上限超えの指定を、申�
         ),
       /originと対象リポジトリが一致しません/,
     );
-    git('remote', 'set-url', 'origin', 'gitea-nas:Mofua-suki/Demo');
+    git('remote', 'set-url', 'origin', 'example-git:Mofua-suki/Demo');
     assert.throws(
       () =>
         main(

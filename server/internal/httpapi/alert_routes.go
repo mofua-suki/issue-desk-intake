@@ -75,7 +75,7 @@ func (s *WorkerRoutes) operationService() *operations.Service {
 	if e == nil {
 		stats = &statistics.Service{DB: s.options.DB, AppDB: s.options.AppDB, RuntimeDir: s.options.RuntimeDir, Now: s.options.Now, Weights: fleet.Object(doc.Defaults["usageWeights"]), Assignments: a, Desk: s.options.DeskNumber}
 	}
-	return &operations.Service{PublicLink: s.options.PublicLink, Assignments: a, AIAlerts: s.options.AIAlerts, SystemAlerts: s.options.SystemAlerts, ContractMismatches: s.options.ContractMismatches, Statistics: stats, Gitea: s.options.Gitea, Fleet: s.fleet.Load, ReadComments: s.options.ReadComments, TrustedWriter: s.options.TrustedWriter, LiveAIAlerts: s.options.LiveAIAlerts, DraftStallAlerts: s.options.DraftStallAlerts, Drift: s.drift, DB: s.options.AppDB, PostgreSQL: s.options.DB, RuntimeDir: s.options.RuntimeDir, Now: s.options.Now, StartedAt: s.startedAt, DraftAlerts: s.options.AttentionDraftAlerts, Desk: s.options.DeskNumber, Repositories: func() ([]string, error) {
+	svc := &operations.Service{PublicLink: s.options.PublicLink, Assignments: a, AIAlerts: s.options.AIAlerts, SystemAlerts: s.options.SystemAlerts, ContractMismatches: s.options.ContractMismatches, Statistics: stats, Gitea: s.options.Gitea, Fleet: s.fleet.Load, ReadComments: s.options.ReadComments, TrustedWriter: s.options.TrustedWriter, LiveAIAlerts: s.options.LiveAIAlerts, DraftStallAlerts: s.options.DraftStallAlerts, Drift: s.drift, DB: s.options.AppDB, PostgreSQL: s.options.DB, RuntimeDir: s.options.RuntimeDir, Now: s.options.Now, StartedAt: s.startedAt, DraftAlerts: s.options.AttentionDraftAlerts, Desk: s.options.DeskNumber, Repositories: func() ([]string, error) {
 		doc, _, e := s.fleet.Load()
 		if e != nil {
 			return nil, e
@@ -86,6 +86,8 @@ func (s *WorkerRoutes) operationService() *operations.Service {
 		}
 		return out, nil
 	}}
+	svc.ShareSystemTreeCache(s.caches)
+	return svc
 }
 
 // attentionFilters compares the original API row fields, before presentation transforms.

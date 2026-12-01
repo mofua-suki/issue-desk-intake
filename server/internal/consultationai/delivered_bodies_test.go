@@ -19,10 +19,11 @@ func deliveredFixture() (*materials, []Document) {
 
 func TestCompactionKeepsEarlierDeliveredBodiesAsReviewed(t *testing.T) {
 	m, docs := deliveredFixture()
-	// 圧縮では、プロンプトに本文が残るのは最後の1件だけ。前の回に読んだ資料が「本文を確認していない」になっていた。
-	_, _, bodies := m.data(true)
+	// 配信済みの本文を縮約し、未配信の本文を残す。
+	m.state.Delivered = map[string]bool{documentKey(docs[0]): true, documentKey(docs[1]): true}
+	_, _, bodies := m.data(true, &sessionState{ID: "session", Sent: m.state.Delivered})
 	if bodies["p/r:server/internal/models/resolve.go"] || !bodies["p/r:skills/user-interaction/SKILL.md"] {
-		t.Fatalf("圧縮のときは最後の1件だけ: %v", bodies)
+		t.Fatalf("圧縮時の配信済みと未配信: %v", bodies)
 	}
 	d := Record{"project": "p/r"}
 	answer := Record{"ready": true, "reviewedFiles": []any{"server/internal/models/resolve.go", "server/internal/models/models_test.go", "skills/user-interaction/SKILL.md"}}
@@ -30,7 +31,6 @@ func TestCompactionKeepsEarlierDeliveredBodiesAsReviewed(t *testing.T) {
 		t.Fatal("配信の記録が無いうちは未確認のまま")
 	}
 	// 前の回に配信した資料の鍵を保存したあとは、圧縮のあとも読んだ扱いになる。
-	m.state.Delivered = map[string]bool{documentKey(docs[0]): true, documentKey(docs[1]): true}
 	m.addDeliveredBodies(&sessionState{}, bodies)
 	if problem := reviewedProblem(d, answer, bodies); problem != "" {
 		t.Fatalf("配信済みの本文は読んだ扱い: %s", problem)

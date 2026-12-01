@@ -92,6 +92,6 @@ func (m *ContractMismatches) Alerts(runtime string, now time.Time) []any {
 		r := m.rows[v]
 		detail = append(detail, fmt.Sprintf("送られた版: %s / %d回 / 最初 %s / 最後 %s", v, r.Count, iso(r.First), iso(r.Last)))
 	}
-	detail = append(detail, "確かめる場所: NASの受付の更新、PCのmainの更新、hostdの配布（docs/desk-contract.md）。", "最後の不一致から30分たつか、受付が起動し直すと、この要対応は消えます。")
+	detail = append(detail, "確かめる場所: NASの受付の更新、PCのmainの更新、hostdの配布（docs/api-compatibility.md『契約版と成果物』）。", "最後の不一致から30分たつか、受付が起動し直すと、この要対応は消えます。")
 	return append(out, map[string]any{"id": "desk-contract-mismatch", "kind": "desk_contract_mismatch", "status": "stall_alert", "project": fleet.SystemProject, "title": "依頼側の scripts と受付の取り決めの版がずれています", "detail": strings.Join(detail, "\n")})
 }

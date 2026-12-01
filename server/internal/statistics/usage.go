@@ -50,7 +50,9 @@ func (s *Service) Usage(ctx context.Context, q Query) (any, error) {
 	rows, status := usage.CorrectCosts(rows, history)
 	service := *s
 	if !s.Summary {
-		service.draftOutcomes = s.draftUsageOutcomes(ctx)
+		if service.draftOutcomes, err = s.draftUsageOutcomes(ctx); err != nil {
+			return nil, err
+		}
 	}
 	report := map[string]any{"project": q.Project, "reason": nil, "skipped": skipped, "before": service.usagePeriod(rows, status, q.Before, q.Project), "after": service.usagePeriod(rows, status, q.After, q.Project)}
 	hosts := []string{}

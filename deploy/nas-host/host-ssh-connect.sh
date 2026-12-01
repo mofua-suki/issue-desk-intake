@@ -22,6 +22,13 @@ cleanup() {
 }
 
 run_connection() {
+# 方針は申請と同じ配布設定から読む。未知の方式では接続しない。
+if ! remote_command=$("$ts_node" "$repo/deploy/nas-host/host-ssh-command.ts" "$repo/host-ssh.json" "$host" "$work/key-cert.pub"); then
+  exit_code=1
+  summary='ホスト作業用SSHの接続方式または証明書を確認できません。'
+  printf '%s\n' "$summary" >&2
+  return 1
+fi
 # 個人のSSH設定・agent・他のknown_hostsに依存しない。初回だけTOFUで記録。
 ssh_output=$work/ssh-output
 set +e
@@ -31,7 +38,7 @@ timeout -k 10 "$ssh_timeout" ssh -F /dev/null -T -i "$work/key" -o "CertificateF
   -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$known_dir/known_hosts" \
   -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes \
   -o ConnectTimeout=10 -o ConnectionAttempts=1 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
-  "$destination" /bin/false < "${input:-/dev/null}" > "$ssh_output" 2>&1
+  "$destination" "$remote_command" < "${input:-/dev/null}" > "$ssh_output" 2>&1
 exit_code=$?
 set -e
 case "$exit_code" in
@@ -45,6 +52,9 @@ case "$exit_code" in
     fi ;;
   *) connection=connected; summary='ホスト作業用SSHの操作が非0で終了しました。' ;;
 esac
+if [ "$connection" = connected ] && [ "$exit_code" -ne 0 ] && [ ! -s "$ssh_output" ]; then
+  summary='ホスト作業用SSHが出力なしで非0終了しました。強制コマンドが実行されなかった可能性があります。'
+fi
 # 出力は秘密らしい行を除いた全文を呼び出し元へ表示し、受付への結果には末尾1500文字だけを残す。
 # 表示しないと、呼び出したAIや利用者は操作の結果（ログなど）を読めない。
 if ! summary=$("$ts_node" "$repo/deploy/nas-host/host-ssh-output.ts" "$ssh_output" "$summary" "$work/clean" 2>/dev/null); then

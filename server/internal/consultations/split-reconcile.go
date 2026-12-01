@@ -8,6 +8,7 @@ import (
 	"issue-desk-intake/server/internal/fleet"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ReconcileSplitParent rechecks one saved family. The caller supplies the filing
@@ -22,6 +23,12 @@ func (s *Service) ReconcileSplitParent(ctx context.Context, id string, filingBus
 		return false, err
 	}
 	ids := fleet.Items(parent["splitChildren"])
+	if len(ids) > 0 && len(fleet.Items(parent["consultationChildren"])) > 0 {
+		return false, nil
+	}
+	if len(ids) == 0 {
+		ids = fleet.Items(parent["consultationChildren"])
+	}
 	if len(ids) == 0 {
 		return false, nil
 	}
@@ -39,6 +46,20 @@ func (s *Service) ReconcileSplitParent(ctx context.Context, id string, filingBus
 		return false, err
 	}
 	parent = members[id]
+	if parent == nil {
+		return false, nil
+	}
+	for _, raw := range ids {
+		childID := text(raw)
+		if members[childID] != nil {
+			continue
+		}
+		discarded, err := confirmedSplitDiscard(ctx, tx, parent, childID)
+		if err != nil || !discarded {
+			return false, err
+		}
+		members[childID] = Record{"id": childID, "status": "submitted", "finishedWithoutIssue": true, "owner": parent["owner"], "parentSplit": id, "parentConsultation": id}
+	}
 	children, settled := settledSplitChildren(id, parent, ids, members)
 	if !settled {
 		return false, nil
@@ -51,6 +72,22 @@ func (s *Service) ReconcileSplitParent(ctx context.Context, id string, filingBus
 	}
 	next := familyIssues(parent, children)
 	entries, _ := next["issues"].([]Record)
+	// Retain issue references already saved on a partially filed parent.
+	previous := fleet.Items(parent["issues"])
+	if parent["issue"] != nil {
+		previous = append([]any{parent["issue"]}, previous...)
+	}
+	for _, raw := range previous {
+		issue := record(raw)
+		if issue == nil {
+			return false, nil
+		}
+		issue = clone(issue)
+		if text(issue["project"]) == "" {
+			issue["project"] = parent["project"]
+		}
+		entries = append(entries, issue)
+	}
 	unique, valid := uniqueFamilyIssues(entries)
 	if !valid {
 		return false, nil
@@ -91,15 +128,15 @@ func splitFamilyKeys(id string, ids []any) ([]string, bool) {
 	return keys, true
 }
 
-// lockFamilyDraftsTx locks and reads every family draft in key order. It returns nil
-// members without an error when one of them no longer exists.
+// lockFamilyDraftsTx locks and reads the existing family drafts in key order.
+// Missing children are checked separately against withdrawal records.
 func lockFamilyDraftsTx(ctx context.Context, tx *sql.Tx, keys []string) (map[string]Record, error) {
 	members := make(map[string]Record, len(keys))
 	for _, key := range keys {
 		var raw string
 		err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=? FOR UPDATE"), key).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			continue
 		}
 		if err != nil {
 			return nil, err
@@ -112,25 +149,61 @@ func lockFamilyDraftsTx(ctx context.Context, tx *sql.Tx, keys []string) (map[str
 	return members, nil
 }
 
+// A missing child is settled only when the latest withdrawal explicitly binds
+// the discard to this parent and its creation was during the family's lifetime.
+func confirmedSplitDiscard(ctx context.Context, tx *sql.Tx, parent Record, childID string) (bool, error) {
+	var operation string
+	var linked, created sql.NullString
+	err := tx.QueryRowContext(ctx, bindSQL("SELECT operation,parent,created_at FROM draft_withdrawals WHERE draft=? ORDER BY sequence DESC LIMIT 1"), childID).Scan(&operation, &linked, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if operation != "discard" || !linked.Valid || linked.String != text(parent["id"]) {
+		return false, nil
+	}
+	parentCreated, err := time.Parse(time.RFC3339Nano, text(parent["createdAt"]))
+	if err != nil || !created.Valid {
+		return false, nil
+	}
+	childCreated, err := time.Parse(time.RFC3339Nano, created.String)
+	return err == nil && !childCreated.Before(parentCreated), nil
+}
+
 // settledSplitChildren returns the children in plan order when the failed parent's family
 // is unchanged and every child has finished filing.
 func settledSplitChildren(id string, parent Record, ids []any, members map[string]Record) ([]Record, bool) {
 	currentIDs := fleet.Items(parent["splitChildren"])
 	plans := fleet.Items(parent["splitIssues"])
-	if text(parent["id"]) != id || parent["status"] != "submit_error" || len(currentIDs) != len(ids) || len(plans) != len(ids) || linksPending(parent) {
+	link := "parentSplit"
+	consultation := len(currentIDs) == 0
+	if !consultation && len(fleet.Items(parent["consultationChildren"])) > 0 {
+		return nil, false
+	}
+	if consultation {
+		currentIDs = fleet.Items(parent["consultationChildren"])
+		plans = fleet.Items(parent["consultationParts"])
+		link = "parentConsultation"
+	}
+	if text(parent["id"]) != id || !(parent["status"] == "submit_error" || consultation && parent["status"] == "draft") || len(currentIDs) != len(ids) || len(plans) != len(ids) || linksPending(parent) {
 		return nil, false
 	}
 	children := make([]Record, len(ids))
 	for i, raw := range ids {
 		childID := text(raw)
-		if text(currentIDs[i]) != childID || record(plans[i]) == nil {
+		if text(currentIDs[i]) != childID || (!consultation && record(plans[i]) == nil) || (consultation && text(plans[i]) == "") {
 			return nil, false
 		}
 		c := members[childID]
-		if c == nil || text(c["id"]) != childID || text(c["parentSplit"]) != id || text(c["owner"]) != text(parent["owner"]) || linksPending(c) || is(text(c["status"]), "thinking", "submitting", "auto_ready", "submit_unknown", "closed") {
+		if c == nil || text(c["id"]) != childID || text(c[link]) != id || text(c["owner"]) != text(parent["owner"]) || linksPending(c) || is(text(c["status"]), "thinking", "submitting", "auto_ready", "submit_unknown", "closed") {
 			return nil, false
 		}
-		if !(c["status"] == "submitted" && c["finishedWithoutIssue"] == true) {
+		if c["status"] != "submitted" {
+			return nil, false
+		}
+		if c["finishedWithoutIssue"] != true {
 			childIssues, _ := familyIssues(Record{}, []Record{c})["issues"].([]Record)
 			if !filedChild(c) || len(childIssues) == 0 {
 				return nil, false

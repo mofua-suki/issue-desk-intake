@@ -2,6 +2,8 @@ package statistics
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -110,6 +112,71 @@ func TestPostgresStopChecksUsesLoadedLedger(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("embedded ledger missing from report")
+		}
+	}
+}
+
+func TestStopChecksExplicitPeriod(t *testing.T) {
+	db, ctx := testPostgres(t)
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	q, err := Parse(url.Values{"from": {"2026-11-30T23:00"}, "to": {"2026-12-01T23:00"}}, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, item := range []struct {
+		at     time.Time
+		result string
+	}{
+		{q.After.From.Add(-time.Second), "block"}, {q.After.From, "block"},
+		{q.After.To.Add(-time.Second), "warn"}, {q.After.To, "warn"},
+	} {
+		_, err := db.ExecContext(ctx, `INSERT INTO stop_check_records (id,check_id,result,occurred_at,project,host) VALUES ($1,'unasked-send',$2,$3,'p','pc')`, fmt.Sprintf("123e4567-e89b-12d3-a456-%012d", i+1), item.result, item.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := Service{DB: db, Now: func() time.Time { return now }}
+	value, err := s.Saved(ctx, "stopChecks", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := value.(map[string]any)
+	if !reflect.DeepEqual(report["period"], map[string]any{"from": "2026-11-30T14:00:00.000Z", "to": "2026-12-01T14:00:00.000Z"}) {
+		t.Fatalf("period: %v", report["period"])
+	}
+	foundCounted, foundUncounted := false, false
+	for _, row := range report["rows"].([]stopCheckRow) {
+		if row.ID == "unasked-send" {
+			foundCounted = true
+		}
+		if row.ID == "duplicate-issue-guard" {
+			foundUncounted = true
+		}
+		if row.ID == "unasked-send" && (row.Period == nil || *row.Period.Total != 2 || *row.Period.Blocked != 1 || *row.Period.Warned != 1 || *row.Total != 4) {
+			t.Fatalf("counted: %+v", row)
+		}
+		if row.ID == "duplicate-issue-guard" && (row.Period == nil || row.Period.Total != nil || row.Period.Blocked != nil || row.Period.Warned != nil) {
+			t.Fatalf("uncounted: %+v", row)
+		}
+	}
+	if !foundCounted || !foundUncounted {
+		t.Fatal("ledger entries missing")
+	}
+	defaultQ, err := Parse(url.Values{}, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err = s.Saved(ctx, "stopChecks", defaultQ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report = value.(map[string]any)
+	if _, exists := report["period"]; exists {
+		t.Fatal("unexpected period")
+	}
+	for _, row := range report["rows"].([]stopCheckRow) {
+		if row.Period != nil {
+			t.Fatal("unexpected period counts")
 		}
 	}
 }

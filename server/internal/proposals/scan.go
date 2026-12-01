@@ -8,8 +8,10 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"issue-desk-intake/server/internal/consultations"
+	"issue-desk-intake/server/internal/gitea"
 )
 
 // Scan includes closed Issues because manual merges may happen after closure.
@@ -86,6 +88,24 @@ func (s *Service) discoverProposals(ctx context.Context, repo string, n int64, i
 	// A missing update timestamp is not evidence that comments are unchanged.
 	if snapshot == nil || snapshot["headReconsiderationVersion"] != "1" || stamp == "" || snapshot["updatedAt"] != stamp || snapshot["commentCount"] != commentCount {
 		comments, err := s.o.Comments(ctx, repo, n)
+		var gitErr *gitea.Error
+		if errors.As(err, &gitErr) && gitErr.TooLarge && stamp != "" {
+			// The comment list exceeds the read limit and reading it again returns the same.
+			// Remember this issue version so the next scans do not reread it until the issue
+			// changes, keep the proposals already found, and report the failure only once.
+			kept := consultations.Record{"type": "review_followup_scan", "id": key, "repo": repo, "number": n,
+				"updatedAt": stamp, "commentCount": commentCount, "pending": []any{}, "headReconsiderationVersion": "1", "unreadable": "too_large"}
+			if snapshot != nil {
+				kept["pending"] = arr(snapshot["pending"])
+				kept["headReportedComments"] = snapshot["headReportedComments"]
+				kept["numberingReported"] = snapshot["numberingReported"]
+				kept["emptyCommitsRetryAfter"] = snapshot["emptyCommitsRetryAfter"]
+			}
+			if saveErr := s.saveScan(ctx, key, kept); saveErr != nil {
+				return nil, saveErr
+			}
+			return nil, err
+		}
 		if err != nil {
 			return nil, err // Do not advance the cursor on a failed read.
 		}
@@ -101,6 +121,7 @@ func (s *Service) discoverProposals(ctx context.Context, repo string, n int64, i
 		if previous != nil {
 			snapshot["headReportedComments"] = previous["headReportedComments"]
 			snapshot["numberingReported"] = previous["numberingReported"]
+			snapshot["emptyCommitsRetryAfter"] = previous["emptyCommitsRetryAfter"]
 		}
 		// Persist discovery before sending anything or advancing the cursor.
 		if err := s.saveScan(ctx, key, snapshot); err != nil {
@@ -123,11 +144,27 @@ func (s *Service) scanIssue(ctx context.Context, repo string, n int64, issue Obj
 		reportedHeads[str(id)] = true
 	}
 	remainingHeads := []any{}
+	// コミット一覧が空だった案は、1時間あけてから読み直し、失敗の報告も初回だけにする。
+	previousEmpty := obj(snapshot["emptyCommitsRetryAfter"])
+	emptyCommits := consultations.Record{}
 	for _, raw := range pending {
 		if err := ctx.Err(); err != nil {
 			return err // Original pending collection remains durable.
 		}
+		id := strconv.FormatInt(num(obj(raw)["id"]), 10)
+		if next, e := time.Parse(time.RFC3339Nano, str(previousEmpty[id])); e == nil && s.now().Before(next) {
+			remaining = append(remaining, raw)
+			emptyCommits[id] = previousEmpty[id]
+			continue
+		}
 		retry, err := s.adopt(ctx, repo, n, obj(raw))
+		if errors.Is(err, errWorkerCommitsEmpty) {
+			reported := previousEmpty[id] != nil
+			emptyCommits[id] = s.now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+			if reported {
+				err = nil
+			}
+		}
 		if retry {
 			remaining = append(remaining, raw)
 		}
@@ -150,8 +187,10 @@ func (s *Service) scanIssue(ctx context.Context, repo string, n int64, issue Obj
 	}
 	previousHeads := arr(snapshot["headReportedComments"])
 	headsChanged := len(previousHeads) != len(remainingHeads) || (len(previousHeads) > 0 && !reflect.DeepEqual(previousHeads, remainingHeads))
-	if len(remaining) != len(pending) || (snapshot["numberingReported"] == true) != numberingPending || headsChanged || snapshot["headReported"] != nil {
+	emptyChanged := !reflect.DeepEqual(map[string]any(previousEmpty), map[string]any(emptyCommits)) && (len(previousEmpty) > 0 || len(emptyCommits) > 0)
+	if len(remaining) != len(pending) || (snapshot["numberingReported"] == true) != numberingPending || headsChanged || emptyChanged || snapshot["headReported"] != nil {
 		snapshot["pending"] = remaining
+		snapshot["emptyCommitsRetryAfter"] = emptyCommits
 		snapshot["numberingReported"] = numberingPending
 		snapshot["headReportedComments"] = remainingHeads
 		delete(snapshot, "headReported")

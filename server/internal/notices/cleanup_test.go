@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 	"testing"
+	"time"
 )
 
 func TestCleanupKeepsChangedAndUnreadableNoticesAndArchivesAtomically(t *testing.T) {
@@ -78,5 +80,106 @@ func TestStageAlertsUseValidatedLatestAndExpiredHeartbeat(t *testing.T) {
 	rows, e = s.StageAlerts(ctx)
 	if e != nil || len(rows) != 0 {
 		t.Fatal("inconsistent latest accepted")
+	}
+}
+
+func TestCleanupExpiryAndArchiveRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		retention time.Duration
+	}{{"default", 0}, {"configured", 48 * time.Hour}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture(t)
+			ctx := context.Background()
+			now := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
+			s.Now = func() time.Time { return now }
+			_, err := s.Receive(ctx, "nas", obj(`{"kind":"ops-watch","id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","text":"check","reason":"failed","issues":[]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := Cleanup{Service: s, Retention: tc.retention}
+			duration := tc.retention
+			if duration == 0 {
+				duration = 24 * time.Hour
+			}
+			now = now.Add(duration - time.Millisecond)
+			if err = c.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			alerts, err := s.Alerts(ctx)
+			if err != nil || len(alerts) != 1 {
+				t.Fatalf("before expiry: %v %v", alerts, err)
+			}
+			now = now.Add(time.Millisecond)
+			if err = c.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			alerts, err = s.Alerts(ctx)
+			if err != nil || len(alerts) != 0 {
+				t.Fatalf("at expiry: %v %v", alerts, err)
+			}
+			archive, err := s.Archive(ctx)
+			if err != nil || len(archive) != 1 {
+				t.Fatalf("archive: %v %v", archive, err)
+			}
+			id := archive[0].(map[string]any)["id"].(string)
+			now = now.Add(30 * 24 * time.Hour)
+			if _, err = s.Restore(ctx, id, map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			alerts, err = s.Alerts(ctx)
+			if err != nil || len(alerts) != 1 {
+				t.Fatalf("restored: %v %v", alerts, err)
+			}
+			if err = c.Reconcile(ctx); err != nil {
+				t.Fatal(err)
+			}
+			alerts, err = s.Alerts(ctx)
+			if err != nil || len(alerts) != 0 {
+				t.Fatalf("restored old notice retained: %v %v", alerts, err)
+			}
+		})
+	}
+}
+
+func TestCleanupIssueStateAndRetry(t *testing.T) {
+	s := fixture(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`CREATE TABLE jobs (id bigint PRIMARY KEY, repo text, issue bigint, status text); CREATE TABLE job_events (job_id bigint, kind text, at timestamptz, data jsonb, seq bigint); INSERT INTO jobs VALUES (1,'owner/repo',1,'running'),(2,'owner/repo',2,'running'),(3,'owner/repo',3,'running'); INSERT INTO job_events VALUES (3,'control','2026-10-31T12:00:00Z','{"action":"retry"}',1)`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	for i := 1; i <= 3; i++ {
+		_, err := s.Receive(ctx, "nas", map[string]any{"kind": "ops-watch", "id": fmt.Sprintf("%08d-aaaa-aaaa-aaaa-aaaaaaaaaaaa", i), "text": "check", "reason": "failed", "issues": []any{map[string]any{"repo": "owner/repo", "number": float64(i)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC)
+	c := Cleanup{Service: s, PostgreSQL: s.DB, ReadIssue: func(_ context.Context, _ string, n int64) (map[string]any, error) {
+		state := "open"
+		if n == 2 {
+			state = "closed"
+		}
+		return map[string]any{"number": n, "state": state}, nil
+	}}
+	if err := c.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := s.Alerts(ctx)
+	if err != nil || len(alerts) != 1 || alerts[0].(map[string]any)["number"] != float64(1) {
+		t.Fatalf("unresolved issue: %v %v", alerts, err)
+	}
+	archive, err := s.Archive(ctx)
+	if err != nil || len(archive) != 2 {
+		t.Fatalf("resolved and retried: %v %v", archive, err)
+	}
+	reasons := map[string]bool{}
+	for _, row := range archive {
+		reasons[row.(map[string]any)["reason"].(string)] = true
+	}
+	if !reasons["issue_resolved"] || !reasons["retried"] {
+		t.Fatal(reasons)
 	}
 }
