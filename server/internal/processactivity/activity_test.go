@@ -65,3 +65,18 @@ func TestPeriodicRecordedAfterHTTPRowLimit(t *testing.T) {
 	}
 	t.Fatal("periodic row missing")
 }
+
+// 依頼ID（<ミリ秒>-<16進8桁>）も {id} にまとめ、依頼ごとに別の行にしない。
+func TestNormalizeRequestID(t *testing.T) {
+	for in, want := range map[string]string{
+		"/api/v1/requests/1795759941095-cf2729bf":        "/api/v1/requests/{id}",
+		"/api/v1/requests/1795759941095-CF2729BF/result": "/api/v1/requests/{id}/result",
+		"/api/v1/requests/next":                          "/api/v1/requests/next",
+		"/api/v1/hosts/x1-pro2":                          "/api/v1/hosts/x1-pro2",
+		"/api/v1/hosts/12-abcdef12":                      "/api/v1/hosts/12-abcdef12",
+	} {
+		if got := Normalize(in); got != want {
+			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

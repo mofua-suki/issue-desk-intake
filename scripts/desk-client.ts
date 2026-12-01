@@ -14,7 +14,7 @@ import {
 // talk to the running intake service instead of Gitea: the Gitea token, the project allowlist and the
 // ownership checks stay there. The ways to reach it:
 // - On the intake's own PC (inside the intake's container on the NAS), with no connection given, each request
-//   carries a one-use key written into the store right before it (desk-local.mjs), so nothing reusable is left
+//   carries a one-use key written into the store right before it (deploy/nas/chat-local.ts), so nothing reusable is left
 //   behind and no browser session is taken.
 // - From another PC, --url and --token-file (or ISSUE_DESK_URL and ISSUE_DESK_TOKEN_FILE) send the PC's
 //   token as a Bearer header. That path reads no admin settings, no SQLite and loads no local module but
@@ -108,7 +108,7 @@ export function connection(
   return { base, tokenFile, hint };
 }
 
-// The token file: one line, written by scripts/intake-token.mjs. Its content is never printed.
+// The token file: one line. Its content is never printed.
 function readToken(file) {
   let bytes;
   try {
@@ -129,7 +129,7 @@ function readToken(file) {
 }
 
 // A failure to reach the intake at all (no answer came back) carries unreachable: true, both here and in
-// desk-local.mjs; an answer of the intake carries its status instead. consult() tells them apart by that.
+// deploy/nas/chat-local.ts; an answer of the intake carries its status instead. consult() tells them apart by that.
 const unreachable = (message) =>
   Object.assign(Error(message), { unreachable: true });
 // What a restart of the intake looks like while a reply is awaited: no connection, or the gateway of
@@ -139,25 +139,29 @@ const transientFailure = (e) =>
 
 export function remoteDesk({ base, tokenFile }) {
   const token = readToken(tokenFile);
-  const call = async (method, route, payload) => {
+  const call = async (method, route, payload, signal?: AbortSignal) => {
     let res;
     try {
-      res = await fetchDesk(
-        base + route,
-        {
-          method,
-          // A redirect would carry the token to wherever it points; stop instead.
-          redirect: 'manual',
-          headers: {
-            [deskContractHeader]: deskContractVersion,
-            Authorization: `Bearer ${token}`,
-            Accept: 'application/json',
-            ...(payload ? { 'Content-Type': 'application/json' } : {}),
-          },
-          body: payload ? JSON.stringify(payload) : undefined,
+      const init: RequestInit = {
+        method,
+        signal,
+        // A redirect would carry the token to wherever it points; stop instead.
+        redirect: 'manual',
+        headers: {
+          [deskContractHeader]: deskContractVersion,
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          ...(payload ? { 'Content-Type': 'application/json' } : {}),
         },
-        retryableDeskCall(method, route, payload),
-      );
+        body: payload ? JSON.stringify(payload) : undefined,
+      };
+      res = signal
+        ? await fetch(base + route, init)
+        : await fetchDesk(
+            base + route,
+            init,
+            retryableDeskCall(method, route, payload),
+          );
     } catch (e) {
       throw unreachable(
         `受付サービス（${base}）へ接続できませんでした: ${e.cause?.code || e.message}`,
@@ -194,7 +198,7 @@ export async function openDesk(conn = null) {
 // answer and changes the tier from the next turn (Issue #3088, POST /api/drafts/<id>/chat).
 // --implementation-tier light|standard|heavy is the implementation tier the user chose (Issue #487), sent as
 // implementationTier with a new request only; without it the intake decides the tier when it files the Issue.
-// --priority-reason is the reason an agent gives for high (Issue #646, docs/scheduling.md): required with high,
+// --priority-reason is the reason an agent gives for high (Issue #646, skills/issue-desk-operations/SKILL.md「起票する」): required with high,
 // refused with anything else, 1 to 500 characters after trimming, and sent as priorityReason.
 const implementationTierValues = ['light', 'standard', 'heavy'];
 const priorityReasonMax = 500;
@@ -349,7 +353,7 @@ export function requestArgs(argv: string[], usage: string): RequestArgs {
   if (out.priority === 'high') {
     if (out.priorityReason === undefined)
       throw Error(
-        `--priority high（割り込み）には --priority-reason で理由を添えてください（docs/scheduling.md『Agent Interrupts』）。\n${usage}`,
+        `--priority high（割り込み）には --priority-reason で理由を添えてください（skills/issue-desk-operations/SKILL.md の「起票する」）。\n${usage}`,
       );
     out.priorityReason = out.priorityReason.trim();
     const length = [...out.priorityReason].length;
@@ -362,8 +366,9 @@ export function requestArgs(argv: string[], usage: string): RequestArgs {
     throw Error(
       `--tier は light: 低、standard: 中、heavy: 高のどれかを指定してください。\n${usage}`,
     );
-  // --not-duplicate <理由> is the sender's word that the request is no duplicate (the intake then skips its check
-  // before the consultation, docs/intake-scope.md): a new request only, 1 to 500 characters after trimming.
+  // --not-duplicate <理由> is the sender's word that the request is no duplicate (create-issue.ts then skips its own
+  // duplicate stop and the intake only records it, skills/issue-desk-operations/SKILL.md「重複候補の手がかり」):
+  // a new request only, 1 to 500 characters after trimming.
   if (out.draft && out.notDuplicate !== undefined)
     throw Error(
       `--not-duplicate は新しい依頼（--project）にだけ指定します。\n${usage}`,

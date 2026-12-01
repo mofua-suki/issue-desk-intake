@@ -29,7 +29,7 @@ function sourceFiles(root: string): string[] {
 }
 
 export async function checkTypeScriptQuality(
-  mode: 'format' | 'lint' | 'exports',
+  mode: 'format' | 'format-write' | 'lint' | 'exports',
   root = toolRoot,
 ): Promise<number> {
   let exitCode = 0;
@@ -57,19 +57,21 @@ export async function checkTypeScriptQuality(
   ]);
   const text = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
 
-  if (mode === 'format') {
+  if (mode === 'format' || mode === 'format-write') {
     const prettier = require('prettier');
     for (const file of files) {
       if (generatedFormat.has(file)) continue;
-      if (
-        !(await prettier.check(text(file), {
-          filepath: path.join(root, file),
-          singleQuote: true,
-        }))
-      ) {
-        console.error(`整形が必要です: ${file}`);
-        exitCode = 1;
+      const options = { filepath: path.join(root, file), singleQuote: true };
+      const source = text(file);
+      if (await prettier.check(source, options)) continue;
+      if (mode === 'format-write') {
+        // Worker が固定テストの前に整形するときに使う（fleet.json の formatCommand）。
+        const formatted = await prettier.format(source, options);
+        fs.writeFileSync(path.join(root, file), formatted);
+        continue;
       }
+      console.error(`整形が必要です: ${file}`);
+      exitCode = 1;
     }
   } else if (mode === 'lint') {
     const { ESLint } = require('eslint');
@@ -159,11 +161,19 @@ export async function checkTypeScriptQuality(
       const entry = project.filter(
         (file) =>
           /^scripts\/[^/]+\.[cm]?ts$/.test(file) ||
-          // シェル入口から直接起動される CommonJS プログラム。
+          // 運用者またはシェル入口から直接起動される CommonJS プログラム。
           file === 'scripts/public-source-send.cjs' ||
           file === 'scripts/run-public-source-jobs.cjs' ||
+          file === 'scripts/migrate-public-source-terms.cjs' ||
           file === 'scripts/scan-public-source-candidates.cjs' ||
+          file === 'scripts/review-public-source-candidates.cjs' ||
+          file === 'scripts/update-public-source-policy.cjs' ||
+          file === 'scripts/fix-public-source-replacements.cjs' ||
           file === 'scripts/refresh-public-source-mirrors.cjs' ||
+          // Ubuntuの導入シェルから直接起動するAI選択プログラム。
+          file === 'deploy/clients/bootstrap-ubuntu-providers.mjs' ||
+          // 運用者が直接起動するPC会話サービス。
+          file === 'remote-chat/pc/service/main.mjs' ||
           /^(?:deploy|skills)\/.*\.[cm]?ts$/.test(file) ||
           /(?:^|\/)test\/.*\.test\.[cm]?ts$/.test(file) ||
           /^client\/scripts\/[^/]+\.ts$/.test(file) ||
@@ -349,10 +359,15 @@ if (
 ) {
   const mode = process.argv[2];
   if (
-    (mode !== 'format' && mode !== 'lint' && mode !== 'exports') ||
+    (mode !== 'format' &&
+      mode !== 'format-write' &&
+      mode !== 'lint' &&
+      mode !== 'exports') ||
     process.argv.length !== 3
   ) {
-    throw Error('使い方: node scripts/check-ts-quality.ts format|lint|exports');
+    throw Error(
+      '使い方: node scripts/check-ts-quality.ts format|format-write|lint|exports',
+    );
   }
   process.exitCode = await checkTypeScriptQuality(mode);
 }

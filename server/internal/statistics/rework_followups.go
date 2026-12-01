@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-func followupProvider(rows []AccountRecord) (string, bool) {
+func followupProvider(rows []AccountRecord) (string, bool, bool) {
 	impl := []AccountRecord{}
 	for _, r := range rows {
 		if r["step"] == "実装" && includes([]string{"antigravity", "claude", "codex"}, fleet.Text(r["provider"])) {
@@ -20,7 +20,7 @@ func followupProvider(rows []AccountRecord) (string, bool) {
 		return accountAt(impl[i]["at"]).Before(accountAt(impl[j]["at"]))
 	})
 	first := ""
-	antigravity, switched := false, false
+	antigravity, switchedToClaude, switchedToCodex := false, false, false
 	for _, r := range impl {
 		p := fleet.Text(r["provider"])
 		if first == "" {
@@ -30,10 +30,13 @@ func followupProvider(rows []AccountRecord) (string, bool) {
 			antigravity = true
 		}
 		if antigravity && p == "claude" {
-			switched = true
+			switchedToClaude = true
+		}
+		if antigravity && p == "codex" {
+			switchedToCodex = true
 		}
 	}
-	return first, switched
+	return first, switchedToClaude, switchedToCodex
 }
 func fixedFailures(job AccountRecord) any {
 	for _, raw := range []any{job["view"], job["result"]} {
@@ -63,12 +66,13 @@ func breakdownFollowups(jobs, issues []AccountRecord, rowGroups map[string][]Acc
 		issueMap[fleet.Text(i["key"])] = i
 	}
 	type item struct {
-		issue    AccountRecord
-		provider string
-		switched bool
-		oneShot  any
-		usage    AccountRecord
-		failures any
+		issue            AccountRecord
+		provider         string
+		switchedToClaude bool
+		switchedToCodex  bool
+		oneShot          any
+		usage            AccountRecord
+		failures         any
 	}
 	items := []item{}
 	other := 0
@@ -79,7 +83,7 @@ func breakdownFollowups(jobs, issues []AccountRecord, rowGroups map[string][]Acc
 		key := accountKey(job)
 		issue := issueMap[key]
 		rows := rowGroups[key]
-		provider, switched := followupProvider(rows)
+		provider, switchedToClaude, switchedToCodex := followupProvider(rows)
 		var oneShot any
 		if fleet.Number(issue["unknownGenerations"]) == 0 {
 			oneShot = fleet.Number(issue["retries"])+fleet.Number(issue["reviewReturns"])+fleet.Number(issue["reviewHolds"]) == 0
@@ -87,12 +91,12 @@ func breakdownFollowups(jobs, issues []AccountRecord, rowGroups map[string][]Acc
 		if provider == "" {
 			other++
 		}
-		items = append(items, item{issue, provider, switched, oneShot, breakdownUsage(rows, weights), fixedFailures(job)})
+		items = append(items, item{issue, provider, switchedToClaude, switchedToCodex, oneShot, breakdownUsage(rows, weights), fixedFailures(job)})
 	}
 	groups := []AccountRecord{}
 	for _, provider := range []string{"antigravity", "claude", "codex"} {
 		mine := []item{}
-		known, passed, switched, failKnown := 0, 0, 0, 0
+		known, passed, switchedClaude, switchedCodex, switchedAny, failKnown := 0, 0, 0, 0, 0, 0
 		failureTotal := 0.0
 		keys := []any{}
 		for _, i := range items {
@@ -106,8 +110,14 @@ func breakdownFollowups(jobs, issues []AccountRecord, rowGroups map[string][]Acc
 					passed++
 				}
 			}
-			if i.switched {
-				switched++
+			if i.switchedToClaude {
+				switchedClaude++
+			}
+			if i.switchedToCodex {
+				switchedCodex++
+			}
+			if i.switchedToClaude || i.switchedToCodex {
+				switchedAny++
 			}
 			if n, ok := accountKnown(i.failures); ok {
 				failKnown++
@@ -137,7 +147,7 @@ func breakdownFollowups(jobs, issues []AccountRecord, rowGroups map[string][]Acc
 		if failKnown != len(mine) || len(mine) == 0 {
 			reason = "共有DBの jobs.view・result に固定テストの記録（fixedTestRuns）がありません（監視の state.sqlite の job.fixedTestRuns にだけあります）。"
 		}
-		groups = append(groups, AccountRecord{"provider": provider, "count": len(mine), "oneShot": AccountRecord{"passed": passed, "known": known, "unknown": len(mine) - known, "rate": rate}, "switchedToClaude": switched, "perIssue": per, "fixedTestFailures": AccountRecord{"known": failKnown, "unknown": len(mine) - failKnown, "total": failures, "reason": reason}, "issues": keys})
+		groups = append(groups, AccountRecord{"provider": provider, "count": len(mine), "oneShot": AccountRecord{"passed": passed, "known": known, "unknown": len(mine) - known, "rate": rate}, "switchedToClaude": switchedClaude, "switchedToCodex": switchedCodex, "switched": switchedAny, "perIssue": per, "fixedTestFailures": AccountRecord{"known": failKnown, "unknown": len(mine) - failKnown, "total": failures, "reason": reason}, "issues": keys})
 	}
 	return AccountRecord{"groups": groups, "excluded": AccountRecord{"other": other}}
 }

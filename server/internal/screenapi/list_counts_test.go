@@ -530,6 +530,81 @@ func TestWorkViewReturnsEffectiveTasksAndParentReferences(t *testing.T) {
 	if code, _ := f.call("GET", "/api/list?view=work&since=cursor", "screen", nil); code != 400 {
 		t.Fatal(code)
 	}
+	generation := 2
+	f.s.o.Lists["issue"] = func(context.Context, string) ([]Object, error) {
+		return []Object{
+			{"project": "owner/repo", "number": 11, "status": "failed", "generation": generation, "origin": "chat"},
+			{"project": "owner/repo", "number": 12, "status": "untracked", "origin": "automatic"},
+			{"project": "owner/repo", "number": 13, "status": "failed", "generation": 3, "permissionApproval": Object{"head": "x"}},
+			{"project": "owner/repo", "number": 14, "status": "running", "generation": 4, "executionActive": true},
+		}, nil
+	}
+	f.s.o.Lists["draft"] = func(context.Context, string) ([]Object, error) { return nil, nil }
+	f.s.o.Aux["attentionAlerts"] = func(context.Context) (any, error) {
+		return []any{
+			Object{"kind": "stopped_work_record", "project": "owner/repo", "number": 11, "status": "failed", "generation": 2, "nextActor": "Worker", "nextAction": "原因を確認", "recheckAt": "2026-12-01T01:00:00Z"},
+			Object{"kind": "stopped_work_record", "project": "owner/repo", "number": 12, "status": "untracked", "generation": nil, "nextActor": "受付", "nextAction": "着手方法を確認", "recheckAt": "2026-12-01T02:00:00Z"},
+			Object{"kind": "stopped_work_record", "project": "owner/repo", "number": 14, "status": "running", "generation": 4, "nextActor": "受付", "nextAction": "leaseを確認", "recheckAt": "2026-12-01T04:00:00Z"},
+			Object{"kind": "stopped_work_record", "project": "owner/repo", "number": 99, "status": "untracked", "nextActor": "受付", "nextAction": "非表示の記録", "recheckAt": "2026-12-01T02:00:00Z"},
+			Object{"key": "handoff-11", "kind": "job_recovery", "project": "owner/repo", "number": 11, "handoff": true, "reason": "復旧できません"},
+			Object{"key": "handoff-14", "kind": "job_recovery", "project": "owner/repo", "number": 14, "handoff": true, "reason": "確認待ち"},
+		}, nil
+	}
+	code, value = f.call("GET", "/api/list?view=work", "screen", nil)
+	body = fleet.ObjectOrEmpty(value)
+	groups = fleet.ObjectOrEmpty(body["groups"])
+	stopped := fleet.Items(groups["stopped"])
+	if code != 200 || len(stopped) != 3 || len(fleet.Items(groups["attention"])) != 1 || fleet.ObjectOrEmpty(body["counts"])["stopped"] != float64(3) {
+		t.Fatal(code, body)
+	}
+	for _, raw := range stopped {
+		row := fleet.ObjectOrEmpty(raw)
+		work := fleet.ObjectOrEmpty(row["work"])
+		switch fleet.Number(row["number"]) {
+		case 11:
+			if work["nextActor"] != "Worker" || work["nextAction"] != "原因を確認" || work["recheckAt"] != "2026-12-01T01:00:00Z" || len(fleet.Items(row["relatedAlerts"])) != 1 {
+				t.Fatal(row)
+			}
+		case 12:
+			if work["nextActor"] != "受付" || work["nextAction"] != "着手方法を確認" || work["recheckAt"] != "2026-12-01T02:00:00Z" {
+				t.Fatal(row)
+			}
+		case 14:
+			if work["nextActor"] != "受付" || work["nextAction"] != "leaseを確認" || work["recheckAt"] != "2026-12-01T04:00:00Z" {
+				t.Fatal(row)
+			}
+		default:
+			t.Fatal(row)
+		}
+	}
+	generation = 4
+	code, value = f.call("GET", "/api/list?view=work", "screen", nil)
+	for _, raw := range fleet.Items(fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(value)["groups"])["stopped"]) {
+		row := fleet.ObjectOrEmpty(raw)
+		if fleet.Number(row["number"]) == 11 && fleet.ObjectOrEmpty(row["work"])["recheckAt"] != nil {
+			t.Fatalf("stale generation: %v", row)
+		}
+	}
+	if code != 200 {
+		t.Fatal(code, value)
+	}
+	generation = 2
+	code, full := f.call("GET", "/api/list", "screen", nil)
+	aux := fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(full)["aux"])
+	if code != 200 || len(fleet.Items(aux["attentionAlerts"])) != 5 {
+		t.Fatal(code, full)
+	}
+	for _, raw := range fleet.Items(aux["attentionAlerts"]) {
+		if fleet.Number(fleet.ObjectOrEmpty(raw)["number"]) == 99 {
+			t.Fatal("非表示Issueの記録を返した", raw)
+		}
+	}
+	f.s.o.Aux["attentionAlerts"] = func(context.Context) (any, error) { return nil, errors.New("unreadable") }
+	code, value = f.call("GET", "/api/list?view=work", "screen", nil)
+	body = fleet.ObjectOrEmpty(value)
+	if code != 200 || body["partial"] != true || !reflect.DeepEqual(body["unavailable"], []any{"attentionAlerts"}) {
+		t.Fatal(code, body)
+	}
 }
 
 func TestConsultationStopRelatedDraft(t *testing.T) {

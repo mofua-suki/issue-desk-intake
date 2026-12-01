@@ -1,7 +1,7 @@
 #!/bin/sh
 # Ubuntu の PC の claude remote-control を、正本の写し（~/.issue-desk/remote-control/source）から配る。
 # issue-desk-rc-update.service（ユーザータイマー、10分ごと）が、写しを trunk へ fast-forward してから呼ぶ。手で変えない。
-# 資料: docs/chat-deploy.md の「他のPC（Ubuntu）」。root・sudo は使わない。
+# 資料: docs/chat-operations.md の「Skill・指示・フック」。root・sudo は使わない。
 #
 # - deploy/nas/update-remote-control.sh と update-remote-control-guard.sh を . で読み込み、say・plan・DIR・DRY_RUN を
 #   定めて remote_control を呼ぶ。ユニット・控え・各 ~/rc/*/.claude/settings.json の置き換え、変わった回だけの再起動、
@@ -28,6 +28,15 @@ DIR=$(cd "$(dirname "$0")/../../.." 2>/dev/null && pwd) || DIR=''
 
 say() { printf '%s\n' "$*"; }
 plan() { say "$*"; }
+
+if [ "$DRY_RUN" = 0 ] && [ "$(git -C "$DIR" config --bool core.sparseCheckout 2>/dev/null)" = true ]; then
+  if [ ! -f "$DIR/deploy/clients/remote-control/chat-source.sh" ]; then
+    say '[rc-update-failed] チャット用の配布資産の選択を読み込めません'
+  else
+    . "$DIR/deploy/clients/remote-control/chat-source.sh"
+    chat_sources "$DIR" || say '[rc-update-failed] チャット用の配布資産を選択できません'
+  fi
+fi
 
 for ru_need in deploy/nas/update-remote-control.sh deploy/nas/update-remote-control-guard.sh deploy/nas/update-remote-control-single.sh \
   deploy/nas/remote-control-settings.json scripts/chat-stop-hook.ts scripts/chat-turn-checks.ts scripts/chat-shell-parser.ts scripts/chat-usage-report.ts scripts/stop-check-record.ts scripts/guard-gitea.sh; do

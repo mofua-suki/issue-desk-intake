@@ -117,8 +117,26 @@ function modelOverrideSections(
     return [
       el('p', {
         class: 'model-note',
-        text: '工程の実行先は固定規則に従います。相談・起票・クローズ・優先度判定は相談元、修正は実装担当、レビューは実装と反対側です。変更できるのは実行先の無効指定だけです。',
+        text: '工程の実行先は固定規則に従います。レビューは受付の設定に従い、実行先の無効指定を利用できます。',
       }),
+      ...(view.problem
+        ? [el('div', { class: 'error-box', text: view.problem })]
+        : []),
+      el(
+        'section',
+        { class: 'model-step', 'data-step': 'review' },
+        el('h2', { text: '独立レビュー（review）' }),
+        el(
+          'dl',
+          { class: 'tier-record' },
+          overrideDefaultRows('review', view.defaults).flatMap(
+            ([label, value]) => [
+              el('dt', { text: label }),
+              el('dd', { text: value }),
+            ],
+          ),
+        ),
+      ),
     ];
   const active = new Map((view.overrides || []).map((o) => [o.step, o]));
   // replaceChildren へ渡すので null を含めない（ブラウザーは null を文字「null」として挿入する）。
@@ -216,7 +234,9 @@ function modelOverrideStep(
       ? modelOverrideDue(entry, Date.now())
         ? modelOverrideExpiredText
         : '切り替え中'
-      : '切り替えなし（今の設定で動いています）',
+      : step.id === 'review'
+        ? '受付設定（PC・旧Worker・実行中のジョブでは異なる場合があります）'
+        : '切り替えなし（今の設定で動いています）',
   });
   forms.set(step.id, {
     controls,

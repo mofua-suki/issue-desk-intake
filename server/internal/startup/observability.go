@@ -20,7 +20,7 @@ func (a *App) initializeObservability() error {
 		a.Drift.CompatLimit = int(n)
 	}
 	notify := func(ctx context.Context, notice map[string]any) (map[string]any, error) {
-		result := adminapi.NotifyPhone(ctx, a.CurrentConfig().RuntimeDir, adminapi.PhoneNotice{Title: fleet.Text(notice["title"]), Body: fleet.Text(notice["body"]), URL: fleet.Text(notice["url"])}, nil)
+		result := adminapi.NotifyPhoneLogged(ctx, a.CurrentConfig().RuntimeDir, adminapi.PhoneNotice{Title: fleet.Text(notice["title"]), Body: fleet.Text(notice["body"]), URL: fleet.Text(notice["url"])}, nil, a.Log)
 		return map[string]any{"sent": result.Sent, "failed": result.Failed, "subscriptions": result.Subscriptions}, nil
 	}
 	a.AIFailures = operations.NewAIFailures(a.ctx, a.Config.RuntimeDir, notify)

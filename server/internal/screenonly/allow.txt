@@ -11,7 +11,6 @@ server/internal/issueapi/close.go|screen-message|1	同上。
 server/internal/issueapi/comment.go|screen-kind|6	最終承認・削除・権限の承認は運用代行トークンでも利用者の発言を添えて送れ、ここは画面とトークンの記録・検査の分岐。返信の /codex 操作の制限と、理由の欄の扱いの分岐。
 server/internal/issueapi/comment.go|screen-message|3	最終承認・削除・権限の承認の断りの文（運用代行トークンからも利用者の発言を添えて送れる）。
 server/internal/live/events.go|screen-policy|1	画面の表示を更新する通知の流れ（読取）で、承認の操作ではない。
-server/internal/projects/http.go|screen-policy|1	プロジェクトの相談の会話・作成の再開・分割案の起票は画面の相談の操作。作成への同意（approve）と読取は運用代行トークンも可。
 server/internal/screenapi/service.go|screen-policy|2	画面だけの計測送信（/api/list/timing）と、画面・NASの一時キー向けの既定の経路。一覧と個別行の読取は一時キーでも可で、承認の操作ではない。
 server/internal/consultations/draft-routes.go|pc-off|2	相談の新規作成（トークンは /api/issues から始める）と、相談の編集・優先度の変更（NASの一時キーでも可）で、承認の操作ではない。
 server/internal/httpapi/notice_routes.go|pc-off|1	有事の「自分で対応する」は利用者の返答で、画面とNASの一時キーで受け付ける（NASのチャットのAIが送れる）。

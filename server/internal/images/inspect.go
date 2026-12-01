@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"hash/crc32"
 	"io"
 	"regexp"
@@ -133,7 +134,7 @@ func inspectPNG(data []byte) (Inspection, error) {
 	}
 	var extra [1]byte
 	n, e := bounded.Read(extra[:])
-	if n != 0 || e != io.EOF {
+	if n != 0 || !errors.Is(e, io.EOF) {
 		return out, invalid()
 	}
 	return out, nil

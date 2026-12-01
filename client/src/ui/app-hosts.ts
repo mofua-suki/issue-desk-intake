@@ -1,6 +1,6 @@
 // ホームのPC担当、停止状態と負荷の表示。
 
-// 最後に読めた GET /api/hosts の応答（server/src/intake-hosts.mjs の形）。読めなければ null（表の欄を出さない）。
+// 最後に読めた GET /api/hosts の応答（server/internal/hosts の形）。読めなければ null（表の欄を出さない）。
 let hostsState: HostsResponse | null = null;
 
 const hostsValid = (v: unknown): v is HostsResponse =>
@@ -53,12 +53,110 @@ const hostsHeld = (h: Host): h is Host & { environmentHold: HostHold } =>
   typeof h.environmentHold === 'object' &&
   typeof h.environmentHold.reason === 'string';
 const hostsHeldLabel = '実行環境の問題で停止中';
+const hostsIntakeHoldKinds: Record<string, string> = {
+  swap_wait: '入れ替え待ち',
+  codex_unavailable: 'Codex利用不能',
+  environment_hold: '実行環境の問題',
+  usage_limit: '利用上限',
+  auth_unavailable: '認証切れ',
+  color_standby: '待機色',
+  scan_not_ready: '起動確認中',
+};
+const hostsIntakeHoldProviders: Record<string, string> = {
+  codex: 'Codex',
+  claude: 'Claude',
+  antigravity: 'Antigravity',
+};
+const hostsProviderHoldFreshMs = 6 * 60 * 1000;
+function hostsIntakeHoldFresh(h: Host) {
+  if (typeof h.updatedAt !== 'string') return false;
+  const beat = Date.parse(h.updatedAt);
+  if (Number.isNaN(beat)) return false;
+  const checkedAt = hostsState?.checkedAt;
+  const now =
+    typeof checkedAt === 'string' && !Number.isNaN(Date.parse(checkedAt))
+      ? Date.parse(checkedAt)
+      : Date.now();
+  const age = now - beat;
+  return age >= 0 && age < hostsProviderHoldFreshMs;
+}
+function hostsIntakeHoldSplit(h: Host) {
+  const raw = Array.isArray(h.intakeHold?.reasons) ? h.intakeHold.reasons : [];
+  const hostHolds: HostIntakeHoldReason[] = [];
+  const providerHolds: HostIntakeHoldReason[] = [];
+  const separated = h.intakeHoldVersion === 2 && hostsIntakeHoldFresh(h);
+  const envHeld = hostsHeld(h);
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') {
+      if (envHeld && item === 'environment_hold') continue;
+      hostHolds.push({ kind: typeof item === 'string' ? item : '' });
+      continue;
+    }
+    const kind = typeof item.kind === 'string' ? item.kind : '';
+    if (envHeld && kind === 'environment_hold') continue;
+    const provider = typeof item.provider === 'string' ? item.provider : '';
+    if (
+      separated &&
+      (kind === 'usage_limit' || kind === 'auth_unavailable') &&
+      Object.hasOwn(hostsIntakeHoldProviders, provider)
+    ) {
+      providerHolds.push(item);
+      continue;
+    }
+    hostHolds.push(item);
+  }
+  return { hostHolds, providerHolds };
+}
+function hostsIntakeHoldReasonText(r: HostIntakeHoldReason, scoped: boolean) {
+  const kind = typeof r.kind === 'string' ? r.kind : '';
+  const label = hostsIntakeHoldKinds[kind] || kind || '理由不明';
+  const provider =
+    typeof r.provider === 'string' &&
+    Object.hasOwn(hostsIntakeHoldProviders, r.provider)
+      ? hostsIntakeHoldProviders[r.provider]
+      : typeof r.provider === 'string'
+        ? r.provider
+        : '';
+  const until =
+    kind === 'usage_limit' &&
+    typeof r.until === 'string' &&
+    !Number.isNaN(Date.parse(r.until))
+      ? `・解除見込み ${hostsTime(r.until)}`
+      : '';
+  if (scoped && provider) return `${provider} 保留中（${label}${until}）`;
+  return provider ? `${provider}: ${label}${until}` : `${label}${until}`;
+}
+function hostsIntakeHoldLines(h: Host) {
+  const { hostHolds, providerHolds } = hostsIntakeHoldSplit(h);
+  const lines: string[] = [];
+  for (const r of hostHolds) {
+    if (typeof r.detail === 'string' && r.detail.trim()) {
+      lines.push(
+        `${h.name}: 引き取り保留中（${hostsIntakeHoldReasonText(r, false)}）。${r.detail}`,
+      );
+    }
+  }
+  for (const r of providerHolds) {
+    if (typeof r.detail === 'string' && r.detail.trim()) {
+      lines.push(
+        `${h.name}: ${hostsIntakeHoldReasonText(r, true)}（他実行先への配布は継続）。${r.detail}`,
+      );
+    }
+  }
+  return lines;
+}
 // 止めたPCの状態。止めていなければ「−」。実装中・公開中が0件になり「再起動してよい」（受付の restartSafe）なら、
 // それを出す（印は共有DBの hosts 表で、server は印のあるPCへ配らないので、反映待ちは無い）。監視が実行環境の問題で
 // 止めていれば「実行環境の問題で停止中」を出す（理由と直し方はその行の下の行）。
 function hostsDrainText(h: Host) {
   const parts = [];
   if (hostsHeld(h)) parts.push(hostsHeldLabel);
+  const { hostHolds, providerHolds } = hostsIntakeHoldSplit(h);
+  if (hostHolds.length)
+    parts.push(
+      `引き取り保留中（${hostHolds.map((r) => hostsIntakeHoldReasonText(r, false)).join('、')}）`,
+    );
+  for (const r of providerHolds) parts.push(hostsIntakeHoldReasonText(r, true));
   // 形の違う値（文字列でない版）は出さない（表全体の描画を止めない）。
   if (
     h.driftHold &&
@@ -263,15 +361,20 @@ const hostsLoadColumns: [string, (host: Host) => string | HTMLElement][] = [
   ['GPU', hostsGpu],
   ['最後の heartbeat', (h) => hostsTime(h.updatedAt)],
 ];
-const hostsRowClass = (h: Host) =>
-  [
+const hostsRowClass = (h: Host) => {
+  const { hostHolds, providerHolds } = hostsIntakeHoldSplit(h);
+  return [
     h.alive === true ? 'host-alive' : 'host-stale',
     hostsDrained(h) ? 'host-drained' : '',
     hostsDrained(h) && h.restartSafe === true ? 'host-restart-safe' : '',
-    hostsHeld(h) ? 'host-held' : '',
+    hostsHeld(h) || hostHolds.length ? 'host-held' : '',
+    !hostsHeld(h) && !hostHolds.length && providerHolds.length
+      ? 'host-provider-held'
+      : '',
   ]
     .filter(Boolean)
     .join(' ');
+};
 function hostsCell(value: string | HTMLElement) {
   return value && typeof value === 'object'
     ? el('td', {}, value)
@@ -311,6 +414,7 @@ function hostsTable(
             ...columns.map(([, value]) => hostsCell(value(h))),
           ),
           ...(details && hostsHeld(h) ? [hostsHeldRow(h)] : []),
+          ...(details ? hostsIntakeHoldLines(h).map(hostsActivityRow) : []),
           ...(details ? hostsActivityLines(h).map(hostsActivityRow) : []),
         ]),
       ),
@@ -353,6 +457,12 @@ function hostsDraw() {
         '再起動の前は「無期限で止める」を押し、「再起動してよい」が出てから再起動してください（実装中・公開中の依頼は止めずに最後まで進みます）。終わったら「受け付けに戻す」を押します。',
       ),
     );
+    if (rows.some((h) => hostsIntakeHoldSplit(h).providerHolds.length > 0))
+      parts.push(
+        hint(
+          '「<実行先> 保留中」は、そのPCで該当の実行先だけ利用上限や認証切れで保留している状態です。ほかの実行先への配布は続きます。',
+        ),
+      );
     if (rows.some(hostsHeld))
       parts.push(
         hint(

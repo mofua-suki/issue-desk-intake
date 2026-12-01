@@ -1,5 +1,5 @@
-// 稼働実績の「優先度の見直し」（Issue #744。集計は server/src/intake-priority-review-store.mjs の collectPriorityReviewStats、定義は
-// docs/priority-review.md『Operating Stats and Request List Display』）。client/src/ui/app.js の一部で、単独のモジュールではない
+// 稼働実績の「優先度の見直し」（Issue #744。集計は
+// server/internal/statistics/priority_review.go）。client/src/ui/app.js の一部で、単独のモジュールではない
 // （client/scripts/build.ts の順に app.js とつなぐ）。priorityReview の無い応答（更新前の受付）では出さない。記録の無い値は
 // ゼロとは出さず「記録なし」「不明（理由）」にする。
 const priorityReviewStatsNotes = [

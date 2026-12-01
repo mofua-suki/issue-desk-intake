@@ -58,6 +58,9 @@ func (s *Service) callDynamic(ctx context.Context, d Record, config map[string]a
 			trigger = "rate_limit_retry"
 		}
 	}
+	if settings.Provider == "antigravity" && full != "" {
+		input = full
+	}
 	timeout := callTimeout(d, step, settings)
 	timeoutRetried, rebuild := false, false
 	missingRetryInFlight := false
@@ -287,6 +290,11 @@ func newCallRequest(ctx context.Context, d Record, config map[string]any, settin
 // attachCallSession resumes the saved session in the request, starts a Claude session
 // when none is saved, and keeps the session ID the provider reports.
 func (s *Service) attachCallSession(ctx context.Context, d Record, request *ai.Request, state *sessionState, settings models.Settings) error {
+	// Antigravity receives the complete input every time and keeps its
+	// private CLI namespace only for the duration of the call.
+	if settings.Provider == "antigravity" {
+		return nil
+	}
 	prepareSessionRequest(request, state)
 	if settings.Provider == "claude" && state.ID == "" {
 		id, err := newID()

@@ -24,6 +24,9 @@ type Service struct {
 	historyCleaned map[string]time.Time
 }
 
+// WorkerHeartbeatFreshness is the two-heartbeat window used to dispatch work.
+const WorkerHeartbeatFreshness = 6 * time.Minute
+
 func (s *Service) clock() time.Time {
 	if s.Now != nil {
 		return s.Now().UTC().Truncate(time.Millisecond)
@@ -114,7 +117,7 @@ func Validate(body map[string]any) (map[string]any, error) {
 		for _, item := range reasons {
 			row := fleet.Object(item)
 			kind := fleet.Text(row["kind"])
-			if !oneOf(kind, "swap_wait", "codex_unavailable", "environment_hold", "usage_limit", "color_standby", "scan_not_ready") || !validTime(row["since"]) || !text(row["detail"], 200) {
+			if !oneOf(kind, "swap_wait", "codex_unavailable", "environment_hold", "usage_limit", "auth_unavailable", "color_standby", "scan_not_ready") || !validTime(row["since"]) || !text(row["detail"], 200) {
 				return nil, invalid("停止理由の形が違います。")
 			}
 			keys := []string{"kind", "since", "detail"}
@@ -122,6 +125,11 @@ func Validate(body map[string]any) (map[string]any, error) {
 				keys = append(keys, "provider", "until", "source", "limitKind")
 				if !text(row["provider"], 50) || fleet.Text(row["provider"]) == "" || !validTime(row["until"]) || !text(row["source"], 50) || fleet.Text(row["source"]) == "" || !oneOf(fleet.Text(row["limitKind"]), "five_hour", "seven_day", "unknown") {
 					return nil, invalid("使用上限の停止理由が不正です。")
+				}
+			} else if kind == "auth_unavailable" {
+				keys = append(keys, "provider")
+				if !text(row["provider"], 50) || fleet.Text(row["provider"]) == "" {
+					return nil, invalid("認証切れの停止理由が不正です。")
 				}
 			}
 			if row == nil || len(row) != len(keys) || !only(row, keys...) {

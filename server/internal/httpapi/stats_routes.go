@@ -110,19 +110,20 @@ func (s *WorkerRoutes) calculateStats(ctx context.Context, r *http.Request, serv
 	} else if r.URL.Path == "/api/stats/overview" {
 		value, err = service.Overview(ctx, r.URL.Query(), repos)
 	} else {
-		started := time.Now()
-		value, err = service.Work(ctx, query, repos)
-		log.Printf("stats calculation table=work duration_ms=%.3f", float64(time.Since(started))/float64(time.Millisecond))
-		if err == nil {
-			out := value.(map[string]any)
-			known := strings.Fields("stopChecks inputBudget implementation tiers usage usageLimits fixedTestUsage rework reviewNotes followups usageReview priorityReview antigravity scope sizeEstimates workTypes testSelection stalls inventory issueBody waits throughput filingCheck consultationBudget giteaReads")
-			var selected map[string]bool
-			raw, exists := r.URL.Query()["tables"]
-			selected, err = selectedStatsTables(raw, exists, known)
-			if err == nil {
-				partial = fillStatsTables(ctx, service, query, known, selected, out)
-			}
+		known := strings.Fields("stopChecks inputBudget implementation tiers usage usageLimits fixedTestUsage rework reviewNotes followups usageReview priorityReview antigravity scope sizeEstimates workTypes testSelection stalls inventory issueBody waits throughput filingCheck consultationBudget giteaReads")
+		raw, exists := r.URL.Query()["tables"]
+		selected, err := selectedStatsTables(raw, exists, known)
+		if err != nil {
+			return statsResult{err: err}
 		}
+		started := time.Now()
+		out, workErr := service.Work(ctx, query, repos)
+		log.Printf("stats calculation table=work duration_ms=%.3f", float64(time.Since(started))/float64(time.Millisecond))
+		if workErr != nil {
+			return statsResult{err: workErr}
+		}
+		partial = fillStatsTables(ctx, service, query, known, selected, out)
+		value = out
 	}
 	if err != nil {
 		return statsResult{err: err}
@@ -162,7 +163,7 @@ func selectedStatsTables(raw []string, exists bool, known []string) (map[string]
 			}
 		}
 		if !valid {
-			return nil, contract.NewProblem(400, "tablesに知らない表の名前があります。", "")
+			return nil, contract.NewProblem(400, "tablesに知らない表の名前があります。使える名前: "+strings.Join(known, ","), "")
 		}
 		selected[key] = true
 	}

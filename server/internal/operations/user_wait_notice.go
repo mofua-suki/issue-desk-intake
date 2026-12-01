@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/jobs"
@@ -120,7 +121,7 @@ func loadUserWaitLedger(ctx context.Context, tx *sql.Tx) ([]userWaitKey, error) 
 	var raw string
 	err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='user-wait-notice' FOR UPDATE").Scan(&raw)
 	saved := []userWaitKey{}
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {

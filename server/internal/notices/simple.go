@@ -48,7 +48,7 @@ func (s *Service) bootNotice(st settings, host string, body map[string]any) (any
 	if boot {
 		id = uuid([]any{host, "boot-check", signature})
 		title = "NASの起動後の点検で戻せませんでした: " + host
-		reason = "戻せなかった対象: " + strings.Join(fleet.Strings(list), ", ") + "。docs/nas-worker-update.md の起動後の点検の節と journalctl -b -u issue-desk-boot-check.service で確認してください。signature: " + signature
+		reason = "戻せなかった対象: " + strings.Join(fleet.Strings(list), ", ") + "。送信元のPCで今回の起動の記録（journalctl -b）を確認してください。signature: " + signature
 	}
 	return s.append(st, id, host, title, reason)
 }

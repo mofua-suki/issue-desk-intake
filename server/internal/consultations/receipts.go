@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
@@ -75,14 +76,18 @@ func (s *Service) validateIssue(data Record) error {
 	if !ok || contract.UTF16Length(strings.TrimSpace(body)) < 1 || contract.UTF16Length(body) > 8000 {
 		return refuse(400, "依頼内容を1〜8000文字で渡してください。")
 	}
-	if p, present := data["provider"]; present && p != "codex" && p != "claude" {
-		return refuse(400, "実行先はcodexまたはclaudeを指定してください。")
+	if p, present := data["provider"]; present && p != "codex" && p != "claude" && p != "antigravity" {
+		return refuse(400, "実行先はcodex、claudeまたはantigravityを指定してください。")
 	}
 	if _, err := s.provider(text(data["provider"])); err != nil {
 		return err
 	}
-	if _, err := consultationProvider(text(data["consultationProvider"])); err != nil {
+	cp, err := validateConsultationProvider(text(data["consultationProvider"]))
+	if err != nil {
 		return err
+	}
+	if cp == "antigravity" && len(fleet.Items(data["images"])) > 0 {
+		return refuse(400, antigravityImagesUnsupported)
 	}
 	if err := requireTier(data["tier"]); err != nil {
 		return err
@@ -166,7 +171,10 @@ func (s *Service) acceptReceipt(ctx context.Context, input Record, kind, draftID
 		}
 		return old, nil
 	}
-	if err != sql.ErrNoRows {
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err := s.checkConsultationProviderEnabled(text(input["consultationProvider"])); err != nil {
 		return nil, err
 	}
 	id := draftID
@@ -184,7 +192,7 @@ func (s *Service) acceptReceipt(ctx context.Context, input Record, kind, draftID
 		if text(current["owner"]) != sender {
 			return nil, contract.NewProblem(409, sendIDUsedMessage, sendIDConflictCode)
 		}
-	} else if err != sql.ErrNoRows {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	at := timestamp(s.options.Now())
@@ -211,7 +219,7 @@ func (s *Service) acceptReceipt(ctx context.Context, input Record, kind, draftID
 		// The unique index waits for a competing transaction to finish. Read
 		// its committed value in a new statement (READ COMMITTED snapshot).
 		err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM intake_receipts WHERE sender=? AND send_id=?"), sender, sendID).Scan(&raw)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, contract.NewProblem(409, sendIDUsedMessage, sendIDConflictCode)
 		}
 		if err != nil {
@@ -399,7 +407,7 @@ func sent(draft, receipt Record, input map[string]any) bool {
 func (s *Service) readDraft(ctx context.Context, id string, p auth.Principal) (Record, error) {
 	var raw string
 	err := s.options.Records.DB.QueryRowContext(ctx, bindSQL("SELECT json FROM intake_receipts WHERE id=?"), id).Scan(&raw)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {

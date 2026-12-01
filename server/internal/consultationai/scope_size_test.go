@@ -3,29 +3,12 @@ package consultationai
 import (
 	"context"
 	"issue-desk-intake/server/internal/fleet"
-	"os"
-	"regexp"
 	"strings"
 	"testing"
 
 	"issue-desk-intake/server/internal/ai"
 )
 
-func TestScopeSizeGuidanceSource(t *testing.T) {
-	raw, err := os.ReadFile("../../../shared/src/intake-request-size.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	match := regexp.MustCompile(`files:\s*(\d+)`).FindSubmatch(raw)
-	if len(match) != 2 || string(match[1]) != intakeRequestFilesText {
-		t.Fatalf("source: %s", match)
-	}
-	for _, phrase := range []string{"4件を目安", "件数だけを理由", "元の対象・受入条件・依存と共通の出典規則"} {
-		if !strings.Contains(instructions, phrase) {
-			t.Fatalf("missing guidance: %s", phrase)
-		}
-	}
-}
 func TestScopeSizeTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

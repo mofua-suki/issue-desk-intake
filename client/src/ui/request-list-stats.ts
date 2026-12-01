@@ -2,8 +2,7 @@ import type { WorkPeriod, WorkDay } from './stats-types.js';
 // 稼働実績の表（並列・日別・工程別）の文言と行。Issue #1489 で client/src/ui/request-list.js から分けた（既存の import は
 // client/src/ui/request-list.js の再エクスポートで保つ）。このファイルは他のモジュールを import しない。
 
-// --- 稼働実績（Issue #246。集計は shared/src/work-stats.mjs） -----------------------------------------------
-// 画面と docs/parallel-implementation.md の「3で入れたもの」で同じ定義を示す。
+// --- 稼働実績（Issue #246。集計は server/internal/statistics/work.go） -----------------------------------------------
 export const workStatsNotes = [
   [
     '対象',

@@ -42,3 +42,46 @@ test('拡張子のない相対指定・無いファイル・type: json の無い
     "9: 相対指定子 './later' に拡張子がありません（Node では読めません）",
   ]);
 });
+
+test('JSON の動的 import に属性が欠けるか誤っている場合を止める', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'typecheck-root-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'data.json'), '{}');
+
+  const invalid = [
+    "import('./data.json')",
+    "import('./data.json', {})",
+    "import('./data.json', { assert: { type: 'json' } })",
+    "import('./data.json', { with: {} })",
+    "import('./data.json', { with: { type: 'javascript' } })",
+    "import('./data.json', { 'with': { 'type': 3 } })",
+    "import('./data.json', { with: null })",
+    "import('./data.json', { ['with']: { ['type']: false } })",
+    "import('./data.json', null)",
+    "import('./data.json', { ...options, with: { type: 'wrong' } })",
+  ];
+  const accepted = [
+    "import('./data.json', { 'with': { 'type': 'json' } })",
+    "import('./data.json', { ['with']: { ['type']: 'json' } })",
+    "import('./data.json', ({ with: { type: 'json' } } as const))",
+    "import('./data.json', options)",
+    "import('./data.json', { with: attributes })",
+    "import('./data.json', { with: { type } })",
+    "import('./data.json', { with: { type: attributeType } })",
+    "import('./data.json', { with: {}, ...options })",
+    "import('./data.json', { with: { type: 'wrong', ...attributes } })",
+    "import('./data.json', { [attributeKey]: attributes })",
+  ];
+  const file = path.join(dir, 'main.ts');
+  const source = [...invalid, ...accepted].join('\n');
+  const problems = specifierProblems(
+    ts.createSourceFile(file, source, ts.ScriptTarget.ES2024, true),
+  ).map((line) => line.replace(/^.*main\.ts:/, ''));
+  assert.deepEqual(
+    problems,
+    invalid.map(
+      (_, index) =>
+        `${index + 1}: JSON の import に with { type: 'json' } がありません`,
+    ),
+  );
+});

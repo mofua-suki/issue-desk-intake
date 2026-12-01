@@ -33,6 +33,8 @@ function harness(fileText?) {
       opened++;
       return {
         call: async (...args) => {
+          if (args[1].startsWith('/api/failure-patterns?'))
+            return { items: [], hasMore: false };
           calls.push(args);
           return { status: 'queued' };
         },
@@ -278,6 +280,8 @@ test('既存の承認条件と403案内を維持する', async () => {
     open: async () => ({
       close() {},
       call: async (...args) => {
+        if (args[1].startsWith('/api/failure-patterns?'))
+          return { items: [], hasMore: false };
         calls.push(args);
         if (args[0] === 'POST')
           throw Object.assign(new Error('拒否'), { status: 403 });
@@ -341,6 +345,8 @@ function preparedHarness() {
     open: async () => ({
       close() {},
       call: async (...a) => {
+        if (a[1].startsWith('/api/failure-patterns?'))
+          return { items: [], hasMore: false };
         calls.push(a);
         if (a[0] === 'GET') {
           if (failGet) throw Error('token=secretvalue');
@@ -678,6 +684,8 @@ test('非同期返信は受理IDで結果を照会し適用後にIssueを読む'
   const calls: any[] = [];
   const logs: string[] = [];
   const call = async (method, route, data?) => {
+    if (route.startsWith('/api/failure-patterns?'))
+      return { items: [], hasMore: false };
     calls.push([method, route, data]);
     if (method === 'POST') {
       assert.equal(data.async, true);
@@ -756,4 +764,102 @@ test('非同期返信の失敗を成功にせず送信は1回だけにする', a
     /送り手が失効/,
   );
   assert.equal(posts, 1);
+});
+
+function scopeHarness(record) {
+  const h = harness();
+  h.options.open = async () => ({
+    call: async (...args) => {
+      h.calls.push(args);
+      return args[0] === 'GET'
+        ? { status: 'queued', dispatchRecord: record }
+        : { status: 'queued' };
+    },
+    close() {},
+  });
+  return h;
+}
+
+const scopeFiles = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
+const extraFiles = 'src/d.ts src/e.ts src/f.ts src/g.ts src/h.ts src/i.ts';
+
+test('担当外の名指しで上限を超える返信は送らない', async () => {
+  const h = scopeHarness({ scope: scopeFiles });
+  await assert.rejects(
+    runCommand([...base, '--text', extraFiles], h.options),
+    /閉じて分けて/,
+  );
+  assert.equal(h.calls.filter(([method]) => method === 'POST').length, 0);
+});
+
+test('通常の返信と範囲不明の返信を送る', async () => {
+  for (const [record, body, warning] of [
+    [{ scope: scopeFiles }, 'src/a.ts を修正', false],
+    [{ scope: scopeFiles }, '確認してください', false],
+    [undefined, 'src/d.ts を修正', true],
+    [{ scope: scopeFiles, scopeCount: 11 }, 'src/d.ts を修正', true],
+  ] as const) {
+    const h = scopeHarness(record);
+    assert.equal(await runCommand([...base, '--text', body], h.options), 0);
+    assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
+    assert.equal(
+      h.logs.filter((line) => line.startsWith('警告:')).length,
+      Number(warning),
+    );
+  }
+});
+
+test('範囲拡大の理由を付けて送信し空の理由を拒否する', async () => {
+  const h = scopeHarness({ scope: scopeFiles });
+  assert.equal(
+    await runCommand(
+      [...base, '--text', extraFiles, '--expand-scope', '理由'],
+      h.options,
+    ),
+    0,
+  );
+  const posts = h.calls.filter(([method]) => method === 'POST');
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0][2].text.endsWith('\n範囲拡大の理由: 理由'));
+  const empty = scopeHarness({ scope: scopeFiles });
+  await assert.rejects(
+    runCommand(
+      [...base, '--text', extraFiles, '--expand-scope', '  '],
+      empty.options,
+    ),
+    /空でない理由/,
+  );
+  assert.equal(empty.calls.length, 0);
+});
+
+test('ディレクトリ内とテストパスは上限の追加に数えない', async () => {
+  const h = scopeHarness({
+    scope: [
+      'src/',
+      'a.ts',
+      'b.ts',
+      'c.ts',
+      'd.ts',
+      'e.ts',
+      'f.ts',
+      'g.ts',
+      'h.ts',
+    ],
+  });
+  const body =
+    'src/new.ts test/new.ts src/new_test.go src/new.test.ts docs/ other/*';
+  assert.equal(await runCommand([...base, '--text', body], h.options), 0);
+  assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
+});
+
+test('範囲拡大の理由を付けた後の長さを検査する', async () => {
+  const h = scopeHarness({ scope: [] });
+  await assert.rejects(
+    runCommand(
+      [...base, '--text', 'あ'.repeat(8000), '--expand-scope', '理由'],
+      h.options,
+    ),
+    /長すぎ/,
+  );
+  assert.equal(h.calls.length, 0);
 });

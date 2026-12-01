@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/appsql"
 	"issue-desk-intake/server/internal/fleet"
@@ -19,7 +20,7 @@ func dispatchHostReasons(r map[string]any, now time.Time, lease float64) []strin
 		return []string{"状態の報告なし（ready・heartbeat 未確認）"}
 	}
 	out := []string{}
-	labels := map[string]string{"swap_wait": "入れ替え待ち", "codex_unavailable": "Codex CLI利用不能", "environment_hold": "実行環境の問題", "usage_limit": "利用上限", "color_standby": "退く色", "scan_not_ready": "確認の未完了・終了中"}
+	labels := map[string]string{"swap_wait": "入れ替え待ち", "codex_unavailable": "Codex CLI利用不能", "environment_hold": "実行環境の問題", "usage_limit": "利用上限", "auth_unavailable": "認証切れ", "color_standby": "退く色", "scan_not_ready": "確認の未完了・終了中"}
 	for _, raw := range fleet.List(fleet.Object(r["intakeHold"])["reasons"]) {
 		reason := fleet.Object(raw)
 		kind := fleet.Text(reason["kind"])
@@ -33,6 +34,8 @@ func dispatchHostReasons(r map[string]any, now time.Time, lease float64) []strin
 		}
 		if kind == "usage_limit" {
 			line += fmt.Sprintf(" / 実行先: %v / 解除の見込み時刻: %v / 上限の種類: %v", reason["provider"], reason["until"], reason["limitKind"])
+		} else if kind == "auth_unavailable" {
+			line += fmt.Sprintf(" / 実行先: %v", reason["provider"])
 		}
 		out = append(out, line)
 	}
@@ -180,7 +183,7 @@ func (s *Service) jobDispatchAlerts(ctx context.Context, list []map[string]any, 
 		var skipHost string
 		var data []byte
 		e = s.PostgreSQL.QueryRowContext(ctx, "SELECT seq,at,host,data FROM job_events WHERE job_id=$1 AND kind='dispatch_skip' ORDER BY seq DESC LIMIT 1", int64(fleet.Number(row["id"]))).Scan(&skipSeq, &skipAt, &skipHost, &data)
-		if e != nil && e != sql.ErrNoRows {
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return nil, e
 		}
 		detail := []string{fmt.Sprintf("実行待ち: %d分（担当PCは待ち始めより後に別のジョブを受け取っています）", int(s.now().Sub(updated).Minutes()))}
@@ -315,7 +318,7 @@ func (s *Service) reservationIdentity(ctx context.Context, id float64) (string, 
 	var issue sql.NullInt64
 	var filed sql.NullTime
 	err := s.PostgreSQL.QueryRowContext(ctx, "SELECT repo,issue,title,filed_at FROM jobs WHERE id=$1", int64(id)).Scan(&repo, &issue, &title, &filed)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return identity, filed, false, nil
 	}
 	if err != nil {

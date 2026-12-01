@@ -40,6 +40,11 @@ const draft = {
   actions: [],
   provider: 'codex',
 };
+const todoStartError = '受付が相談の開始を拒否しました。';
+const todoStartCollision = {
+  error: 'このIDは別の相談に使われています。',
+  code: 'REQUEST_REJECTED',
+};
 const project = {
   id,
   status: 'draft',
@@ -50,13 +55,28 @@ const project = {
 async function setup(
   t: TestContext,
   hash: string,
-  opts: { authenticated?: boolean; holdData?: boolean } = {},
+  opts: {
+    authenticated?: boolean;
+    holdData?: boolean;
+    todoConflictCode?: 'todo_started' | 'REQUEST_REJECTED';
+    todoStartFailure?: 'retained' | 'migrated' | 'missing' | 'collision';
+  } = {},
 ) {
   const built = sharedClientBuild();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boot-parallel-'));
   const cleanup = cleanupStack(t);
   cleanup(() => fs.rmSync(dir, { recursive: true, force: true }));
   const requests: string[] = [];
+  const todo = {
+    id,
+    project: 'first/shared',
+    body: '保存済みTODO',
+    images: [],
+    revision: 'fixture',
+    actions: opts.todoStartFailure ? ['save', 'start'] : ['save'],
+    provider: 'codex',
+  };
+  let startRequests = 0;
   const listUrls: string[] = [];
   let metaResponse: http.ServerResponse | undefined,
     dataResponse: http.ServerResponse | undefined;
@@ -127,16 +147,42 @@ async function setup(
               }
             : list,
         );
-      if (url.pathname === `/api/todos/${id}`)
-        return json(response, {
-          id,
-          project: 'first/shared',
-          body: '保存済みTODO',
-          images: [],
-          revision: 'fixture',
-          actions: ['save'],
-          provider: 'codex',
-        });
+      if (url.pathname === `/api/todos/${id}`) {
+        if (startRequests && opts.todoStartFailure === 'missing')
+          return json(response, { error: 'TODOが見つかりません。' }, 404);
+        if (startRequests && opts.todoStartFailure === 'collision')
+          return json(response, todoStartCollision, 409);
+        const conflict =
+          startRequests && opts.todoStartFailure === 'migrated'
+            ? 'todo_started'
+            : opts.todoConflictCode;
+        if (conflict)
+          return json(
+            response,
+            { error: 'このTODOを開けません。', code: conflict },
+            409,
+          );
+        return json(response, todo);
+      }
+      if (url.pathname === `/api/todos/${id}/save` && request.method === 'POST')
+        return json(response, todo);
+      if (
+        url.pathname === `/api/todos/${id}/start` &&
+        request.method === 'POST'
+      ) {
+        startRequests++;
+        if (opts.todoStartFailure === 'collision')
+          return json(response, todoStartCollision, 409);
+        if (opts.todoStartFailure === 'migrated') {
+          // 移行後に応答本文を失う。応答を始める前に切断すると Chromium が POST を再送する。
+          response.writeHead(202, { 'Content-Type': 'application/json' });
+          response.write('{', () => response.destroy());
+          return;
+        }
+        if (startRequests === 1)
+          return json(response, { error: todoStartError }, 409);
+        return json(response, draft);
+      }
       if (url.pathname === `/api/close-requests/${id}`)
         return json(response, { error: '見つかりません' }, 404);
       if (url.pathname === '/api/ssh-tickets')
@@ -293,6 +339,146 @@ test('TestBootReusesStoredListDelta', { timeout: 120000 }, async (t) => {
   await ui.waitText('差分で更新');
   assert.deepEqual(ui.listUrls, ['/api/list?since=boot&tabs=active']);
 });
+test(
+  '相談開始済みのTODOリンクを同じIDの相談に置き換える',
+  { timeout: 120000 },
+  async (t) => {
+    const ui = await setup(t, `#/todos/${id}`, {
+      todoConflictCode: 'todo_started',
+    });
+    await ui.waitRequest('/api/meta');
+    await ui.waitRequest(`/api/todos/${id}`);
+    const historyLength = await ui.evaluate('history.length');
+    ui.releaseMeta();
+    await ui.waitText('相談本文');
+    assert.ok(ui.requests.includes(`/api/drafts/${id}`));
+    assert.equal(await ui.evaluate('location.hash'), `#/drafts/${id}`);
+    assert.equal(await ui.evaluate('history.length'), historyLength);
+  },
+);
+test(
+  '移行を確認できないTODOリンクは相談に移らない',
+  { timeout: 120000 },
+  async (t) => {
+    const hash = `#/todos/${id}`;
+    const ui = await setup(t, hash, { todoConflictCode: 'REQUEST_REJECTED' });
+    await ui.waitRequest('/api/meta');
+    await ui.waitRequest(`/api/todos/${id}`);
+    ui.releaseMeta();
+    await ui.waitText(
+      'このTODOを開けませんでした。一覧から開き直してください。',
+    );
+    assert.ok(!ui.requests.includes(`/api/drafts/${id}`));
+    assert.equal(await ui.evaluate('location.hash'), hash);
+  },
+);
+test(
+  'TODOの開始が失敗したときは元の理由を表示し同じIDの相談を開かない',
+  { timeout: 120000 },
+  async (t) => {
+    const hash = `#/todos/${id}`;
+    const ui = await setup(t, hash, { todoStartFailure: 'retained' });
+    await ui.waitRequest('/api/meta');
+    ui.releaseMeta();
+    const historyLength = await ui.evaluate('history.length');
+
+    await clickTodoStart(ui);
+    await ui.waitText(todoStartError);
+    assert.equal(await ui.evaluate('location.hash'), hash);
+    assert.equal(await ui.evaluate('history.length'), historyLength);
+    assert.ok(!ui.requests.includes(`/api/drafts/${id}`));
+
+    await clickTodoStart(ui);
+    await ui.waitText('相談本文');
+    assert.equal(await ui.evaluate('location.hash'), `#/drafts/${id}`);
+    assert.equal(await ui.evaluate('history.length'), historyLength);
+    assert.equal(
+      ui.requests.filter((url) => url === `/api/todos/${id}/start`).length,
+      2,
+    );
+  },
+);
+test(
+  'TODOの開始で応答だけを失ったときは移行済みの相談を開く',
+  { timeout: 120000 },
+  async (t) => {
+    const ui = await setup(t, `#/todos/${id}`, {
+      todoStartFailure: 'migrated',
+    });
+    await ui.waitRequest('/api/meta');
+    ui.releaseMeta();
+    const historyLength = await ui.evaluate('history.length');
+
+    await clickTodoStart(ui);
+    await ui.waitText('相談本文');
+    assert.equal(await ui.evaluate('location.hash'), `#/drafts/${id}`);
+    assert.equal(await ui.evaluate('history.length'), historyLength);
+    assert.equal(
+      ui.requests.filter((url) => url === `/api/todos/${id}`).length,
+      2,
+    );
+    assert.equal(
+      ui.requests.filter((url) => url === `/api/todos/${id}/start`).length,
+      1,
+    );
+  },
+);
+test(
+  'TODOの開始時に同じIDが別の相談に使われていれば相談を開かない',
+  { timeout: 120000 },
+  async (t) => {
+    const hash = `#/todos/${id}`;
+    const ui = await setup(t, hash, { todoStartFailure: 'collision' });
+    await ui.waitRequest('/api/meta');
+    ui.releaseMeta();
+    const historyLength = await ui.evaluate('history.length');
+
+    await clickTodoStart(ui);
+    await ui.waitText(todoStartCollision.error);
+    assert.equal(await ui.evaluate('location.hash'), hash);
+    assert.equal(await ui.evaluate('history.length'), historyLength);
+    assert.ok(!ui.requests.includes(`/api/drafts/${id}`));
+  },
+);
+test(
+  'TODOの開始失敗後にTODOが見つからない場合は一覧への案内を出す',
+  { timeout: 120000 },
+  async (t) => {
+    const hash = `#/todos/${id}`;
+    const ui = await setup(t, hash, { todoStartFailure: 'missing' });
+    await ui.waitRequest('/api/meta');
+    ui.releaseMeta();
+
+    await clickTodoStart(ui);
+    await ui.waitText(
+      'このTODOは見つかりません。削除済みか、URLのTODO IDが誤っています。',
+    );
+    assert.equal(await ui.evaluate('location.hash'), hash);
+    assert.ok(!ui.requests.includes(`/api/drafts/${id}`));
+    assert.equal(
+      ui.requests.filter((url) => url === `/api/todos/${id}/start`).length,
+      1,
+    );
+  },
+);
+async function clickTodoStart(ui: Awaited<ReturnType<typeof setup>>) {
+  const clicked = await ui.evaluate(`new Promise(resolve => {
+    const deadline = Date.now() + 10000;
+    const click = () => {
+      const problem = document.querySelector('textarea[aria-label="問題"]');
+      const tier = document.querySelector('select[aria-label="相談の難易度"]');
+      const start = [...document.querySelectorAll('button')].find(button => button.textContent === 'AIと相談を始める →');
+      if (problem && !problem.disabled && tier && start && !start.disabled) {
+        tier.value = 'standard';
+        start.click();
+        resolve(true);
+      } else if (Date.now() > deadline) resolve(false);
+      else setTimeout(click, 20);
+    };
+    click();
+  })`);
+  assert.ok(clicked, 'TODOの相談を開始できる状態になりません');
+}
 test(
   'TestBootAdditionalDirectRoutesWithPendingMeta',
   { timeout: 300000 },

@@ -178,7 +178,7 @@ func loadRecoveryLedger(ctx context.Context, tx *sql.Tx, now time.Time) ([]Recov
 	var raw string
 	rows := []RecoveryRecord{}
 	e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='job-recovery' AND (expires_at IS NULL OR expires_at>$1) FOR UPDATE", now).Scan(&raw)
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return nil, e
 	}
 	if e == nil {
@@ -472,7 +472,7 @@ func (r *JobRecovery) Recheck(ctx context.Context, c RecoveryCandidate) (bool, e
 	var host *string
 	var kind string
 	e := r.Service.PostgreSQL.QueryRowContext(ctx, `SELECT status,hold_reason,generation,lease_host,view,result,kind FROM jobs WHERE id=$1 AND repo=$2 AND issue=$3`, c.Job.ID, c.Job.Repo, c.Job.Issue).Scan(&status, &hold, &generation, &host, &view, &result, &kind)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return false, nil
 	}
 	if e != nil {

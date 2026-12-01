@@ -37,7 +37,9 @@ test(
     }
     write(module, 'export const answer=42');
     assert.equal(await checkTypeScriptQuality('format', root), 1);
-    write(module, valid);
+    assert.equal(await checkTypeScriptQuality('format-write', root), 0);
+    assert.equal(fs.readFileSync(path.join(root, module), 'utf8'), valid);
+    assert.equal(await checkTypeScriptQuality('format', root), 0);
     write(
       'client/src/ui/app-boot.ts',
       'function boot() {\n  const unused = 1;\n  console.log(answer);\n}\n',

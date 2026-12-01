@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"issue-desk-intake/server/internal/fleet"
 )
@@ -35,8 +36,10 @@ type Config struct {
 	AssignmentsPath   string
 	Codex             string
 	Claude            string
+	Antigravity       string
 	TokenFile         string
 	Port              int
+	NoticeRetention   time.Duration
 	Bind              string
 	PublicURL         string
 	Repositories      []string
@@ -66,7 +69,7 @@ func readObject(file string) (map[string]any, error) {
 		return nil, errors.New("設定ファイルのJSONが不正です")
 	}
 	var trailing any
-	if decoder.Decode(&trailing) != io.EOF {
+	if !errors.Is(decoder.Decode(&trailing), io.EOF) {
 		return nil, errors.New("設定ファイルに余分な内容があります")
 	}
 	return value, nil
@@ -198,6 +201,10 @@ func normalize(file, applicationDir string, value map[string]any) (*Config, erro
 	if err != nil {
 		return nil, err
 	}
+	retention, err := noticeRetention(intake)
+	if err != nil {
+		return nil, err
+	}
 	repositories, err := configRepositories(value)
 	if err != nil {
 		return nil, err
@@ -206,7 +213,22 @@ func normalize(file, applicationDir string, value map[string]any) (*Config, erro
 		return nil, err
 	}
 	runtime := fleet.Text(value["runtimeDir"])
-	return &Config{AppPostgresDSN: os.Getenv("ISSUE_DESK_DATABASE_URL"), File: file, ApplicationDir: applicationDir, Values: value, RuntimeDir: runtime, SQLiteFile: filepath.Join(runtime, "state", "intake.sqlite"), LedgerFile: filepath.Join(runtime, "state", "intake-desk-numbers.jsonl"), FleetPath: filepath.Join(applicationDir, "fleet.json"), AssignmentsPath: filepath.Join(applicationDir, "assignments.json"), Codex: fleet.Text(value["codex"]), Claude: fleet.Text(value["claude"]), TokenFile: fleet.Text(value["intakeTokenFile"]), Port: port, Bind: bind, PublicURL: public, Repositories: repositories, groupWarnings: &repositoryGroupWarnings{}}, nil
+	return &Config{AppPostgresDSN: os.Getenv("ISSUE_DESK_DATABASE_URL"), File: file, ApplicationDir: applicationDir, Values: value, RuntimeDir: runtime, SQLiteFile: filepath.Join(runtime, "state", "intake.sqlite"), LedgerFile: filepath.Join(runtime, "state", "intake-desk-numbers.jsonl"), FleetPath: filepath.Join(applicationDir, "fleet.json"), AssignmentsPath: filepath.Join(applicationDir, "assignments.json"), Codex: fleet.Text(value["codex"]), Claude: fleet.Text(value["claude"]), Antigravity: os.Getenv("ISSUE_DESK_INTAKE_ANTIGRAVITY"), TokenFile: fleet.Text(value["intakeTokenFile"]), Port: port, NoticeRetention: retention, Bind: bind, PublicURL: public, Repositories: repositories, groupWarnings: &repositoryGroupWarnings{}}, nil
+}
+
+// noticeRetention validates whole hours before converting to a duration.
+func noticeRetention(intake map[string]any) (time.Duration, error) {
+	const defaultHours = 24
+	raw, exists := intake["noticeRetentionHours"]
+	if !exists {
+		return defaultHours * time.Hour, nil
+	}
+	n := fleet.Number(raw)
+	const maxHours = int64((1<<63 - 1) / int64(time.Hour))
+	if n < 1 || n > float64(maxHours) || n != float64(int64(n)) {
+		return 0, errors.New("運用通知の整理期間は正の整数時間で指定してください")
+	}
+	return time.Duration(int64(n)) * time.Hour, nil
 }
 
 // normalizeFiles は保存先・認証ファイル・方針ファイルなどのパスを設定ファイルの場所から絶対パスにし、ホスト作業用SSHの方針の既定を補う。

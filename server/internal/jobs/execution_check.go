@@ -220,7 +220,7 @@ func executionCheckReplayed(ctx context.Context, tx *sql.Tx, id int64, checkID s
 		}
 		return true, nil
 	}
-	if e != sql.ErrNoRows {
+	if !errors.Is(e, sql.ErrNoRows) {
 		return false, e
 	}
 	return false, nil
@@ -294,7 +294,7 @@ func (s *Store) confirmReportWaitMerge(ctx context.Context, job *Job, head strin
 	sourceRepo, targetRepo := fleet.Object(source["repo"]), fleet.Object(target["repo"])
 	branch := fleet.Text(targetRepo["default_branch"])
 	return fleet.WholeNumber(pull["number"]) == *job.PR && pull["merged"] == true &&
-		pull["merge_commit_sha"] == head && source["sha"] == head && source["ref"] == *job.Branch &&
+		pull["merge_commit_sha"] == head && source["sha"] == head && contract.PullHeadIs(source, *job.PR, *job.Branch) &&
 		sourceRepo["full_name"] == job.Repo && targetRepo["full_name"] == job.Repo &&
 		branch != "" && target["ref"] == branch, nil
 }
@@ -342,7 +342,7 @@ func (s *Store) confirmFailedMergedPull(ctx context.Context, job *Job, head stri
 	sourceRepo, targetRepo := fleet.Object(source["repo"]), fleet.Object(target["repo"])
 	merge := fleet.Text(pull["merge_commit_sha"])
 	branch := fleet.Text(targetRepo["default_branch"])
-	if fleet.WholeNumber(pull["number"]) != *job.PR || pull["merged"] != true || !mergeCommitPattern.MatchString(merge) || source["sha"] != head || source["ref"] != *job.Branch || sourceRepo["full_name"] != job.Repo || targetRepo["full_name"] != job.Repo || branch == "" || target["ref"] != branch {
+	if fleet.WholeNumber(pull["number"]) != *job.PR || pull["merged"] != true || !mergeCommitPattern.MatchString(merge) || source["sha"] != head || !contract.PullHeadIs(source, *job.PR, *job.Branch) || sourceRepo["full_name"] != job.Repo || targetRepo["full_name"] != job.Repo || branch == "" || target["ref"] != branch {
 		return "", nil
 	}
 	return merge, nil

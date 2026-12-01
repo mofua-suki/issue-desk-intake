@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/hostd"
 	"strings"
@@ -35,7 +36,7 @@ func (s *Service) release(ctx context.Context, host, current string) (*hostd.Rel
 func (s *Service) desiredRelease(ctx context.Context, host, current string) (*hostd.Release, error) {
 	var flavor string
 	e := s.DB.QueryRowContext(ctx, "SELECT flavor FROM host_image_results WHERE host=$1 AND left(tag,12)=$2 AND status='success' ORDER BY at DESC LIMIT 1", host, current[:12]).Scan(&flavor)
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return nil, e
 	}
 	knownFlavor := e == nil

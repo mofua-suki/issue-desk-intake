@@ -31,6 +31,11 @@ fi
 if [ -n "${PUBLIC_SOURCE_SCAN_CONFIG:-}" ]; then
   case $PUBLIC_SOURCE_SCAN_CONFIG in /*) ;; *) fail ;; esac
   node "$SCRIPT_DIR/../../scripts/scan-public-source-candidates.cjs" "$PUBLIC_SOURCE_SCAN_CONFIG" "$JOBS_REGISTRY" "$output" || fail
+  for pending in "$output"/*.registry-pending.json; do
+    [ -f "$pending" ] || continue
+    node "$SCRIPT_DIR/../../scripts/fix-public-source-replacements.cjs" --apply "$JOBS_REGISTRY" "$output" || fail
+    break
+  done
 fi
 record=$(mktemp "$PREPARATION_ROOT/.latest-prepared.XXXXXXXX") || fail
 trap 'rm -f -- "$record"' EXIT HUP INT TERM

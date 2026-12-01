@@ -10,7 +10,7 @@ const closeStates: Record<string, string> = {
   declined: '「閉じない」を選びました（Issueは変更していません）',
   expired: '依頼の後に再オープンされたため適用しませんでした',
 };
-// 任意終了（voluntary）は受付AIを呼ばず機械判定する（server/src/close-voluntary.mjs）ので、判断の主体をそう表示する。
+// 任意終了（voluntary）は受付AIを呼ばず機械判定する（server/internal/issueapi/close_workflow.go）ので、判断の主体をそう表示する。
 const closeByMachine = (r: CloseRequest) =>
   r.reason === 'voluntary' || r.review?.source === 'machine';
 const closeStateText = (r: CloseRequest) =>
@@ -86,7 +86,7 @@ async function closeRequestView(
   renderCloseRequest(r);
   followCloseRequest(r);
 }
-// 確認中・照合中の間だけ読み直す。読むたびに受付が結果の照合を進める（server/src/close-requests.mjs の reconcileLater）
+// 確認中・照合中の間だけ読み直す。読むたびに受付が結果の照合を進める（server/internal/issueapi/close_workflow.go）
 // ので、画面の「閉じる」の結果が照合中でも同じように読み直す。判断待ちの表示は利用者の操作まで変えない。
 function followCloseRequest(r: CloseRequest) {
   if (!['reviewing', 'closing'].includes(r.status)) return;
@@ -140,7 +140,7 @@ function renderCloseRequest(r: CloseRequest) {
     return button;
   };
   const m = r.material;
-  // 閉じる・閉じないは受付の応答の actions にあるものだけを出す（server/src/intake-actions.mjs）。
+  // 閉じる・閉じないは受付の応答の actions にあるものだけを出す。
   const decisions = [
     ['close', '閉じる'],
     ['keep', '閉じない'],

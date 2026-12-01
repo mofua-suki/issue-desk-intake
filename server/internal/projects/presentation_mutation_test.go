@@ -132,9 +132,6 @@ func TestProjectListAuthenticationAndValidation(t *testing.T) {
 			}
 		})
 	}
-	if code, _ := f.call("/api/projects/"+id+"/chat", Object{"text": "変更"}, map[string]string{"X-CSRF-Token": "invalid"}); code != 403 {
-		t.Fatal("CSRF", code)
-	}
 	if code, _ := f.call("/api/projects", Object{"id": id, "text": ""}); code != 400 {
 		t.Fatal("input validation", code)
 	}

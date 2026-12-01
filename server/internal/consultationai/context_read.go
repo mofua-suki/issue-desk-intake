@@ -27,6 +27,9 @@ type materials struct {
 	evidence     evidenceResult
 	handoff      []handoffItem
 	group        []string
+	omitted      map[string]bool
+	rerequested  map[string]bool
+	recoveryDocs map[string]Document
 }
 
 func (s *Service) newMaterials(d Record, config map[string]any) (*materials, error) {

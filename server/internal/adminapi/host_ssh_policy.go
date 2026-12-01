@@ -15,13 +15,17 @@ import (
 // Principal は署名役（NASの /usr/local/libexec/issue-desk-ssh-sign、root所有）と各PCのsshdの設定が決めた名前で、
 // issue-desk-repair-<PC名> の形に固定されている。名前を変えるときは、署名役と各PCの設定も同時に直す。
 type hostSSHHost struct {
-	Principal string `json:"principal"`
-	User      string `json:"user"`
-	Machine   string `json:"machine"`
+	ConnectionMode string `json:"connectionMode"`
+	Principal      string `json:"principal"`
+	User           string `json:"user"`
+	Machine        string `json:"machine"`
 }
+
+// directPRVerification は、直接PRの固定検証を許可の付与なしで承認する申請元と送り先のPC。
+// 送り先は担当表の順位の候補で、優先のPCが使えないときに次のPCへ送れるよう複数を並べられる。
 type directPRVerification struct {
-	Requester string `json:"requester"`
-	Host      string `json:"host"`
+	Requester string   `json:"requester"`
+	Hosts     []string `json:"hosts"`
 }
 
 type hostSSHPolicy struct {
@@ -64,7 +68,7 @@ func (p *hostSSHPolicy) allows(host, operation string) bool {
 
 func (p *hostSSHPolicy) allowsDirectPRVerify(repo, requester, host, operation string) bool {
 	entry, ok := p.DirectPRVerification[repo]
-	return ok && operation == "verify" && entry.Requester == requester && entry.Host == host && p.allows(host, operation)
+	return ok && operation == "verify" && entry.Requester == requester && contains(entry.Hosts, host) && p.allows(host, operation)
 }
 
 var pcName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -115,7 +119,7 @@ func (p *hostSSHPolicy) valid() bool {
 		return false
 	}
 	for host, v := range p.Hosts {
-		if !pcName.MatchString(host) || v.Principal != "issue-desk-repair-"+host || !singleText(v.User) || !machineName.MatchString(v.Machine) {
+		if (v.ConnectionMode != "" && v.ConnectionMode != "tailscale-ssh") || !pcName.MatchString(host) || v.Principal != "issue-desk-repair-"+host || !singleText(v.User) || !machineName.MatchString(v.Machine) {
 			return false
 		}
 	}
@@ -137,8 +141,15 @@ func (p *hostSSHPolicy) valid() bool {
 		}
 	}
 	for repo, entry := range p.DirectPRVerification {
-		if !fleet.ValidRepo(repo) || !pcName.MatchString(entry.Requester) || entry.Requester == p.Signer.Token || !p.allows(entry.Host, "verify") {
+		if !fleet.ValidRepo(repo) || !pcName.MatchString(entry.Requester) || entry.Requester == p.Signer.Token || len(entry.Hosts) == 0 {
 			return false
+		}
+		seenHosts := make(map[string]bool)
+		for _, host := range entry.Hosts {
+			if seenHosts[host] || !p.allows(host, "verify") {
+				return false
+			}
+			seenHosts[host] = true
 		}
 	}
 	seen := make(map[string]bool)
