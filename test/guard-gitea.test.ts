@@ -9,8 +9,8 @@ import type { TestContext } from 'node:test';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const guard = path.join(repoRoot, 'scripts/guard-gitea.sh');
-const INTAKE = 'gitea-nas:mofua-suki/issue-desk-intake.git';
-const WORKER = 'gitea-nas:mofua-suki/issue-desk-worker.git';
+const INTAKE = 'example-git:mofua-suki/issue-desk-intake.git';
+const WORKER = 'example-git:mofua-suki/issue-desk-worker.git';
 // 実在の資格情報の書式をまねない合成値（32文字以上・数字を含む英数字の並びとして扱われる）
 const SECRET = '0123456789abcdefghijklmnopqrstuvwxyzABCD';
 
@@ -361,9 +361,9 @@ test('一部成功: gofmtが終了コード0でも未整形の出力があれば
 
 test('対応表不足: 未定義のリポジトリは固定の理由で拒否し、検証を実行しない', (t) => {
   for (const origin of [
-    'gitea-nas:mofua-suki/other-project.git',
-    'gitea-nas:someone/issue-desk-intake.git',
-    'gitea-nas:Mofua-suki/Issue-Desk-Intake.git',
+    'example-git:mofua-suki/other-project.git',
+    'example-git:someone/issue-desk-intake.git',
+    'example-git:Mofua-suki/Issue-Desk-Intake.git',
     'issue-desk-intake/issue-desk-intake',
   ]) {
     const box = sandbox(t, origin);
@@ -404,8 +404,8 @@ test('実行不能: originからリポジトリを特定できなければ合格
     null,
     '\n',
     'issue-desk-intake\n',
-    'gitea-nas:mofua-suki/issue desk.git\n',
-    'gitea-nas:mofua-suki/a\ngitea-nas:mofua-suki/issue-desk-intake\n',
+    'example-git:mofua-suki/issue desk.git\n',
+    'example-git:mofua-suki/a\nexample-git:mofua-suki/issue-desk-intake\n',
   ]) {
     const box = sandbox(t, null);
     if (origin !== null) box.set('origin', origin);
@@ -678,7 +678,7 @@ test('環境上書き: 実際の git でも GIT_DIR・GIT_CONFIG_COUNT で別の
     'remote',
     'add',
     'origin',
-    'gitea-nas:mofua-suki/other-project.git',
+    'example-git:mofua-suki/other-project.git',
   );
   const decoy = path.join(box.root, 'decoy');
   fs.mkdirSync(decoy);
@@ -871,7 +871,7 @@ test('コード評価なし: origin・検証の出力・標準入力に埋めた
   const payload = (dir) =>
     `$(touch ${dir}/pwned) \`touch ${dir}/pwned\`; touch ${dir}/pwned`;
   const byOrigin = sandbox(t, null);
-  byOrigin.set('origin', `gitea-nas:mofua-suki/${payload(byOrigin.state)}\n`);
+  byOrigin.set('origin', `example-git:mofua-suki/${payload(byOrigin.state)}\n`);
   assert.equal(
     byOrigin.verify([], { input: payload(byOrigin.state) }).status,
     3,
@@ -1540,7 +1540,7 @@ test('記録の基盤: 引数・対応表に無いリポジトリ・起動環境
     [INTAKE, { args: ['passed'] }, 2, null],
     [INTAKE, { args: [''] }, 2, null],
     [
-      'gitea-nas:mofua-suki/other-project.git',
+      'example-git:mofua-suki/other-project.git',
       {},
       2,
       `${STORE}: 拒否。必須検証の対応表に無いリポジトリのため、記録を扱わない。\n`,
@@ -1848,7 +1848,7 @@ test('記録の基盤 ロケール: UTF-8 のロケールで実行しても、�
   prepareStore(valid, record());
   assert.equal(valid.store([], { env }).stdout, storeOk());
   // origin の名前も ASCII だけを受け付ける（段1の入口も同じ照合を使う）。
-  const origin = sandbox(t, 'gitea-nas:mofua-suki/issue-desk-intaké.git');
+  const origin = sandbox(t, 'example-git:mofua-suki/issue-desk-intaké.git');
   const stored = origin.store([], { env });
   assert.equal(
     stored.stdout,
@@ -2787,7 +2787,7 @@ test('開始できない: リポジトリを特定できない・対応表に無
     '必須検証（段1）: 拒否。必須検証の対応表に無いリポジトリのため、検証済みにできない。\n';
   for (const [origin, status, line] of [
     [null, 3, UNKNOWN],
-    ['gitea-nas:mofua-suki/other-project.git', 2, UNMAPPED],
+    ['example-git:mofua-suki/other-project.git', 2, UNMAPPED],
   ] as [string | null, number, string][]) {
     const box = sandbox(t, origin);
     const store = prepareStore(box, record('passed', 7));
@@ -3468,13 +3468,13 @@ test('検証後の照合: 検証の間に対象のどれかが変わったら、
     ],
     [
       '送信用のURL',
-      (box) => box.set('id-push', 'gitea-nas:someone/elsewhere.git\n'),
+      (box) => box.set('id-push', 'example-git:someone/elsewhere.git\n'),
       '送信先',
     ],
     [
       '送信用のURLの追加',
       (box) =>
-        box.set('id-push', `${INTAKE}\ngitea-nas:someone/elsewhere.git\n`),
+        box.set('id-push', `${INTAKE}\nexample-git:someone/elsewhere.git\n`),
       '送信先',
     ],
     ['内容', (box) => box.set('id-tree', '6'.repeat(40) + '\n'), '内容'],
@@ -3593,7 +3593,7 @@ test('照合不能: 同一性を読めない・要約できないときは、検
     [
       '送信用のURLに制御文字',
       (box) =>
-        box.set('id-push', 'gitea-nas:mofua-suki/issue-desk-intake.git\tx\n'),
+        box.set('id-push', 'example-git:mofua-suki/issue-desk-intake.git\tx\n'),
       '送信先（origin）を読めない',
     ],
     [
@@ -3798,7 +3798,7 @@ test('同一性 実際の git: 作業場所のインデックスを変えずに�
           'set-url',
           '--push',
           'origin',
-          'gitea-nas:someone/elsewhere.git',
+          'example-git:someone/elsewhere.git',
         ),
       '送信先',
     ],

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/jobs"
 	"issue-desk-intake/server/internal/usage"
@@ -18,10 +19,12 @@ import (
 
 // IssueTracking observes jobs; it never grants approval or invokes retry.
 type IssueTracking struct {
-	Service     *Service
-	List        func(context.Context, string, []string, int, int) ([]*jobs.Job, int, error)
-	ReadJob     func(context.Context, string, int64) (*jobs.Job, error)
-	Detail      func(context.Context, string, int64) (map[string]any, error)
+	Service *Service
+	List    func(context.Context, string, []string, int, int) ([]*jobs.Job, int, error)
+	ReadJob func(context.Context, string, int64) (*jobs.Job, error)
+	Detail  func(context.Context, string, int64) (map[string]any, error)
+	// CloseState は終了済みの仕事を確かめる軽い読取（開閉と終了理由だけ）。無ければ Detail を使う。
+	CloseState  func(context.Context, string, int64) (map[string]any, error)
 	ReadTarget  func(context.Context, string, int64) (map[string]any, error)
 	PendingStop func(context.Context, *jobs.Job) (bool, error)
 	Pull        func(context.Context, string, int64) (map[string]any, error)
@@ -74,6 +77,9 @@ func (t *IssueTracking) Reconcile(ctx context.Context) error {
 		}
 	}
 	var problems []error
+	// 1件の通知がどの端末にも届かなかったら、その周期の残りの通知は送らず未配信のまま次の周期へ回す。通知先が断っている
+	// （429・403）間に残り全件を1件ずつ送り続け、1周に数千回の送信と1時間超の待ちがかかっていた。
+	notifyFailed, deferred := false, 0
 	for _, item := range all {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(problems, err)...)
@@ -88,6 +94,12 @@ func (t *IssueTracking) Reconcile(ctx context.Context) error {
 		}
 		if j == nil || j.ID != item.ID {
 			problems = append(problems, errors.New("追跡対象を照合できません"))
+			continue
+		}
+		if skip, err := t.unchangedFinal(ctx, j); err != nil {
+			problems = append(problems, err)
+			continue
+		} else if skip {
 			continue
 		}
 		var observedStop *bool
@@ -155,15 +167,29 @@ func (t *IssueTracking) Reconcile(ctx context.Context) error {
 			problems = append(problems, err)
 			continue
 		}
-		if added && event.State != "running" && event.State != "queued" && t.Notify != nil {
-			result, notifyErr := t.Notify(ctx, map[string]any{"title": "依頼の追跡: " + event.State, "body": usage.Redact(fmt.Sprintf("%s#%d %s 理由: %s 次: %s %s", j.Repo, j.Issue, j.Title, event.Reason, event.Actor, event.Action)), "url": "/#/list/attention"})
+		if added && trackingNotice(event.State) && t.Notify != nil && notifyFailed {
+			deferred++
+		} else if added && trackingNotice(event.State) && t.Notify != nil {
+			// 通知の本文は300文字（UTF-16）までしか送れない。超えると毎回断られて配信済みにならないので切る。
+			body := contract.ClipUTF16(usage.Redact(fmt.Sprintf("%s#%d %s 理由: %s 次: %s %s", j.Repo, j.Issue, j.Title, event.Reason, event.Actor, event.Action)), 300)
+			result, notifyErr := t.Notify(ctx, map[string]any{"title": "依頼の追跡: " + event.State, "body": body, "url": "/#/list/attention"})
 			err = notifyErr
 			if err == nil && result != nil {
-				if _, ok := result["sent"]; ok && (fleet.WholeNumber(result["sent"]) == 0 || fleet.WholeNumber(result["failed"]) > 0) {
-					err = errors.New("追跡通知を配信できませんでした")
+				_, counted := result["sent"]
+				subscriptions, hasSubscriptions := result["subscriptions"]
+				// 届け先の端末が無く、失敗も無いときは再送しても届かないので、配信済みとして扱う（要対応の一覧には
+				// 残る）。状態ファイルを読めないなどの失敗は failed に数えられるので、失敗として送り直す。
+				noDevice := hasSubscriptions && fleet.WholeNumber(subscriptions) == 0 && fleet.WholeNumber(result["failed"]) == 0
+				if counted && !noDevice && (fleet.WholeNumber(result["sent"]) == 0 || fleet.WholeNumber(result["failed"]) > 0) {
+					err = fmt.Errorf("追跡通知を配信できませんでした（送信先%d・送信%d・失敗%d）", fleet.WholeNumber(subscriptions), fleet.WholeNumber(result["sent"]), fleet.WholeNumber(result["failed"]))
 				}
 			}
 			if err != nil {
+				// どの端末にも届かなかったとき（送る前の失敗・送信0件）だけ残りを回す。一部の端末だけが断り
+				// 続けるときに回すと、順の固定された先頭の1件だけが毎周期送られ、後ろの通知が届かなくなる。
+				if notifyErr != nil || result == nil || fleet.WholeNumber(result["sent"]) == 0 {
+					notifyFailed = true
+				}
 				problems = append(problems, err)
 			} else if t.Reserve == nil {
 				if err = t.delivered(ctx, j, event); err != nil {
@@ -172,7 +198,39 @@ func (t *IssueTracking) Reconcile(ctx context.Context) error {
 			}
 		}
 	}
+	if deferred > 0 {
+		problems = append(problems, fmt.Errorf("追跡通知の配信に失敗したため、残り%d件の通知を次の周期へ回しました", deferred))
+	}
 	return errors.Join(problems...)
+}
+
+// unchangedFinal は、マージ済みの仕事を、前回の追跡記録から変わっていなければ読み直さずに飛ばすかを
+// 返す。前回マージを確認していて、仕事の行（世代・状態・更新時刻・PR・head・枝）が同じで、通知も済み、
+// 停止指示も残っていなければ、PRを読み直しても同じ結果になる（マージ済みのPRは戻らない）。マージ済みは
+// 数千件あり、毎周期読み直すと周期が終わらず、同じ周期の有事の判定まで止まっていた。終了済みは、Issueの
+// 再オープンや終了理由の保存し直しが仕事の行と別に起きるので、毎回読み直す。
+func (t *IssueTracking) unchangedFinal(ctx context.Context, j *jobs.Job) (bool, error) {
+	if j.Status != "merged" || j.View["stopRequested"] == true || t.Reserve != nil {
+		return false, nil
+	}
+	value, err := t.Service.OperationalSetting(ctx, trackingKey(j))
+	if err != nil {
+		return false, err
+	}
+	previous := fleet.Object(value)
+	if previous == nil || previous["revision"] != trackingRevision(j) || previous["pending"] == true || previous["state"] != "merged" {
+		return false, nil
+	}
+	if j.LeaseHost != nil {
+		if t.PendingStop == nil {
+			return false, nil
+		}
+		pending, err := t.PendingStop(ctx, j)
+		if err != nil || pending {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func sameTrackedJob(a, b *jobs.Job) bool {
@@ -205,14 +263,19 @@ func (t *IssueTracking) event(ctx context.Context, j *jobs.Job) (trackingEvent, 
 		head, base := fleet.Object(p["head"]), fleet.Object(p["base"])
 		hr, br := fleet.Object(head["repo"]), fleet.Object(base["repo"])
 		branch := fleet.Text(br["default_branch"])
-		if fleet.WholeNumber(p["number"]) == *j.PR && p["merged"] == true && trackingSHA.MatchString(fleet.Text(p["merge_commit_sha"])) && head["sha"] == *j.HeadSHA && head["ref"] == *j.Branch && hr["full_name"] == j.Repo && br["full_name"] == j.Repo && branch != "" && base["ref"] == branch {
+		if fleet.WholeNumber(p["number"]) == *j.PR && p["merged"] == true && trackingSHA.MatchString(fleet.Text(p["merge_commit_sha"])) && head["sha"] == *j.HeadSHA && contract.PullHeadIs(head, *j.PR, *j.Branch) && hr["full_name"] == j.Repo && br["full_name"] == j.Repo && branch != "" && base["ref"] == branch {
 			e.State = "merged"
 			e.Reason = "対象PRのマージを確認"
 			e.Actor = "なし"
 			e.Action = "完了"
 		}
 	case "closed":
-		d, err := t.Detail(ctx, j.Repo, j.Issue)
+		// 終了済みは毎周期すべて確かめるので、開閉と終了理由だけを読む（コメントを読まない）。
+		read := t.Detail
+		if t.CloseState != nil {
+			read = t.CloseState
+		}
+		d, err := read(ctx, j.Repo, j.Issue)
 		if err != nil {
 			return e, err
 		}
@@ -319,13 +382,13 @@ func (t *IssueTracking) reserve(ctx context.Context, j *jobs.Job, event tracking
 		}
 	}
 	key := trackingKey(j)
-	needsNotice := event.State != "running" && event.State != "queued" && t.Notify != nil
+	needsNotice := trackingNotice(event.State) && t.Notify != nil
 	var same, pending bool
 	err = tx.QueryRowContext(ctx, `SELECT value - 'revision' - 'pending' = $2::jsonb - 'revision', COALESCE((value->>'pending')::boolean, false) FROM settings WHERE key=$1 FOR UPDATE`, key, string(raw)).Scan(&same, &pending)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if same && pending {
+	if same && pending && trackingNotice(event.State) {
 		needsNotice = true
 	}
 	if same && !pending {
@@ -369,4 +432,16 @@ func trackingRevision(j *jobs.Job) string {
 	raw, _ := json.Marshal([]any{j.ID, j.Generation, j.Status, j.UpdatedAt, j.PR, j.HeadSHA, j.Branch})
 	hash := sha256.Sum256(raw)
 	return hex.EncodeToString(hash[:])
+}
+
+// trackingNotice は、追跡の状態を通知するかを返す。通知するのは停止・停滞・判断待ちなど利用者や受付の
+// 対処が要る状態だけで、進行中と通常の完了（マージの確認・明示の取り下げ）は記録だけにする
+// （docs/chat-operations.md の追跡）。完了まで通知すると、配信に失敗するたびに未配信のまま残り、
+// マージ済みの読み飛ばしが効かなくなる。
+func trackingNotice(state string) bool {
+	switch state {
+	case "running", "queued", "merged", "withdrawn":
+		return false
+	}
+	return true
 }

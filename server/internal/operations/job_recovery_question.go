@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 
@@ -80,7 +81,7 @@ func recoveryQuestionAnswer(detail, action map[string]any) (bool, string) {
 	if err := decoder.Decode(&basis); err != nil {
 		return false, "代理回答の資料と引用を確認できません。"
 	}
-	if decoder.Decode(new(any)) != io.EOF || len(basis.Sources) < 1 || len(basis.Sources) > 12 {
+	if !errors.Is(decoder.Decode(new(any)), io.EOF) || len(basis.Sources) < 1 || len(basis.Sources) > 12 {
 		return false, "代理回答の根拠が不正です。"
 	}
 	for _, source := range basis.Sources {

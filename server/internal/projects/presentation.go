@@ -42,7 +42,7 @@ func (v presentationSnapshot) present() Object {
 	if approved(p) && v.creatable && !busy && (status == "create_approved" || status == "creation_failed" || status == "creation_blocked" || status == "creating") {
 		actions = append(actions, "create")
 	}
-	if status == "registered" && fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(p["creation"])["steps"])["registered"] != nil && !busy && fleet.ObjectOrEmpty(p["filing"])["status"] != "filed" && fleet.ObjectOrEmpty(p["filing"])["status"] != "host_waiting" {
+	if p["mode"] != "register" && status == "registered" && fleet.ObjectOrEmpty(fleet.ObjectOrEmpty(p["creation"])["steps"])["registered"] != nil && !busy && fleet.ObjectOrEmpty(p["filing"])["status"] != "filed" && fleet.ObjectOrEmpty(p["filing"])["status"] != "host_waiting" {
 		actions = append(actions, "file")
 	}
 	p["actions"] = actions

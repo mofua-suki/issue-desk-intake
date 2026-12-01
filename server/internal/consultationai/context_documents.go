@@ -264,6 +264,10 @@ func (m *materials) restoreReads(ctx context.Context, project string, p *project
 			p.Reads = append(p.Reads, doc)
 			continue
 		}
+		if saved, ok := m.recoveryDocs[documentKey(doc)]; ok {
+			p.Reads = append(p.Reads, saved)
+			continue
+		}
 		restored := doc.Request
 		if project != fleet.Text(m.draft["project"]) && !strings.Contains(restored.File, ":") {
 			restored.File = project + ":" + restored.File

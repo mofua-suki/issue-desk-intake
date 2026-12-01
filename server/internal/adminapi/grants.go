@@ -22,7 +22,11 @@ func grantStatus(row map[string]any, now time.Time) string {
 	return "active"
 }
 func grantView(row map[string]any, now time.Time) map[string]any {
-	return map[string]any{"id": row["id"], "kind": row["kind"], "target": row["target"], "status": grantStatus(row, now), "permanent": row["expires_at"] == nil, "ttlSeconds": row["ttl_seconds"], "expiresAt": row["expires_at"], "evidence": map[string]any{"quote": row["evidence_quote"], "statedAt": row["evidence_stated_at"]}, "createdBy": row["created_by"], "createdAt": row["created_at"], "revokedAt": row["revoked_at"], "revokedBy": row["revoked_by"], "appliedAt": row["applied_at"]}
+	evidence := map[string]any{"quote": row["evidence_quote"], "statedAt": row["evidence_stated_at"]}
+	if row["delegation_id"] != nil {
+		evidence["delegationId"] = row["delegation_id"]
+	}
+	return map[string]any{"id": row["id"], "kind": row["kind"], "target": row["target"], "status": grantStatus(row, now), "permanent": row["expires_at"] == nil, "ttlSeconds": row["ttl_seconds"], "expiresAt": row["expires_at"], "evidence": evidence, "createdBy": row["created_by"], "createdAt": row["created_at"], "revokedAt": row["revoked_at"], "revokedBy": row["revoked_by"], "appliedAt": row["applied_at"]}
 }
 func listGrantRows(ctx context.Context, tx queryRunner, status, kind string, now time.Time) ([]map[string]any, error) {
 	query := "SELECT * FROM permission_grants WHERE 1=1"
@@ -68,9 +72,12 @@ func (s *service) grants(r *http.Request, p auth.Principal) (any, int, error) {
 	if id == "" {
 		data, e := body(r)
 		if e != nil {
+			if s.strategyOfficer(p) && !p.Delegated {
+				return nil, 0, bad(403, "このトークンでは運用の代行が許されていません。")
+			}
 			return nil, 0, e
 		}
-		request, e := s.grantRequest(data, now)
+		request, e := s.grantRequest(data, p, now)
 		if e != nil {
 			return nil, 0, e
 		}
@@ -144,10 +151,20 @@ type grantFields struct {
 	ttl, expires     any
 	quote            string
 	stated           time.Time
+	delegationID     string
 }
 
 // grantRequest validates the body of a grant request.
-func (s *service) grantRequest(data map[string]any, now time.Time) (grantFields, error) {
+func (s *service) grantRequest(data map[string]any, p auth.Principal, now time.Time) (grantFields, error) {
+	if s.strategyOfficer(p) && !p.Delegated {
+		ev := obj(data["evidence"])
+		if ev == nil {
+			return grantFields{}, bad(403, "このトークンでは運用の代行が許されていません。")
+		}
+		if _, exists := ev["delegationId"]; !exists {
+			return grantFields{}, bad(403, "このトークンでは運用の代行が許されていません。")
+		}
+	}
 	if problem := contract.OnlyKeys(data, "id", "kind", "target", "ttlSeconds", "permanent", "evidence"); problem != nil {
 		return grantFields{}, problem
 	}
@@ -183,19 +200,54 @@ func (s *service) grantRequest(data map[string]any, now time.Time) (grantFields,
 	if evidence == nil {
 		return grantFields{}, bad(400, "許可の根拠を指定してください。")
 	}
-	if problem := contract.OnlyKeys(evidence, "quote", "statedAt"); problem != nil {
+	if problem := contract.OnlyKeys(evidence, "quote", "statedAt", "delegationId"); problem != nil {
 		return grantFields{}, problem
 	}
-	quote := strings.TrimSpace(str(evidence["quote"]))
-	stated, ok := moment(evidence["statedAt"])
-	if !ok {
-		parsed, parseErr := time.Parse("2006-01-02T15:04Z07:00", str(evidence["statedAt"]))
-		stated, ok = parsed, parseErr == nil
+	var delegationID string
+	if raw, exists := evidence["delegationId"]; exists {
+		if !s.strategyOfficer(p) && (p.Kind != auth.PC || !p.Delegated) {
+			return grantFields{}, bad(400, "委任の記録は参謀のトークンか運用の代行を許したPC別トークンだけが指定できます。")
+		}
+		text, ok := raw.(string)
+		if !ok || !grantPattern.MatchString(text) {
+			return grantFields{}, bad(400, "delegationIdの形式を確認してください。")
+		}
+		if kind != delegationKindRetry {
+			return grantFields{}, bad(400, "この許可の種類では委任の記録を指定できません。")
+		}
+		delegationID = text
 	}
-	if quote == "" || strings.ContainsRune(quote, 0) || utf8.RuneCountInString(quote) > 2000 || !ok || stated.After(now) || stated.Before(now.Add(-7*24*time.Hour)) {
+	quote := strings.TrimSpace(str(evidence["quote"]))
+	stated, ok := parseStatedAt(evidence["statedAt"])
+	if quote == "" || strings.ContainsRune(quote, 0) || utf8.RuneCountInString(quote) > 2000 || !ok || stated.After(now) {
+		if delegationID != "" {
+			return grantFields{}, bad(400, "根拠の引用と未来でない発言時刻を指定してください。")
+		}
 		return grantFields{}, bad(400, "根拠の引用と7日以内の発言時刻を指定してください。")
 	}
-	return grantFields{id: id, kind: kind, target: target, ttl: ttl, expires: expires, quote: quote, stated: stated}, nil
+	if delegationID == "" && stated.Before(now.Add(-7*24*time.Hour)) {
+		return grantFields{}, bad(400, "根拠の引用と7日以内の発言時刻を指定してください。")
+	}
+	return grantFields{id: id, kind: kind, target: target, ttl: ttl, expires: expires, quote: quote, stated: stated, delegationID: delegationID}, nil
+}
+
+func validateDelegation(ctx context.Context, tx *repairTx, g grantFields) error {
+	delegation, e := queryMap(ctx, tx, "SELECT * FROM strategist_delegations WHERE id=? FOR SHARE", g.delegationID)
+	if e != nil {
+		return e
+	}
+	if delegation == nil || delegation["revoked_at"] != nil || delegation["kind"] != g.kind {
+		return bad(409, "委任の記録が無効です。")
+	}
+	projects, e := decodeDelegationProjects(delegation["projects"])
+	if e != nil || !delegationAllowsTarget(projects, g.target) {
+		return bad(409, "委任の記録が無効です。")
+	}
+	delegationStated, ok := moment(delegation["stated_at"])
+	if !ok || g.stated.Before(delegationStated) {
+		return bad(409, "委任の記録が無効です。")
+	}
+	return nil
 }
 
 // createGrant saves a new grant. A repeated request with the same content
@@ -207,10 +259,20 @@ func createGrant(ctx context.Context, tx *repairTx, g grantFields, p auth.Princi
 	}
 	if same != nil {
 		sameTime, _ := moment(same["evidence_stated_at"])
-		if same["kind"] != g.kind || same["target"] != g.target || !reflect.DeepEqual(same["ttl_seconds"], g.ttl) || same["evidence_quote"] != g.quote || !sameTime.Equal(g.stated) {
+		if same["kind"] != g.kind || same["target"] != g.target || !reflect.DeepEqual(same["ttl_seconds"], g.ttl) || same["evidence_quote"] != g.quote || !sameTime.Equal(g.stated) || str(same["delegation_id"]) != g.delegationID {
 			return nil, bad(409, "同じidで内容の違う許可の付与が既にあります。")
 		}
+		if g.delegationID != "" {
+			if e := validateDelegation(ctx, tx, g); e != nil {
+				return nil, e
+			}
+		}
 		return same, nil
+	}
+	if g.delegationID != "" {
+		if e := validateDelegation(ctx, tx, g); e != nil {
+			return nil, e
+		}
 	}
 	active, e := queryMaps(ctx, tx, "SELECT * FROM permission_grants WHERE revoked_at IS NULL")
 	if e != nil {
@@ -229,7 +291,11 @@ func createGrant(ctx context.Context, tx *repairTx, g grantFields, p auth.Princi
 	if count >= 10 {
 		return nil, bad(409, "有効な許可の付与は10件までです。")
 	}
-	_, e = tx.ExecContext(ctx, "INSERT INTO permission_grants(id,kind,target,ttl_seconds,expires_at,evidence_quote,evidence_stated_at,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)", g.id, g.kind, g.target, g.ttl, g.expires, g.quote, iso(g.stated), actor(p), iso(now))
+	var delegationArg any
+	if g.delegationID != "" {
+		delegationArg = g.delegationID
+	}
+	_, e = tx.ExecContext(ctx, "INSERT INTO permission_grants(id,kind,target,ttl_seconds,expires_at,evidence_quote,evidence_stated_at,created_by,created_at,delegation_id) VALUES(?,?,?,?,?,?,?,?,?,?)", g.id, g.kind, g.target, g.ttl, g.expires, g.quote, iso(g.stated), actor(p), iso(now), delegationArg)
 	if e != nil {
 		return nil, e
 	}

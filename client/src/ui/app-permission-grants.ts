@@ -1,4 +1,4 @@
-// 受付の /app.js に結合する許可の付与の一覧・詳細（docs/permission-grants.md『Grant Screen』）。
+// 受付の /app.js に結合する許可の付与の一覧・詳細（登録の手順は skills/issue-desk-issue-control/refs/grants.md）。
 const permissionGrantStatusLabels: Record<string, string> = {
   active: '有効',
   expired: '期限切れ',

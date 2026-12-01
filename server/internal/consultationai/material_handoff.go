@@ -16,6 +16,9 @@ var handoffReference = regexp.MustCompile(`([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[
 
 const handoffLimit = 24000
 
+// lineNumberOnly is the path part of a stack trace line read as owner/repo:path:range.
+var lineNumberOnly = regexp.MustCompile(`^[0-9]+$`)
+
 type handoffItem struct {
 	doc      Document
 	children []int
@@ -34,6 +37,12 @@ func (m *materials) prepareHandoff(ctx context.Context, draft, answer Record) (b
 	add := func(text string, children []int) {
 		for _, sub := range handoffReference.FindAllStringSubmatch(text, -1) {
 			if sub[1] == fleet.Text(draft["project"]) && len(fleet.Elements(answer["splitIssues"])) == 0 {
+				continue
+			}
+			// A stack trace line (a test file path, then a line number and a column, joined by colons) matches
+			// owner/repo:path:range with only digits in the path part. A file path is never digits only, so such a
+			// match is not a material reference; skip it instead of failing the read on every turn.
+			if lineNumberOnly.MatchString(sub[3]) {
 				continue
 			}
 			wants = append(wants, wanted{sub[1], sub[2], sub[3], sub[4], sub[0], children})

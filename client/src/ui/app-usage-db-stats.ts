@@ -1,5 +1,5 @@
 // 稼働実績の AI の使用量の「リポジトリ別（工程ごと）」と「上限の使用率（Claude・Codex）」の表（Issue #1155。集計は
-// server/src/usage-db-stats.mjs、定義は docs/ai-usage-db.md『Stats from the database』）。client/src/ui/app.js の一部で、単独のモジュールではない
+// server/internal/statistics）。client/src/ui/app.js の一部で、単独のモジュールではない
 // （client/scripts/build.ts の順に app-stats.js の後へつなぐ）。使用量の表の列と値（weightedUsageHeaders・weightedUsageCells・
 // weightedUsageNone）は client/src/ui/app-stats.js のものを使う。値の無い項目は「不明」、記録が無ければ「記録なし」で、ゼロとは出さない。
 const usageDbProviderNames: Record<string, string> = {

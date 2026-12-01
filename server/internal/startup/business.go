@@ -83,7 +83,8 @@ func (a *App) registerBusiness(ctx context.Context) (err error) {
 	a.Consultations, err = consultations.New(consultations.Options{FamilyJobs: a.familyJobs, FamilyIssues: a.familyIssues, Records: a.Records, Auth: a.Auth, PublicURL: a.Config.PublicURL, Project: a.Project,
 		PublishDraft:       func(d consultations.Record) { a.Publish(map[string]any(d)) },
 		RepositoryArchived: a.Gitea.RepositoryArchived,
-		Providers:          func() []string { return []string{"codex", "claude"} },
+		Providers:          func() []string { return []string{"codex", "claude", "antigravity"} },
+		AntigravityEnabled: a.Config.Antigravity != "",
 		InitialTier: func(provider, requested string, at time.Time) (consultations.Record, error) {
 			c, e := a.Values()
 			if e != nil {
@@ -125,7 +126,7 @@ func (a *App) registerBusiness(ctx context.Context) (err error) {
 	if err = sessions.Register(a.Mux, sessions.Options{Auth: a.Auth, Store: a.SQLite, PublicURL: a.Config.PublicURL}); err != nil {
 		return err
 	}
-	if err = adminapi.Register(a.Mux, &adminapi.Options{AppDB: a.SQLite.DB(), Postgres: a.DB, RuntimeDir: a.Config.RuntimeDir, Auth: a.Auth, Config: c, Publish: a.Publish, AllowProject: func(repo string) bool { return a.Project(repo) == nil }, DirectPRBase: a.defaultBranchHead, Log: a.Log}); err != nil {
+	if err = adminapi.Register(a.Mux, &adminapi.Options{AppDB: a.SQLite.DB(), Postgres: a.DB, RuntimeDir: a.Config.RuntimeDir, Auth: a.Auth, Config: c, Publish: a.Publish, AllowProject: func(repo string) bool { return a.Project(repo) == nil }, DirectPRBase: a.defaultBranchHead, Log: a.Log, StrategyOfficer: fleet.Text(fleet.Object(c["projectCreation"])["strategyOfficer"])}); err != nil {
 		return err
 	}
 	if err = images.Register(a.Mux, images.Options{AppDB: a.SQLite.DB(), Auth: a.Auth, Project: a.Project, Issue: func(ctx context.Context, repo string, n int64) error {

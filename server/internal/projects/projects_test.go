@@ -105,7 +105,8 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(e)
 	}
 	f := &fixture{t: t, db: db, git: &fakeGit{}}
-	f.options = Options{AppDB: db.DB(), Auth: a, Owner: "owner", Now: func() time.Time { return now }, Answer: func(context.Context, Object) (Object, error) { return answer(), nil }, Gitea: f.git, ConfigFile: "fixture", Preflight: func(context.Context, Object, Object) error { return nil }, Registration: func(context.Context, string, Object, Object) (bool, error) { return true, nil }, Registered: func(context.Context, Object) error { return nil }, Home: func(string) string { return "nas" }, Repositories: func() []string { return []string{} }, Collaborators: func(string) []string { return []string{"owner", "intake", "intake", "missing"} }}
+	f.options = Options{AppDB: db.DB(), Auth: a, Owner: "owner", Now: func() time.Time { return now }, Answer: func(context.Context, Object) (Object, error) { return answer(), nil }, Gitea: f.git, ConfigFile: "fixture", Preflight: func(context.Context, Object, Object) error { return nil }, Registration: func(context.Context, string, Object, Object) (bool, error) { return true, nil }, Registered: func(context.Context, Object) error { return nil }, Home: func(string) string { return "nas" }, Repositories: func() []string { return []string{} }, Collaborators: func(string) []string { return []string{"owner", "intake", "intake", "missing"} }, StrategyOfficer: "officer"}
+	f.addToken("officer-id", "officer", officerToken, false)
 	f.restart()
 	t.Cleanup(func() { f.s.Close(); db.Close() })
 	return f
@@ -122,7 +123,18 @@ func (f *fixture) restart() {
 		f.t.Fatal(e)
 	}
 }
-func (f *fixture) call(path string, input any, headers ...map[string]string) (int, Object) {
+
+// officerToken is the strategy officer's PC token, the only sender of the creation operations.
+var officerToken = "idk_" + strings.Repeat("o", 43)
+
+// call sends a creation operation as the strategy officer.
+func (f *fixture) call(path string, input any) (int, Object) {
+	f.t.Helper()
+	return f.tokenCall("POST", path, officerToken, input)
+}
+
+// screenCall sends path with the screen session (cookie, Origin and CSRF).
+func (f *fixture) screenCall(path string, input any, headers ...map[string]string) (int, Object) {
 	f.t.Helper()
 	raw, _ := json.Marshal(input)
 	r := httptest.NewRequest("POST", "http://127.0.0.1:8787"+path, bytes.NewReader(raw))
@@ -163,7 +175,7 @@ func (f *fixture) wait(status string) Object {
 	f.t.Fatalf("status did not become %s: %v", status, p)
 	return nil
 }
-func TestProjectScreenApprovalDefinitionFenceAndCreate(t *testing.T) {
+func TestProjectApprovalDefinitionFenceAndCreate(t *testing.T) {
 	f := newFixture(t)
 	code, v := f.call("/api/projects", Object{"id": id, "text": "プロジェクトを作る"})
 	if code != 202 {
@@ -171,19 +183,11 @@ func TestProjectScreenApprovalDefinitionFenceAndCreate(t *testing.T) {
 	}
 	p := f.wait("ready")
 	if f.git.createCalls != 0 {
-		t.Fatal("画面承認前に作成しました")
+		t.Fatal("同意の前に作成しました")
 	}
 	code, _ = f.call("/api/projects/"+id+"/approve", Object{"fingerprint": "bad"})
 	if code != 409 {
 		t.Fatal(code)
-	}
-	code, _ = f.call("/api/projects/"+id+"/approve", Object{"fingerprint": p["fingerprint"]}, map[string]string{"X-CSRF-Token": "bad"})
-	if code != 403 {
-		t.Fatal("CSRF bypass", code)
-	}
-	code, _ = f.call("/api/projects/"+id+"/approve", Object{"fingerprint": p["fingerprint"]}, map[string]string{"Origin": "https://attacker.invalid"})
-	if code != 403 {
-		t.Fatal("Origin bypass", code)
 	}
 	code, v = f.call("/api/projects/"+id+"/approve", Object{"fingerprint": p["fingerprint"]})
 	if code != 200 {
@@ -521,5 +525,21 @@ func TestProjectFivePathPlanIsOutsideConsultationSizeCheck(t *testing.T) {
 func TestNewRequiresAuth(t *testing.T) {
 	if _, err := New(Options{AppDB: &sql.DB{}}); err == nil {
 		t.Fatal("New accepted AppDB without Auth")
+	}
+}
+
+func TestProjectCreateAcceptsAntigravityImplementationProvider(t *testing.T) {
+	f := newFixture(t)
+	code, v := f.call("/api/projects", Object{"id": id, "text": "Antigravityで実装するプロジェクト", "provider": "antigravity"})
+	if code != 202 || v["provider"] != "antigravity" {
+		t.Fatalf("create antigravity project: %d %v", code, v)
+	}
+	p := f.wait("ready")
+	if p["provider"] != "antigravity" {
+		t.Fatalf("stored provider=%v", p["provider"])
+	}
+	code, v = f.call("/api/projects", Object{"id": "00000000-0000-4000-8000-000000000098", "text": "不正な実装先", "provider": "unknown"})
+	if code != 400 {
+		t.Fatalf("invalid provider accepted: %d %v", code, v)
 	}
 }

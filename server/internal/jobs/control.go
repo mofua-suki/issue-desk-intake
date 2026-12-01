@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
@@ -121,7 +122,7 @@ func controlReceiptReplayed(ctx context.Context, tx *sql.Tx, id int64, actionID,
 		}
 		return true, nil
 	}
-	if e != sql.ErrNoRows {
+	if !errors.Is(e, sql.ErrNoRows) {
 		return false, e
 	}
 	return false, nil

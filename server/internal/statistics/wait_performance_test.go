@@ -233,7 +233,7 @@ func TestWaitsHistoryReadScaling(t *testing.T) {
 		q := Query{Project: "o/r", Before: Period{at, at.Add(100 * time.Second)}, After: Period{at.Add(100 * time.Second), at.Add(200 * time.Second)}}
 		work := &statisticsWork{}
 		ctx := context.WithValue(context.Background(), statisticsWorkKey{}, work)
-		value, err := (&Service{Assignments: a}).calculateWaits(ctx, q, all, false)
+		value, err := (&Service{Assignments: a}).calculateWaits(ctx, q, all)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestWaitsStageTimeoutLogging(t *testing.T) {
 					result = jobs
 				}
 			} else {
-				result, err = svc.calculateWaits(ctx, Query{}, map[int64]*waitJob{}, false)
+				result, err = svc.calculateWaits(ctx, Query{}, map[int64]*waitJob{})
 			}
 			if result != nil || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("partial result=%v err=%v", result, err)
@@ -377,7 +377,7 @@ func TestWaitsSameTimeEventsRespectRecordedOrder(t *testing.T) {
 			all := map[int64]*waitJob{1: {ID: 1, Repo: "o/r", Filed: at, Scope: []string{"a/"}, Events: []event{{At: at.Add(10 * time.Second), Kind: "leased", Host: "nas"}}}, 2: {ID: 2, Repo: "other/r", Filed: at, Scope: []string{"b/"}, Events: events}}
 			a := &fleet.Assignments{Implementers: map[string][]string{"o/r": {"nas"}}, Hosts: map[string]*fleet.Host{"nas": {Max: 1}}}
 			period := Period{at, at.Add(time.Minute)}
-			result, err := (&Service{Assignments: a}).calculateWaits(context.Background(), Query{Project: "o/r", Before: period, After: period}, all, false)
+			result, err := (&Service{Assignments: a}).calculateWaits(context.Background(), Query{Project: "o/r", Before: period, After: period}, all)
 			if err != nil {
 				t.Fatal(err)
 			}

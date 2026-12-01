@@ -86,7 +86,6 @@ async function fixture(t: any) {
     conversationId: 'c1',
     socket: path.join(dir, 'sock'),
     journal,
-    codexVersion: '0.171.0',
   };
   const save = () =>
     fs.writeFileSync(registration, JSON.stringify(reg), { mode: 0o600 });
@@ -100,43 +99,45 @@ async function fixture(t: any) {
     defer: false,
     lost: false,
     race: false,
-    version: '0.171.0',
+    userAgent: 'codex_app_server/0.171.0' as any,
     readFailure: false,
+    connectFailure: false,
   };
   const calls: string[] = [];
   const dependencies: any = {
     socketStat: () => ({ isSocket: () => true, uid: state.owner }),
-    connect: async () => ({
-      notify: (method: string) => calls.push(method),
-      close: () => {},
-      call: async (method: string, params: any) => {
-        calls.push(method);
-        if (method === 'thread/read' && state.readFailure)
-          throw Error('read failed');
-        if (method === 'thread/read')
-          return {
-            thread: {
-              id: state.wrong ? 'other' : 'c1',
-              status: { type: state.status },
-              turns: [{ items }],
-            },
-          };
-        if (method === 'turn/start') {
-          messages.push(params);
-          if (state.race) state.status = 'active';
-          if (!state.defer)
-            items.push({
-              type: 'functionCallOutput',
-              name: params.toolOutput.name,
-              output: params.toolOutput.output,
-            });
-          if (state.lost) throw Error('response lost');
-        }
-        return method === 'initialize'
-          ? { userAgent: `codex_app_server/${state.version}` }
-          : {};
-      },
-    }),
+    connect: async () => {
+      if (state.connectFailure) throw Error('connection failed');
+      return {
+        notify: (method: string) => calls.push(method),
+        close: () => {},
+        call: async (method: string, params: any) => {
+          calls.push(method);
+          if (method === 'thread/read' && state.readFailure)
+            throw Error('read failed');
+          if (method === 'thread/read')
+            return {
+              thread: {
+                id: state.wrong ? 'other' : 'c1',
+                status: { type: state.status },
+                turns: [{ items }],
+              },
+            };
+          if (method === 'turn/start') {
+            messages.push(params);
+            if (state.race) state.status = 'active';
+            if (!state.defer)
+              items.push({
+                type: 'functionCallOutput',
+                name: params.toolOutput.name,
+                output: params.toolOutput.output,
+              });
+            if (state.lost) throw Error('response lost');
+          }
+          return method === 'initialize' ? { userAgent: state.userAgent } : {};
+        },
+      };
+    },
   };
   const request = {
     notificationId: 'n1',
@@ -214,14 +215,26 @@ test('同一会話への配信と対象拒否', async (t) => {
   assert.equal(f.messages.length, 4);
 });
 
+test('不正な初期応答では送信しない', async (t) => {
+  const f = await fixture(t);
+  for (const userAgent of ['', null, 42]) {
+    f.state.userAgent = userAgent;
+    assert.equal(await f.call({ notificationId: 'bad' }), 'unsupported');
+  }
+  assert.equal(f.messages.length, 0);
+});
+
 test('配信確認と再照合', async (t) => {
   const f = await fixture(t);
+  f.state.connectFailure = true;
+  assert.equal(await f.call(), 'unknown');
+  f.state.connectFailure = false;
   f.state.status = 'active';
   assert.equal(await f.call(), 'busy');
   f.state.status = 'systemError';
-  assert.equal(await f.call(), 'offline');
+  assert.equal(await f.call(), 'unknown');
   f.state.status = 'notLoaded';
-  assert.equal(await f.call(), 'unsupported');
+  assert.equal(await f.call(), 'closed');
   f.state.status = 'idle';
   f.state.defer = true;
   f.state.race = true;
@@ -258,7 +271,7 @@ test('配信確認と再照合', async (t) => {
   assert.equal(f.calls.includes('turn/interrupt'), false);
 });
 
-test('CLI はヘルプと未対応結果を返す', async (t) => {
+test('CLI はヘルプと不正な登録の結果を返す', async (t) => {
   const help = spawnSync(
     process.execPath,
     ['scripts/codex-issue-watch-deliver.ts', '--help'],
@@ -268,10 +281,6 @@ test('CLI はヘルプと未対応結果を返す', async (t) => {
   assert.match(help.stdout, /--notification-id/);
   assert.match(help.stdout, /unsupported/);
   const f = await fixture(t);
-  f.reg.codexVersion = '0.169.1';
-  f.save();
-  assert.equal(await f.call(), 'unsupported');
-  assert.equal(f.messages.length, 0);
   const cli = spawnSync(
     process.execPath,
     [
@@ -351,7 +360,6 @@ test('合成アプリサーバーの配信後にrecord入口が履歴を照合�
     conversationId,
     socket,
     journal,
-    codexVersion: '0.171.0',
   });
   const state: {
     items: any[];
@@ -359,7 +367,15 @@ test('合成アプリサーバーの配信後にrecord入口が履歴を照合�
     wrong: boolean;
     fail: boolean;
     saveFailure: boolean;
-  } = { items: [], sent: [], wrong: false, fail: false, saveFailure: false };
+    userAgent: string;
+  } = {
+    items: [],
+    sent: [],
+    wrong: false,
+    fail: false,
+    saveFailure: false,
+    userAgent: 'codex-tui/0.172.0',
+  };
   fs.writeFileSync(socket, '');
   const connection = {
     socketStat: () => ({ isSocket: () => true, uid: process.getuid!() }) as any,
@@ -386,7 +402,7 @@ test('合成アプリサーバーの配信後にrecord入口が履歴を照合�
             let result: any = {};
             let error: any;
             if (message.method === 'initialize')
-              result = { userAgent: 'codex_app_server/0.171.0' };
+              result = { userAgent: state.userAgent };
             if (message.method === 'thread/read') {
               if (state.fail)
                 error = { code: -1, message: 'history unavailable' };
@@ -450,6 +466,35 @@ test('合成アプリサーバーの配信後にrecord入口が履歴を照合�
     state: 'held',
     guidance: true,
   };
+  for (const [index, agent] of [
+    'codex_app_server/0.171.0',
+    'codex-tui/1.5.0',
+  ].entries()) {
+    state.userAgent = agent;
+    const versionReq = { ...req, notificationId: `version${index}` };
+    assert.equal(
+      await deliver(versionReq, registration, connection),
+      'unknown',
+    );
+    const sent = state.sent.at(-1);
+    state.items.push({
+      type: 'functionCallOutput',
+      name: 'issue_desk_watch',
+      output: sent.toolOutput.output,
+    });
+    assert.equal(
+      await deliver(versionReq, registration, connection, true),
+      'delivered',
+    );
+    assert.equal(
+      await deliver(versionReq, registration, connection),
+      'delivered',
+    );
+    assert.equal(state.sent.length, index + 1);
+  }
+  state.items = [];
+  state.sent = [];
+  state.userAgent = 'codex-tui/0.172.0';
   assert.equal(await deliver(req, registration, connection), 'unknown');
   assert.equal(state.sent.length, 1);
   const output = state.sent[0].toolOutput.output;

@@ -267,6 +267,66 @@ func leaseLost(err error) bool {
 	return errors.As(err, &problem) && problem.Code == "lease_lost"
 }
 
+func TestFinalApprovalMixedScopeHoldBaseline(t *testing.T) {
+	db, ctx := testPostgres(t)
+	id := seedJob(t, ctx, db, "owner/repo", "nas", 1, 7)
+	plan := `{"version":1,"basis":"根拠","steps":[{"phase":"implementation","owner":"担当","prerequisite":"前提","evidence":"確認"},{"phase":"verification","owner":"担当","prerequisite":"前提","evidence":"確認"},{"phase":"merge","owner":"担当","prerequisite":"前提","evidence":"確認"},{"phase":"deployment","owner":"担当","prerequisite":"前提","evidence":"確認"}],"approvals":[{"category":"irreversible","id":"enable-device","phase":"after_diff","target":"実機","operation":"接続を有効化","condition":"導入時"},{"category":"irreversible","id":"sign-device","phase":"after_diff","target":"実機","operation":"署名","condition":"導入時"},{"category":"irreversible","id":"approve-head","phase":"after_diff","target":"PRの差分","operation":"承認","condition":"差分確認"}]}`
+	if _, err := db.ExecContext(ctx, `UPDATE jobs SET view=jsonb_build_object('completionPlan',$2::jsonb) WHERE id=$1`, id, plan); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(db, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, branch, pr := strings.Repeat("a", 40), "work/published", int64(12)
+	verification := []any{map[string]any{"command": "fixed verification", "status": "passed"}}
+	_, err = s.Report(ctx, id, "nas", Report{Epoch: 7, Status: "running", Branch: Optional[string]{Present: true, Value: &branch}, HeadSHA: Optional[string]{Present: true, Value: &head}, PR: Optional[int64]{Present: true, Value: &pr}, View: map[string]any{"phase": "publishing"}, Result: map[string]any{"tests": verification}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := TurnRequest{Host: "nas", JobID: &id, Epoch: 7}
+	if turn, err := s.AcquireTurn(ctx, "owner/repo", who); err != nil || turn.Granted {
+		t.Fatalf("initial turn: %+v %v", turn, err)
+	}
+	before, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := PendingFinalApprovals(before)
+	if err != nil || len(pending) != 3 || pending[0].ID != "enable-device" || pending[1].ID != "sign-device" || pending[2].ID != "approve-head" || !FinalApprovalHeld(before) {
+		t.Fatalf("initial hold: %+v %v", pending, err)
+	}
+	if _, ok := artifactOf(before); !ok || len(fleet.List(before.View["finalApprovals"])) != 0 || before.PR == nil || *before.PR != pr || stringValue(before.Branch) != branch || stringValue(before.HeadSHA) != head || !reflect.DeepEqual(before.Result["tests"], verification) || fleet.Object(before.View[FinalApprovalHoldKey])["published"] != true {
+		t.Fatalf("initial publication or verification: %+v", before)
+	}
+	_, err = s.RecordFinalApproval(ctx, id, FinalApprovalRecord{ID: pending[2].ID, Fingerprint: pending[2].Fingerprint, HeadSHA: head, MessageID: "00000000-0000-4000-8000-000000000098", Quote: "このPRの差分を承認します"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := PendingFinalApprovals(after)
+	if err != nil || len(remaining) != 2 || !reflect.DeepEqual(remaining, pending[:2]) || !FinalApprovalHeld(after) {
+		t.Fatalf("remaining hold: %+v %v", remaining, err)
+	}
+	records := fleet.List(after.View["finalApprovals"])
+	if len(records) != 1 || fleet.Object(records[0])["id"] != "approve-head" || fleet.Object(records[0])["fingerprint"] != pending[2].Fingerprint || fleet.Object(records[0])["headSha"] != head {
+		t.Fatalf("approval records: %+v", records)
+	}
+	if !reflect.DeepEqual(before.PR, after.PR) || !reflect.DeepEqual(before.Branch, after.Branch) || !reflect.DeepEqual(before.HeadSHA, after.HeadSHA) || before.Generation != after.Generation || !reflect.DeepEqual(before.View["continuation"], after.View["continuation"]) || !reflect.DeepEqual(before.View[FinalApprovalHoldKey], after.View[FinalApprovalHoldKey]) || !reflect.DeepEqual(before.Result["tests"], after.Result["tests"]) {
+		t.Fatalf("publication or verification changed: before=%+v after=%+v", before, after)
+	}
+	if _, err := s.AcquireTurn(ctx, "owner/repo", who); !leaseLost(err) {
+		t.Fatalf("held worker acquired turn: %v", err)
+	}
+	var holder *string
+	if err := db.QueryRowContext(ctx, `SELECT holder_host FROM merge_turns WHERE repo='owner/repo'`).Scan(&holder); err != nil || holder != nil {
+		t.Fatalf("merge turn holder: %v %v", holder, err)
+	}
+}
+
 func TestFinalApprovalHoldWaitsForEveryApproval(t *testing.T) {
 	db, ctx := testPostgres(t)
 	id := seedJob(t, ctx, db, "owner/repo", "nas", 1, 7)

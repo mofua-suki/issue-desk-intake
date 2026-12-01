@@ -6,7 +6,7 @@
 set -eu
 PC_NAME=macbook-pro
 REGISTERED_USER=user
-CA_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDC3aeBe5g7h1beb/Hp52rOwcHImsvtrZaojxzh2jODi issue-desk-signer@DXP480TPLUS-D04A'
+CA_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDC3aeBe5g7h1beb/Hp52rOwcHImsvtrZaojxzh2jODi issue-desk-signer@example-nas'
 # テストだけが別の場所を指す。実機では空のまま /etc/ssh を使う。
 ROOT=${ISSUE_DESK_SSH_ACCEPT_ROOT:-}
 ssh_dir="$ROOT/etc/ssh"

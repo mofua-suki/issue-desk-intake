@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import fs from 'node:fs';
 import {
   directPRActive,
   filingQuestion,
   inspectTurn,
+  isIntakeScopeCwd,
   reportProblem,
   scopeMention,
   stopHookResponse,
@@ -143,7 +143,11 @@ const assistantReply = (text: string) =>
 const responseFor = (transcript: string, input: object = {}) =>
   JSON.parse(
     stopHookResponse(
-      JSON.stringify({ transcript_path: '/transcript', ...input }),
+      JSON.stringify({
+        transcript_path: '/transcript',
+        cwd: '/home/u/rc/issue-desk-intake',
+        ...input,
+      }),
       () => transcript,
     ),
   );
@@ -219,6 +223,7 @@ test('再入防止は二度目の続きと読取失敗を許可する', () => {
     stopHookResponse(
       JSON.stringify({
         transcript_path: '/transcript',
+        cwd: '/home/u/rc/issue-desk-intake',
         stop_hook_active: true,
       }),
       () => {
@@ -269,26 +274,6 @@ test('新しい利用者回と引用やコード内の質問は表示済み質�
       ).decision,
       undefined,
     );
-  }
-});
-
-test('配布される正本と補足資料は再掲の例外と判断の記録の追記を揃える', () => {
-  for (const file of [
-    'chat-instructions.md',
-    'docs/chat-instructions.md',
-    'skills/user-interaction/SKILL.md',
-  ]) {
-    const text = fs.readFileSync(
-      new URL(`../${file}`, import.meta.url),
-      'utf8',
-    );
-    assert.match(text, /表示済みの質問が有効なままなら再掲せず/, file);
-    assert.match(
-      text,
-      /質問の内容を変えたときか指摘が質問自体に向いたときだけ/,
-      file,
-    );
-    assert.match(text, /判断の記録が要る回は、その行だけを足/, file);
   }
 });
 
@@ -1385,4 +1370,97 @@ test('通知の回に利用者への質問を指すだけの返答は止め、�
       ?.reason ?? '',
     /質問と選択肢の全文がありません/,
   );
+});
+
+test('Stopフックはissue-desk-intakeと~/.issue-deskの中だけ検査し、それ以外は通す', () => {
+  const home = '/home/u';
+  for (const cwd of [
+    '/home/u/rc/issue-desk-intake',
+    '/home/u/rc/issue-desk-intake/server/cmd',
+    '/home/u/Workspace/issue-desk-intake',
+    '/home/u/work/issue-desk-intake-a1b2c3',
+    '/home/u/work/issue-desk-intake-1234/scripts',
+    '/home/u/work/issue-desk-intake__fix',
+    'C:\\Users\\u\\issue-desk-intake\\scripts',
+    '/home/u/.issue-desk',
+    '/home/u/.issue-desk/requests',
+    '~/.issue-desk',
+    '~/.issue-desk/requests',
+  ])
+    assert.equal(isIntakeScopeCwd(cwd, home), true, cwd);
+
+  for (const cwd of [
+    '/home/u/rc/strategy-officer',
+    '/home/u/rc/strategy-officer/sub',
+    '/home/u/rc/issue-desk-worker',
+    '/home/u/rc/demo-image-generator',
+    '/home/u/rc/my-issue-desk-intake',
+    '/home/u/rc/issue-desk-intake2',
+    '/home/u/rc/issue-desk-intake/../strategy-officer',
+    '/home/u/.issue-desk-other',
+    '/home/u/.issue-desk/../strategy-officer',
+    '/home/other/.issue-desk',
+    '',
+    '   ',
+    undefined,
+    null,
+  ])
+    assert.equal(isIntakeScopeCwd(cwd, home), false, String(cwd));
+
+  const violating = turn(
+    'APIを調査して',
+    '別のセッションが同じ修正を入れていました。',
+  );
+  const now = () => new Date('2026-11-29T00:00:00Z');
+
+  for (const cwd of [
+    '/home/u/rc/issue-desk-intake',
+    '/home/u/work/issue-desk-intake-a1b2c3/sub',
+    '/home/u/work/issue-desk-intake__pr',
+    '/home/u/.issue-desk',
+    '/home/u/.issue-desk/requests',
+  ]) {
+    let recorded = 0;
+    const response = JSON.parse(
+      stopHookResponse(
+        JSON.stringify({ transcript_path: '/transcript', cwd }),
+        () => violating,
+        now,
+        (fires) => {
+          recorded += fires.length;
+        },
+        home,
+      ),
+    );
+    assert.equal(response.decision, 'block', cwd);
+    assert.ok(recorded > 0, cwd);
+  }
+
+  for (const cwd of [
+    '/home/u/rc/strategy-officer',
+    '/home/u/rc/issue-desk-worker',
+    '/home/u/rc/demo-image-generator',
+    '/home/u/rc/issue-desk-intake/../strategy-officer',
+    undefined,
+  ]) {
+    let recorded = 0;
+    const response = JSON.parse(
+      stopHookResponse(
+        JSON.stringify({
+          transcript_path: '/transcript',
+          ...(cwd === undefined ? {} : { cwd }),
+        }),
+        () => {
+          throw new Error('対象外のcwdでは会話記録を読まない');
+        },
+        now,
+        () => {
+          recorded += 1;
+        },
+        home,
+      ),
+    );
+    assert.equal(response.decision, undefined, String(cwd));
+    assert.equal(recorded, 0, String(cwd));
+  }
 });

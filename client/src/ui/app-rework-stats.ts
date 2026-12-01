@@ -1,4 +1,4 @@
-// 稼働実績の「実装の手戻りの内訳」（Issue #786。集計は shared/src/rework-stats.mjs、定義は docs/ai-usage-aggregation.md『Aggregation definitions』）。
+// 稼働実績の「実装の手戻りの内訳」（Issue #786。集計は server/internal/statistics/rework.go）。
 // client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js とつなぐ）。rework の無い応答
 // （更新前の受付）では出さない。値の無い項目は「不明（N件）」で、ゼロとは出さない（client/src/ui/request-list.js の usageCells）。
 const reworkPhaseLabels: Record<string, string> = {

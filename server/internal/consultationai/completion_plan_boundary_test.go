@@ -2,6 +2,7 @@ package consultationai
 
 import (
 	"context"
+	"issue-desk-intake/server/internal/ai"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
 	"testing"
@@ -466,8 +467,127 @@ func TestCompletionUnconfirmedPlanHasOnlyControllerQuestion(t *testing.T) {
 	}
 }
 
-func TestCompletionInstructionsForbidModelApprovalQuestions(t *testing.T) {
-	if !strings.Contains(instructions, "計画の了承を求める質問はコントローラーが出します。questionsに計画の了承・承認を求める質問") || !strings.Contains(instructions, "了承後に同じ計画の了承を再び求めません") {
-		t.Fatal("fixed instructions must forbid model-written plan approval questions")
+func TestCompletionSavedApprovalWithoutQuestionsAtCommonEntry(t *testing.T) {
+	p := approvalFixture()
+	rows := []any{presentation(p), explicitReply("accepted", "A")}
+	receipt, _ := completionplan.Confirmed(p, rows)
+	changed, _ := completionplan.Parse(p.Record())
+	changed.Approvals[0].Condition = "本番環境"
+	for _, tc := range []struct {
+		name                      string
+		d                         Record
+		plan                      completionplan.Plan
+		questions, reasons, reads []any
+		reply                     string
+		ready                     bool
+	}{
+		{"saved", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows, "parentSplit": "parent"}, p, nil, nil, nil, "", true},
+		{"repeated question", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows, "parentSplit": "parent"}, p, []any{modelPlanQuestion}, nil, nil, "", true},
+		{"unanswered", Record{"completionPlan": p.Record(), "messages": []any{presentation(p)}}, p, nil, nil, nil, "", false},
+		{"different plan", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows}, changed, nil, nil, nil, "", false},
+		{"revoked", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": append(append([]any{}, rows...), explicitReply("cancel", "取消します"))}, p, nil, nil, nil, "", false},
+		{"other question", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows}, p, []any{"対象環境はどこですか"}, nil, nil, "", false},
+		{"other reason", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows}, p, nil, []any{Record{"reason": "別の確認待ち"}}, nil, "", false},
+		{"material request", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows}, p, nil, nil, []any{"README.md"}, "", false},
+		{"independent explanation", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows, "parentSplit": "parent"}, p, nil, nil, nil, "追加読取枠が終了しており、起票可否は未確定です。", false},
+		{"repeated question with independent explanation", Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows, "parentSplit": "parent"}, p, []any{modelPlanQuestion}, nil, nil, "追加読取枠が終了しており、起票可否は未確定です。", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := candidateAnswer(tc.plan)
+			answer["ready"], answer["questions"], answer["questionReasons"], answer["readFiles"], answer["reply"] = false, tc.questions, tc.reasons, tc.reads, tc.reply
+			finish := prepareCompletionReply(tc.d, answer)
+			finish()
+			if (answer["ready"] == true) != tc.ready {
+				t.Fatalf("ready=%v, answer=%v", tc.ready, answer)
+			}
+			if tc.ready {
+				if len(fleet.Elements(answer["questions"])) != 0 {
+					t.Fatal(answer)
+				}
+				for _, key := range []string{"id", "project", "provider", "title", "body"} {
+					answer[key] = map[string]string{"id": draftID, "project": "owner/app", "provider": "codex", "title": "設定を変更", "body": "固定した受入条件で検証する"}[key]
+				}
+				answer["messages"] = tc.d["messages"]
+				answer["changeScope"] = Record{"known": true, "paths": []any{"server/example.go"}}
+				if _, err := filing.Prepare(context.Background(), filing.BuildConfig{Config: map[string]any{"model": "gpt-6.1"}, Project: func(string) error { return nil }}, answer); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestCompletionSavedApprovalStillHoldsNewProject(t *testing.T) {
+	p := approvalFixture()
+	rows := []any{presentation(p), explicitReply("accepted", "A")}
+	receipt, _ := completionplan.Confirmed(p, rows)
+	d := Record{"completionPlan": p.Record(), "completionApproval": receipt, "messages": rows, "parentSplit": "parent"}
+	answer := candidateAnswer(p)
+	answer["ready"] = false
+	answer["newProject"] = Record{"needed": true}
+	finish := prepareCompletionReply(d, answer)
+	holdNewProject(answer)
+	finish()
+	if answer["ready"] != false {
+		t.Fatal("new project hold was lost", answer)
+	}
+}
+
+// An ambiguous hold is reconsidered after the controller verifies the receipt.
+func TestCompletionQuestionlessHoldRecheckedThroughTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		initial     string
+		ready       bool
+		repeated    bool
+		noRepair    bool
+		repeatAfter bool
+	}{
+		{"approval only", "計画の了承を照合しています。", true, false, false, false},
+		{"independent hold", "追加読取枠が終了しており、起票可否は未確定です。", false, false, false, false},
+		{"repeated question", "計画の了承を照合しています。", true, true, false, false},
+		{"repeated question with hold", "追加読取枠が終了しており、起票可否は未確定です。", false, true, false, false},
+		{"empty hold", "", false, false, false, false},
+		{"repair limit", "計画の了承を照合しています。", false, false, true, false},
+		{"repeated after recheck", "計画の了承を照合しています。", true, true, false, true},
+		{"hold repeated after recheck", "追加読取枠が終了しており、起票可否は未確定です。", false, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := approvalFixture()
+			rows := []any{presentation(p), explicitReply("accepted", "A")}
+			receipt, _ := completionplan.Confirmed(p, rows)
+			calls := 0
+			s, d := testService(t, func(_ context.Context, _ ai.Request) (ai.Answer, error) {
+				calls++
+				value := reply()
+				value["completionPlan"], value["questions"] = p.Record(), []any{}
+				value["title"], value["body"], value["reply"] = "設定を変更", "固定した受入条件で検証する", tc.initial
+				if (calls == 1 && tc.repeated) || (calls > 1 && tc.repeatAfter) {
+					value["questions"] = []any{modelPlanQuestion}
+				}
+				if calls > 1 {
+					value["ready"] = tc.ready
+				}
+				return measuredAnswer(value), nil
+			})
+			s.options.Reference = nil
+			if tc.noRepair {
+				config := s.options.Config
+				s.options.Config = func(ctx context.Context) (map[string]any, error) {
+					c, err := config(ctx)
+					fleet.Object(c["intake"])["formatRepairLimit"] = 0
+					return c, err
+				}
+			}
+			d["completionPlan"], d["completionApproval"], d["messages"], d["parentSplit"] = p.Record(), receipt, rows, "parent"
+			out, err := s.Turn(context.Background(), d)
+			expectedCalls := 2
+			if tc.noRepair {
+				expectedCalls = 1
+			}
+			if err != nil || calls != expectedCalls || (out["ready"] == true) != tc.ready {
+				t.Fatalf("calls=%d out=%v err=%v", calls, out, err)
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ export interface Todo extends ComposerTodo {
   project: string;
   revision: string;
   provider?: string;
+  consultationProvider?: string;
   actions?: string[];
   updatedAt: string;
   createdAt?: string;

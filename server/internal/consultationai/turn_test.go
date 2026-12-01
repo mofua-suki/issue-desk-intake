@@ -566,7 +566,8 @@ func TestCompactKeepsOpenRequestsBody(t *testing.T) {
 		{Path: "a.go", Text: "古い本文", Request: ReadRequest{File: "a.go", Mode: "full"}},
 		{Path: "b.go", Text: "最後の本文", Request: ReadRequest{File: "b.go", Mode: "full"}},
 	}}}}, draft: Record{}}
-	data, _, _ := m.data(true)
+	m.state.Delivered = map[string]bool{documentKey(m.state.Projects["p/r"].Reads[1]): true}
+	data, _, _ := m.data(true, &sessionState{ID: "session", Sent: m.state.Delivered})
 	encoded := string(marshal(data))
 	if !strings.Contains(encoded, "一覧の本文") || strings.Contains(encoded, "古い本文") {
 		t.Fatal(encoded)

@@ -82,8 +82,8 @@ const statusRank = (row: SortableRow) => {
   const n = statusOrder.indexOf(row.status ?? '');
   return n < 0 ? null : n;
 };
-// 優先度の順位（小さいほど高い）。受付サービスが実行待ちの間だけ付ける priority（shared/src/published-state.mjs の
-// priorityView）で決める。割り込み＋AIの判定「優先」→割り込み（併記の判定が通常・判定失敗・未判定）→
+// 優先度の順位（小さいほど高い）。受付サービスが実行待ちの間だけ付ける priority で決める。
+// 割り込み＋AIの判定「優先」→割り込み（併記の判定が通常・判定失敗・未判定）→
 // 優先（AIの判定）→通常（利用者の指定・AIの判定・判定失敗）。priority の無い行（未判定・実装中以降）と
 // 相談・クローズ確認の行（下書きの priority は起票時の指定の文字列で、実行待ちの値ではない）は null。
 // 値ごとに指定元も確かめる。「優先」は利用者の指定（割り込み）かAIの判定だけで、判定失敗は「通常」にしかならない。

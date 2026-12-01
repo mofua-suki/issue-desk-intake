@@ -203,5 +203,10 @@
     "version": 41,
     "name": "verified_merge_after_failed_report",
     "sql": "{{dependency_readiness}}"
+  },
+  {
+    "version": 42,
+    "name": "strategist_delegations",
+    "sql": "CREATE TABLE strategist_delegations (id text PRIMARY KEY, kind text NOT NULL, projects jsonb NOT NULL, quote text NOT NULL, stated_at timestamptz NOT NULL, created_by text NOT NULL, created_at timestamptz NOT NULL, revoked_at timestamptz, revoked_by text);\nALTER TABLE permission_grants ADD COLUMN delegation_id text;\nCREATE INDEX permission_grants_delegation ON permission_grants (delegation_id) WHERE delegation_id IS NOT NULL;"
   }
 ]

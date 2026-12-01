@@ -14,7 +14,7 @@ import (
 func (s *Service) Saved(ctx context.Context, name string, q Query) (any, error) {
 	switch name {
 	case "stopChecks":
-		return s.StopChecks(ctx)
+		return s.stopChecks(ctx, q)
 	case "testSelection":
 		return s.TestSelection(ctx, q)
 	case "reviewNotes":

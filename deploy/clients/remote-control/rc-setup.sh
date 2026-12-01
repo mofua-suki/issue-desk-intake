@@ -4,7 +4,7 @@
 # 起動しない（rc-update.sh が動いているものを止める。docs/chat-operations.md）。
 # 使い方: RC_GITEA_SSH_BASE=ssh://git@<Gitea のホスト>[:ポート]/mofua-suki sh rc-setup.sh <リポジトリ名>...
 #   （正本の写し ~/.issue-desk/remote-control/source が既にあれば、RC_GITEA_SSH_BASE は省略できる）
-# 資料: docs/chat-deploy.md の「他のPC（Ubuntu）」。root・sudo は使わない。鍵・トークンは表示も保存もしない。
+# 資料: docs/chat-operations.md の「Skill・指示・フック」。root・sudo は使わない。鍵・トークンは表示も保存もしない。
 # 再起動すると、そのとき進んでいるチャットが途切れる（NAS と同じ）。Ctrl+C は押さない。
 # 監視の準備（user-setup.sh）は呼ばない。
 

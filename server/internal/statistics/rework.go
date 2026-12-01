@@ -2,6 +2,7 @@ package statistics
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/usage"
@@ -209,7 +210,12 @@ func (s *Service) reworkAxis(groups map[string][]map[string]any, key string) []a
 }
 
 func (s *Service) returnRate(ctx context.Context, p Period, project string) (any, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT at,line FROM runner_log_lines WHERE at<$1 ORDER BY at,key", p.To)
+	// 期間の行だけを読み、最初の行の時刻（since）は別に読む。全期間の行を毎回読んでいた。
+	var earliest sql.NullTime
+	if err := s.DB.QueryRowContext(ctx, "SELECT min(at) FROM runner_log_lines").Scan(&earliest); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT at,line FROM runner_log_lines WHERE at>=$1 AND at<$2 ORDER BY at,key", p.From, p.To)
 	if err != nil {
 		return nil, err
 	}
@@ -217,19 +223,14 @@ func (s *Service) returnRate(ctx context.Context, p Period, project string) (any
 	review := regexp.MustCompile(`^工程開始 (\S+)#([0-9]+) レビュー$`)
 	returned := regexp.MustCompile(`^(?:レビュー保留|検証) (\S+)#([0-9]+): (?:自動差し戻し|レビューの指摘をこのPCの実装へ自動で差し戻しました)`)
 	reviewed, returns := map[string]bool{}, map[string]bool{}
-	var first time.Time
+	recorded := false
 	for rows.Next() {
 		var at time.Time
 		var line string
 		if err = rows.Scan(&at, &line); err != nil {
 			return nil, err
 		}
-		if first.IsZero() {
-			first = at
-		}
-		if at.Before(p.From) {
-			continue
-		}
+		recorded = true
 		m := review.FindStringSubmatch(line)
 		isReturn := false
 		if m == nil {
@@ -247,9 +248,12 @@ func (s *Service) returnRate(ctx context.Context, p Period, project string) (any
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	if first.IsZero() || !first.Before(p.To) {
+	// 期間に行が1つも無ければ、0件ではなく記録なしとして返す。Go版の Worker は runner.log の行を送らない
+	// ので、古い行が残っているだけで「レビュー0件・差し戻し0件」と出ていた。
+	if !recorded {
 		return map[string]any{"reason": "この期間に runner.log の記録がありません", "reviewed": nil, "returned": nil, "rate": nil, "since": nil}, nil
 	}
+	first := earliest.Time
 	var rate, since any
 	if len(reviewed) > 0 {
 		rate = float64(len(returns)) / float64(len(reviewed))

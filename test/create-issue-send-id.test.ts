@@ -6,6 +6,82 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+test('実装先を通常の相談へ送り、相談元の不正な指定は送信前に拒否する', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issue-provider-'));
+  fs.writeFileSync(path.join(dir, 'token'), 'test');
+  const posts = [];
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'POST' && req.url === '/api/issues') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const data = JSON.parse(body);
+      posts.push(data);
+      return res.end(JSON.stringify({ id: data.id, status: 'draft' }));
+    }
+    if (req.url.startsWith('/api/drafts/'))
+      return res.end(JSON.stringify({ status: 'draft', messages: [] }));
+    if (req.url.startsWith('/api/todos'))
+      return res.end(JSON.stringify({ items: [], total: 0, hasMore: false }));
+    return res.end(JSON.stringify({ issues: [], total: 0, hasMore: false }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const run = (args: string[]) =>
+    new Promise<{ status: number | null; output: string }>((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          'scripts/create-issue.ts',
+          '--project',
+          'o/r',
+          '--tier',
+          'light',
+          '--text',
+          '新しい依頼',
+          ...args,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: dir,
+            ISSUE_DESK_SENT_LEDGER: path.join(dir, 'ledger'),
+            ISSUE_DESK_TOKEN_FILE: path.join(dir, 'token'),
+            ISSUE_DESK_URL: `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`,
+          },
+        },
+      );
+      let output = '';
+      child.stdout.on('data', (chunk) => (output += chunk));
+      child.stderr.on('data', (chunk) => (output += chunk));
+      child.on('close', (status) => resolve({ status, output }));
+    });
+  const explicit = await run(['--provider', 'antigravity']);
+  assert.equal(explicit.status, 0, explicit.output);
+  const defaulted = await run([]);
+  assert.equal(defaulted.status, 0, defaulted.output);
+  assert.deepEqual(
+    posts.map((post) => post.provider),
+    ['antigravity', 'codex'],
+  );
+  const consultation = await run([
+    '--provider',
+    'claude',
+    '--consultation-provider',
+    'antigravity',
+  ]);
+  assert.equal(consultation.status, 0, consultation.output);
+  assert.equal(posts[2]?.provider, 'claude');
+  assert.equal(posts[2]?.consultationProvider, 'antigravity');
+  const rejected = await run(['--consultation-provider', 'gemini']);
+  assert.equal(rejected.status, 1, rejected.output);
+  assert.match(rejected.output, /--consultation-provider/);
+  assert.equal(posts.length, 3);
+});
+
 test('応答喪失後に同じ送信IDで照合し、異なる本文は409で拒否する', async () => {
   const conflict = '別の文面でも送信IDは使用済みです。';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'replay-'));

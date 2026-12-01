@@ -3,7 +3,7 @@ import {
   attentionActivity as activity,
 } from './attention-split.generated.ts';
 // 要対応の元の行から、安全なメタデータだけをまとめる。I/O・実時刻は持たない。
-// Node 18 のトークン接続でも使う下書きの待ちの説明。scripts/lib/draft-wait-text.ts も同じ実装を呼ぶ。
+// Node 18 のトークン接続でも使う下書きの待ちの説明。scripts/desk-client.ts も同じ実装を呼ぶ。
 export function draftWaitText(d: Record<string, any>, status: string): string {
   if (d.status === 'thinking') {
     switch (status) {

@@ -91,7 +91,13 @@
                             {
                               'type': 'string',
                               'format': 'date-time',
-                              'description': 'タイムゾーン付き。未来でなく、登録の7日以内。',
+                              'description': 'タイムゾーン付き。未来は不可。通常は登録の7日以内（implementation-limit-retry で有効な delegationId を添えたときだけ7日の制限なし）。',
+                            },
+                          'delegationId':
+                            {
+                              'type': 'string',
+                              'pattern': '^[0-9a-f]{32}$',
+                              'description': '任意。implementation-limit-retry のときだけ指定でき、有効な参謀の委任の記録のIDを参照する。',
                             },
                         },
                     },
@@ -124,13 +130,75 @@
                     {
                       'type': 'object',
                       'properties':
-                        { 'quote': { 'type': 'string' }, 'statedAt': { 'type': 'string', 'format': 'date-time' } },
+                        {
+                          'quote': { 'type': 'string' },
+                          'statedAt': { 'type': 'string', 'format': 'date-time' },
+                          'delegationId': { 'type': 'string', 'pattern': '^[0-9a-f]{32}$' },
+                        },
                     },
                   'createdBy': { 'type': 'string', 'description': 'screen、token:<PC名>、temporary-key。' },
                   'createdAt': { 'type': 'string', 'format': 'date-time' },
                   'revokedAt': { 'type': ['string', 'null'], 'format': 'date-time' },
                   'revokedBy': { 'type': ['string', 'null'] },
                   'appliedAt': { 'type': ['string', 'null'], 'format': 'date-time' },
+                },
+            },
+          'StrategistDelegationRequest':
+            {
+              'type': 'object',
+              'additionalProperties': false,
+              'required': ['id', 'kind', 'projects', 'evidence'],
+              'properties':
+                {
+                  'id': { 'type': 'string', 'pattern': '^[0-9a-f]{32}$' },
+                  'kind': { 'type': 'string', 'enum': ['implementation-limit-retry'] },
+                  'projects':
+                    {
+                      'type': 'array',
+                      'minItems': 1,
+                      'items': { 'type': 'string' },
+                      'description': '["*"] または owner/repo の配列。',
+                    },
+                  'evidence':
+                    {
+                      'type': 'object',
+                      'additionalProperties': false,
+                      'required': ['quote', 'statedAt'],
+                      'properties':
+                        {
+                          'quote':
+                            { 'type': 'string', 'description': '利用者の発言の引用。前後の空白を除いて1〜2000文字。' },
+                          'statedAt':
+                            {
+                              'type': 'string',
+                              'format': 'date-time',
+                              'description': 'タイムゾーン付き。未来は不可、古さの制限なし。',
+                            },
+                        },
+                    },
+                },
+            },
+          'StrategistDelegation':
+            {
+              'type': 'object',
+              'required':
+                ['id', 'kind', 'projects', 'status', 'evidence', 'createdBy', 'createdAt', 'revokedAt', 'revokedBy'],
+              'properties':
+                {
+                  'id': { 'type': 'string' },
+                  'kind': { 'type': 'string', 'enum': ['implementation-limit-retry'] },
+                  'projects': { 'type': 'array', 'items': { 'type': 'string' } },
+                  'status': { 'type': 'string', 'enum': ['active', 'revoked'] },
+                  'evidence':
+                    {
+                      'type': 'object',
+                      'properties':
+                        { 'quote': { 'type': 'string' }, 'statedAt': { 'type': 'string', 'format': 'date-time' } },
+                    },
+                  'createdBy': { 'type': 'string', 'description': 'token:<PC名>。' },
+                  'createdAt': { 'type': 'string', 'format': 'date-time' },
+                  'revokedAt': { 'type': ['string', 'null'], 'format': 'date-time' },
+                  'revokedBy': { 'type': ['string', 'null'] },
                 },
             },
           'UnreadProject':
@@ -493,8 +561,8 @@
             },
           'SizeEstimateStats':
             {
-              'type': 'object',
-              'description': '起票日時で前後期間とprojectを絞る見込みと実際の比較。更新前の応答ではsizeEstimates自体が省略される。欠測を0にしない。実際は最後の独立レビュー。見込み0は倍率と2倍以上から除外し、過小見込みは行数が実際>riskLinesかつ見込み<=riskLines、ファイル数が実際>=riskFilesかつ見込み<riskFilesで数える。DB読取不能はunavailableとnullを返す。',
+              'type': ['object', 'null'],
+              'description': '起票日時で前後期間とprojectを絞る見込みと実際の比較。更新前の応答ではsizeEstimates自体が省略される。欠測を0にしない。実際は最後の独立レビュー。見込み0は倍率と2倍以上から除外し、過小見込みは行数が実際>riskLinesかつ見込み<=riskLines、ファイル数が実際>=riskFilesかつ見込み<riskFilesで数える。DB読取不能時はsizeEstimatesがnullとなり、応答全体のunavailableに理由が入る。',
               'properties':
                 {
                   'project': { 'type': ['string', 'null'] },

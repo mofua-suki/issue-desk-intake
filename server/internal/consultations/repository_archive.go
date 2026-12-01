@@ -2,6 +2,7 @@ package consultations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"issue-desk-intake/server/internal/contract"
@@ -15,6 +16,10 @@ func (s *Service) CheckRepositoryArchive(ctx context.Context, repo string) (bool
 	}
 	archived, err := s.options.RepositoryArchived(ctx, repo)
 	if err != nil {
+		var notFound interface{ NotFound() bool }
+		if errors.As(err, &notFound) && notFound.NotFound() {
+			return true, contract.NewProblem(409, fmt.Sprintf("起票先 %s はGiteaに存在しません。プロジェクトの指定を確かめてください。", repo), "repository_not_found")
+		}
 		return false, nil
 	}
 	if archived {

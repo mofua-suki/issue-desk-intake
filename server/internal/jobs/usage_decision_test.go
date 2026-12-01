@@ -359,3 +359,62 @@ func TestUsageDecisionKeepsStepEstimatesSeparate(t *testing.T) {
 		t.Fatalf("steps missing: %v", expected)
 	}
 }
+
+func TestUsageDecisionAcceptsAntigravityWorkerRows(t *testing.T) {
+	job := &Job{Repo: "o/r", Issue: 1, Generation: 1, View: map[string]any{}}
+	workerRow := map[string]any{
+		"source":          "worker",
+		"repo":            "o/r",
+		"issue":           float64(1),
+		"step":            "実装",
+		"provider":        "antigravity",
+		"inputTokens":     float64(100),
+		"cacheReadTokens": float64(40),
+		"outputTokens":    float64(2),
+	}
+	tally := TallyUsage([]map[string]any{workerRow}, 0, job, nil)
+	if tally.MissingRows != 0 || tally.Measured != 114.0 || tally.Total != 114.0 || len(tally.UnresolvedSteps) != 0 {
+		t.Fatalf("antigravity worker tally = %+v", tally)
+	}
+	if reason, estimate := usageDecision([]map[string]any{workerRow}, 0, job, 200, nil); reason != nil || estimate != nil {
+		t.Fatalf("below limit stopped: reason=%v estimate=%v", reason, estimate)
+	}
+	if reason, _ := usageDecision([]map[string]any{workerRow}, 0, job, 100, nil); !strings.Contains(reasonString(reason), "累計使用量（重み付き114）が上限") {
+		t.Fatalf("over limit reason = %v", reason)
+	}
+	missingRow := map[string]any{"source": "worker", "repo": "o/r", "issue": float64(1), "step": "実装", "provider": "antigravity"}
+	if reason, _ := usageDecision([]map[string]any{missingRow}, 0, job, 200, nil); !strings.Contains(reasonString(reason), "欠測を同じ工程の実測最大値で補完できません") {
+		t.Fatalf("missing antigravity worker reason = %v", reason)
+	}
+	// Legacy Worker rows without cacheReadTokens must remain missing and stop automatic reimplementation.
+	legacyMissingCache := map[string]any{
+		"source":       "worker",
+		"repo":         "o/r",
+		"issue":        float64(1),
+		"step":         "実装",
+		"provider":     "antigravity",
+		"inputTokens":  float64(100),
+		"outputTokens": float64(2),
+	}
+	if reason, _ := usageDecision([]map[string]any{legacyMissingCache}, 0, job, 200, nil); !strings.Contains(reasonString(reason), "欠測を同じ工程の実測最大値で補完できません") {
+		t.Fatalf("legacy missing cacheRead reason = %v", reason)
+	}
+	partialRow := map[string]any{
+		"source":          "worker",
+		"repo":            "o/r",
+		"issue":           float64(1),
+		"step":            "実装",
+		"provider":        "antigravity",
+		"inputTokens":     float64(10),
+		"cacheReadTokens": float64(0),
+		"outputTokens":    float64(1),
+		"usagePartial":    true,
+	}
+	if reason, _ := usageDecision([]map[string]any{partialRow}, 0, job, 200, nil); !strings.Contains(reasonString(reason), "欠測を同じ工程の実測最大値で補完できません") {
+		t.Fatalf("partial antigravity worker reason = %v", reason)
+	}
+	// When a measured row exists for the same step, the legacy missing row is estimated from that step's maximum.
+	if reason, estimate := usageDecision([]map[string]any{workerRow, legacyMissingCache}, 0, job, 300, nil); reason != nil || estimate.(map[string]any)["total"] != 228.0 {
+		t.Fatalf("estimated legacy row: reason=%v estimate=%#v", reason, estimate)
+	}
+}
