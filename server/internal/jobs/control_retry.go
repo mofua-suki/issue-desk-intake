@@ -140,17 +140,22 @@ func (s *Store) admitRetryLimits(ctx context.Context, tx *sql.Tx, job *Job, inpu
 		}
 	}
 	if input.ImplementationLimitRetry {
-		if !strings.HasPrefix(input.By, "token:") || strings.TrimSpace(input.Text) == "" || input.FromBase || input.AutoRetest || input.OverLimitStatement != "" || job.Status != "failed" && !review {
+		if !strings.HasPrefix(input.By, "token:") || strings.TrimSpace(input.Text) == "" || input.FromBase || input.AutoRetest || input.OverLimitStatement != "" || job.Status != "failed" && !review && !usageLimitHeld(job, usageReason) {
 			return nil, false, controlProblem(400, "期限付き上限許可の条件を満たしていません。")
 		}
-		if reimplements && runs >= options.RunLimit {
-			if knownUsageOverage(usageReason) {
-				return nil, false, controlProblem(409, usageReason)
-			}
+		if reimplements && (runs >= options.RunLimit || knownUsageOverage(usageReason)) {
 			var e error
 			approval, e = s.controlGrant(ctx, tx, job, input, options.RunLimit)
 			if e != nil {
 				return nil, false, e
+			}
+			if knownUsageOverage(usageReason) {
+				approval["kind"] = "usage"
+				if runs >= options.RunLimit || RunLimitHeld(job, options.RunLimit) {
+					approval["kind"] = "run_and_usage"
+				}
+				approval["usageLimit"] = options.UsageLimit
+				approval["usageReason"] = usageReason
 			}
 		}
 	}

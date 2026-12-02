@@ -40,7 +40,6 @@ func callTrigger(row map[string]any) any {
 }
 
 var repairIndex = regexp.MustCompile(`\[\d+\]`)
-var repairField = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$`)
 
 func (s *Service) usageExtras(rows []map[string]any) map[string]any {
 	t := newUsageExtrasTally()
@@ -172,8 +171,7 @@ func (s *Service) addRepair(t *usageExtrasTally, r map[string]any, step string) 
 	if usage.RecordedRepairKind(r["repairKind"]) {
 		kind = r["repairKind"]
 	}
-	f := repairIndex.ReplaceAllString(fleet.Text(r["repairField"]), "")
-	if kind == "draft_format" && len(f) <= 80 && repairField.MatchString(f) {
+	if f := repairIndex.ReplaceAllString(fleet.Text(r["repairField"]), ""); kind != nil && usage.ValidRepairField(kind, f) {
 		field = f
 	}
 	key := identity(step, kind, field)

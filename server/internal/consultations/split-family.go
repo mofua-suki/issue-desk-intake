@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 
 	"issue-desk-intake/server/internal/auth"
@@ -19,7 +20,7 @@ type familyReader interface {
 func familyRead(ctx context.Context, db familyReader, id string) (Record, error) {
 	var raw string
 	err := db.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=?"), id).Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -185,6 +186,18 @@ func (s *Service) familyRefusal(d, p Record, cs []Record, action string) string 
 	return familyMessage
 }
 func (s *Service) familyViewRefusal(d Record, action string) string {
+	if s.options.Records == nil || s.options.Records.DB == nil {
+		return "分割した相談全体の状態を読み取れません。"
+	}
+	if action == "finish" {
+		_, handled, err := s.finishTree(context.Background(), s.options.Records.DB, d, nil)
+		if handled {
+			if err != nil {
+				return familyMessage
+			}
+			return ""
+		}
+	}
 	p, cs, err := familyLoad(context.Background(), s.options.Records.DB, d)
 	if err != nil {
 		return "分割した相談全体の状態を読み取れません。"
@@ -268,6 +281,12 @@ func familyIssues(p Record, cs []Record) Record {
 }
 func (s *Service) changeFamily(ctx context.Context, id, action string, data Record, principal auth.Principal) (Record, error) {
 	return s.options.Records.Change(ctx, "drafts", id, func(tx *sql.Tx, d Record) (Record, error) {
+		if action == "finish" {
+			result, handled, err := s.finishTreeChange(ctx, tx, d, data, principal)
+			if handled {
+				return result, err
+			}
+		}
 		p, cs, err := s.loadChangeableFamily(ctx, tx, d, action, data, principal)
 		if err != nil {
 			return nil, err

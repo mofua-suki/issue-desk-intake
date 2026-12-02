@@ -160,3 +160,97 @@ func TestShippedAssignmentsDistributeReviewTiers(t *testing.T) {
 		t.Fatalf("loaded review: %#v", config["review"])
 	}
 }
+
+func TestReviewProviderDistribution(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+		valid bool
+	}{
+		{" CODEX ", "codex", true}, {"claude", "claude", true}, {"antigravity", "antigravity", true}, {"opposite", "opposite", true}, {"invalid", "", false}, {true, "", false},
+	} {
+		raw := assignmentsBody(t)
+		raw["models"] = map[string]any{"review": map[string]any{"provider": tc.value}}
+		a, err := NormalizeAssignments(raw)
+		if (err == nil) != tc.valid {
+			t.Fatalf("%v: %v", tc.value, err)
+		}
+		if !tc.valid {
+			continue
+		}
+		config := map[string]any{}
+		if err := applyModels(config, a.Output["models"]); err != nil {
+			t.Fatal(err)
+		}
+		if got := Object(config["review"])["provider"]; got != tc.want {
+			t.Fatalf("%v: %v", tc.value, got)
+		}
+	}
+	for _, tc := range []struct {
+		config map[string]any
+		want   string
+	}{
+		{map[string]any{"codex": "codex"}, "codex"},
+		{map[string]any{"claude": "claude"}, "claude"},
+		{map[string]any{"codex": "codex", "claude": "claude"}, "opposite"},
+	} {
+		if err := applyModels(tc.config, map[string]any{}); err != nil || Object(tc.config["review"])["provider"] != tc.want {
+			t.Fatalf("single reviewer: %#v %v", tc.config, err)
+		}
+	}
+	config := map[string]any{"review": map[string]any{"provider": "claude"}}
+	if err := applyModels(config, map[string]any{}); err != nil || Object(config["review"])["provider"] != "opposite" {
+		t.Fatalf("default: %v %v", config, err)
+	}
+}
+
+func TestReviewProviderCompatibility(t *testing.T) {
+	svc := &Service{FleetPath: filepath.Join("..", "..", "..", "fleet.json"), AssignmentsPath: filepath.Join("..", "..", "..", "assignments.json")}
+	doc, assignments, err := svc.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host := range assignments.Hosts {
+		initial, _, err := hostConfig(doc, assignments, host)
+		if err != nil {
+			t.Fatal(host, err)
+		}
+		binary, err := json.Marshal(initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var deployed map[string]any
+		if err := json.Unmarshal(binary, &deployed); err != nil {
+			t.Fatal(err)
+		}
+		var legacy struct {
+			Review struct {
+				ClaudeModel         string `json:"claudeModel"`
+				AntigravityReviewer string `json:"antigravityReviewer"`
+			} `json:"review"`
+		}
+		if err := json.Unmarshal(binary, &legacy); err != nil {
+			t.Fatal(err)
+		}
+		if legacy.Review.ClaudeModel != Text(Object(deployed["review"])["claudeModel"]) || legacy.Review.AntigravityReviewer != Text(Object(deployed["review"])["antigravityReviewer"]) {
+			t.Fatal("legacy compatible review fields lost")
+		}
+		cfg := Object(deployed["review"])
+		if Text(deployed["codex"]) != "" && Text(deployed["claude"]) == "" && cfg["provider"] != "codex" {
+			t.Fatalf("%s: %#v", host, cfg)
+		}
+		// An already acquired configuration is a snapshot; future distribution cannot mutate it.
+		newer, _, err := hostConfig(doc, assignments, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Object(newer["review"])["provider"] = "claude"
+		after, err := json.Marshal(initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(binary) {
+			t.Fatalf("%s: acquired config changed", host)
+		}
+	}
+}

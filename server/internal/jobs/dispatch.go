@@ -11,12 +11,11 @@ import (
 
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
+	"issue-desk-intake/server/internal/hosts"
+	"issue-desk-intake/server/internal/models"
 )
 
-// heartbeatFreshness treats a host as reachable for two Worker heartbeats (one
-// every 3 minutes). A shorter window rejects two of every three polls from a
-// healthy Worker and moves its work to another host as stale.
-const heartbeatFreshness = 6 * time.Minute
+const heartbeatFreshness = hosts.WorkerHeartbeatFreshness
 
 type hostState struct {
 	Host                      string
@@ -60,6 +59,27 @@ func dispatchHosts(ctx context.Context, tx *sql.Tx) (map[string]hostState, error
 	return result, rows.Err()
 }
 
+func dispatchDisabledProviders(ctx context.Context, tx *sql.Tx, at time.Time) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT key,value,expires_at FROM settings WHERE key IN ('providerDisable.codex','providerDisable.claude','providerDisable.antigravity')")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	disabled := map[string]bool{}
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var expires sql.NullTime
+		if err = rows.Scan(&key, &raw, &expires); err != nil {
+			return nil, err
+		}
+		if _, ok := models.ActiveDisableEntry(raw, expires, at); ok {
+			disabled[strings.TrimPrefix(key, "providerDisable.")] = true
+		}
+	}
+	return disabled, rows.Err()
+}
+
 func dispatchJobs(ctx context.Context, tx *sql.Tx, where string, args ...any) ([]*Job, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs "+where, args...)
 	if err != nil {
@@ -80,7 +100,7 @@ func dispatchJobs(ctx context.Context, tx *sql.Tx, where string, args ...any) ([
 func availableSlots(host, repo string, state map[string]hostState, running []*Job, a *fleet.Assignments, at time.Time) int {
 	row, exists := state[host]
 	entry := a.Hosts[host]
-	if !exists || entry == nil || !row.Ready || activeDrain(row.Drain, at, 150*time.Minute) || len(fleet.List(row.Hold["reasons"])) > 0 || at.Sub(row.Heartbeat) >= heartbeatFreshness {
+	if !exists || entry == nil || !row.Ready || activeDrain(row.Drain, at, 150*time.Minute) || hosts.HostWideIntakeHold(row.Hold, row.Capabilities, row.Heartbeat, at) || at.Sub(row.Heartbeat) >= heartbeatFreshness {
 		return 0
 	}
 	if list, reported := row.Capabilities["repositories"].([]any); reported {
@@ -115,7 +135,7 @@ func availableHost(host, repo string, state map[string]hostState, running []*Job
 }
 
 func (s *Store) Next(ctx context.Context, host string, capacity int, a *fleet.Assignments, restrict ...[]string) (*Job, *Lease, error) {
-	return s.next(ctx, host, capacity, a, nil, restrict...)
+	return s.next(ctx, host, capacity, nil, a, nil, restrict...)
 }
 
 // Delivery contains the details that must be readable before a job is leased.
@@ -125,9 +145,9 @@ type Delivery struct {
 }
 
 // NextForDelivery rolls back the acquisition if the delivery details cannot be read.
-func (s *Store) NextForDelivery(ctx context.Context, host string, capacity int, a *fleet.Assignments, weights map[string]any, restrict ...[]string) (*Job, *Lease, Delivery, error) {
+func (s *Store) NextForDelivery(ctx context.Context, host string, capacity int, doc *fleet.Document, a *fleet.Assignments, weights map[string]any, restrict ...[]string) (*Job, *Lease, Delivery, error) {
 	var details Delivery
-	job, lease, err := s.next(ctx, host, capacity, a, func(ctx context.Context, tx *sql.Tx, job *Job) error {
+	job, lease, err := s.next(ctx, host, capacity, doc, a, func(ctx context.Context, tx *sql.Tx, job *Job) error {
 		// Avoid holding the dispatch locks through an unbounded delivery read.
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -154,9 +174,19 @@ func (s *Store) NextForDelivery(ctx context.Context, host string, capacity int, 
 	return job, lease, details, err
 }
 
-func (s *Store) next(ctx context.Context, host string, capacity int, a *fleet.Assignments, prepareDelivery func(context.Context, *sql.Tx, *Job) error, restrict ...[]string) (*Job, *Lease, error) {
+func (s *Store) next(ctx context.Context, host string, capacity int, doc *fleet.Document, a *fleet.Assignments, prepareDelivery func(context.Context, *sql.Tx, *Job) error, restrict ...[]string) (*Job, *Lease, error) {
 	if capacity < 1 || capacity > 9007199254740991 {
 		return nil, nil, contract.NewProblem(400, "capacityは1以上の整数です。", "")
+	}
+	// 待っている仕事が無ければ、移管の準備（再帰SQL2回）と jobs・job_deps の表ロックをせずに返す。移管の
+	// 準備と適用が変えるのは待っている仕事だけで、空きPCの問い合わせごとに約1.3秒かけていた。判定の後に
+	// 入った仕事は、移管の更新を経て次の問い合わせで貸し出す。
+	var waiting bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM jobs WHERE status='queued')").Scan(&waiting); err != nil {
+		return nil, nil, err
+	}
+	if !waiting {
+		return nil, nil, nil
 	}
 	prepared, prepareErr := s.prepareTransfers(ctx)
 	if prepareErr != nil {
@@ -242,9 +272,17 @@ AND lower(repo)=ANY($1::text[]) ORDER BY priority DESC,filed_at,id`, lowerRepos)
 			return err
 		}
 		if full {
-			if len(fleet.List(own.Hold["reasons"])) == 0 && at.Sub(own.Heartbeat) < heartbeatFreshness {
+			hostHeld, heldProviders := hosts.IntakeHoldScope(own.Hold, own.Capabilities, own.Heartbeat, at)
+			if !hostHeld && at.Sub(own.Heartbeat) < heartbeatFreshness {
+				var disabled map[string]bool
+				if len(heldProviders) > 0 {
+					disabled, err = dispatchDisabledProviders(ctx, tx, at)
+					if err != nil {
+						return err
+					}
+				}
 				for _, job := range queued {
-					if artifactDispatchable(job, host) {
+					if artifactDispatchable(job, host) && !heldProviders[effectiveJobProvider(job, host, doc, disabled)] {
 						fullSkips = append(fullSkips, skipBatchEntry{job.ID, slotData(host, job.Repo, capacity, states, running, a, true)})
 					}
 				}
@@ -271,7 +309,11 @@ AND lower(repo)=ANY($1::text[]) ORDER BY priority DESC,filed_at,id`, lowerRepos)
 		if err != nil {
 			return err
 		}
-		eligibility := dispatchEligibility{ctx: ctx, tx: tx, host: host, capacity: capacity, states: states, running: running, a: a, at: at, drain: s.options.DrainDuration, reservation: reservation, explicit: explicit}
+		disabled, err := dispatchDisabledProviders(ctx, tx, at)
+		if err != nil {
+			return err
+		}
+		eligibility := dispatchEligibility{ctx: ctx, tx: tx, host: host, capacity: capacity, states: states, running: running, doc: doc, a: a, at: at, drain: s.options.DrainDuration, reservation: reservation, explicit: explicit, disabled: disabled}
 		reservation.eligible = func(job *Job) (bool, error) {
 			decision, err := eligibility.check(job, false)
 			return decision.ready, err

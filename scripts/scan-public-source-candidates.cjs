@@ -64,7 +64,10 @@ function treeId(root) {
   visit(root, '');
   return h.digest('hex');
 }
+let phase = 'unexpected';
+let safeLocations = [];
 function main(configFile, jobsFile, output) {
+  phase = 'config';
   const configBytes = safeFile(configFile);
   const config = JSON.parse(configBytes);
   if (
@@ -95,6 +98,7 @@ function main(configFile, jobsFile, output) {
     throw Error();
   if (config.exceptions.some((x) => !Object.hasOwn(jobs, x.target)))
     throw Error();
+  phase = 'unexpected';
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'public-scan-'));
   try {
     if (temp.includes(',')) throw Error();
@@ -108,10 +112,15 @@ function main(configFile, jobsFile, output) {
     fs.mkdirSync(ignore, { mode: 0o755 });
     fs.chmodSync(ignore, 0o755);
     fs.mkdirSync(dockerConfig, { mode: 0o700 });
-    const snapshots = [];
+    const snapshots = [],
+      unknown = [],
+      sensitive = [],
+      redacted = [],
+      invalidText = [];
     for (const target of targets) {
       const record = path.join(output, target + '.json'),
         tree = path.join(output, target + '.tree');
+      phase = 'evidence';
       const evidenceBytes = safeFile(record),
         e = JSON.parse(evidenceBytes);
       if (
@@ -149,9 +158,11 @@ function main(configFile, jobsFile, output) {
           e.generatedTree === e.publicTree)
       )
         throw Error();
+      phase = 'tree';
       if (tree.includes(',') || treeId(tree) !== e.treeSha256) throw Error();
       const uid = process.getuid() || 1000,
         gid = process.getgid() || 1000;
+      phase = 'gitleaks-exit';
       const result = spawnSync(
         'docker',
         [
@@ -188,7 +199,6 @@ function main(configFile, jobsFile, output) {
           '--gitleaks-ignore-path',
           '/empty-ignore',
           '--ignore-gitleaks-allow',
-          '--redact=100',
           '--exit-code',
           '14',
           '--report-format',
@@ -206,6 +216,7 @@ function main(configFile, jobsFile, output) {
         },
       );
       if (result.error || ![0, 14].includes(result.status)) throw Error();
+      phase = 'finding-format';
       const report = JSON.parse(result.stdout);
       if (
         !Array.isArray(report) ||
@@ -226,6 +237,7 @@ function main(configFile, jobsFile, output) {
           finding.EndLine < finding.StartLine
         )
           throw Error();
+        phase = 'finding-line';
         const rel = finding.File.slice(8),
           file = path.join(tree, rel),
           st = fs.lstatSync(file);
@@ -245,24 +257,58 @@ function main(configFile, jobsFile, output) {
             .slice(finding.StartLine - 1, finding.EndLine)
             .flatMap((line, i) => (i ? [Buffer.from('\n'), line] : [line])),
         );
+        const selectedDigest = digest(selected);
+        // UTF-8に変換できない行は安全性を判定できないため失敗させる。
+        const text = selected.toString('utf8');
+        invalidText.push(!Buffer.from(text, 'utf8').equals(selected));
+        redacted.push(
+          finding.Secret === 'REDACTED' || finding.Match === 'REDACTED',
+        );
+        sensitive.push(selectedDigest, finding.Secret, finding.Match);
         if (
           !config.exceptions.some(
             (x) =>
               x.target === target &&
               x.path === rel &&
               x.rule === finding.RuleID &&
-              x.sha256 === digest(selected),
+              x.sha256 === selectedDigest,
           )
-        )
-          throw Error();
+        ) {
+          phase = 'location-sensitive';
+          const location = `${target} ${finding.RuleID} ${rel}`;
+          if (
+            [...rel].some((char) => {
+              const code = char.codePointAt(0);
+              return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+            }) ||
+            location.includes(selectedDigest)
+          )
+            throw Error();
+          unknown.push({
+            target,
+            rule: finding.RuleID,
+            rel,
+            start: finding.StartLine,
+            end: finding.EndLine,
+          });
+        }
+        phase = 'finding-format';
       }
+      phase = 'tree';
       if (
         treeId(tree) !== e.treeSha256 ||
         !safeFile(record).equals(evidenceBytes)
       )
         throw Error();
-      snapshots.push({ record, evidenceBytes, tree, treeSha256: e.treeSha256 });
+      snapshots.push({
+        target,
+        record,
+        evidenceBytes,
+        tree,
+        treeSha256: e.treeSha256,
+      });
     }
+    phase = 'tree';
     for (const s of snapshots)
       if (
         !safeFile(s.record).equals(s.evidenceBytes) ||
@@ -270,11 +316,70 @@ function main(configFile, jobsFile, output) {
         (s.tree && treeId(s.tree) !== s.treeSha256)
       )
         throw Error();
+    phase = 'config';
     if (
       !safeFile(configFile).equals(configBytes) ||
       !fs.readFileSync(jobsFile).equals(jobsBytes)
     )
       throw Error();
+    if (unknown.length) {
+      if (redacted.some(Boolean)) {
+        phase = 'redacted';
+        throw Error();
+      }
+      if (invalidText.some(Boolean)) {
+        phase = 'invalid-text';
+        throw Error();
+      }
+      phase = 'location-sensitive';
+      const locations = unknown
+        .slice(0, 50)
+        .map(
+          (x) =>
+            `${x.target}: 機密検査の未知の検出 ${x.rule} ${x.rel}:${x.start}-${x.end}`,
+        );
+      if (unknown.length > 50) locations.push(`ほか${unknown.length - 50}件`);
+      if (
+        locations.some((location) =>
+          sensitive.some(
+            (value) =>
+              typeof value === 'string' && value && location.includes(value),
+          ),
+        )
+      )
+        throw Error();
+      safeLocations = locations;
+      phase = 'unknown';
+      throw Error();
+    }
+    phase = 'record-write';
+    const created = [];
+    try {
+      for (const s of snapshots) {
+        if (!s.tree) continue;
+        const file = path.join(output, s.target + '.scan.json');
+        const fd = fs.openSync(file, 'wx', 0o600);
+        created.push(file);
+        try {
+          fs.fchmodSync(fd, 0o600);
+          fs.writeFileSync(
+            fd,
+            JSON.stringify({
+              target: s.target,
+              status: 'clean',
+              image: IMAGE,
+              treeSha256: s.treeSha256,
+              candidateSha256: digest(s.evidenceBytes),
+            }) + '\n',
+          );
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+    } catch (err) {
+      for (const file of created) fs.unlinkSync(file);
+      throw err;
+    }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -289,6 +394,8 @@ try {
     throw Error();
   main(process.argv[2], process.argv[3], process.argv[4]);
 } catch {
+  console.error(`機密検査の失敗: ${phase}`);
+  for (const location of safeLocations) console.error(location);
   console.error('公開候補の機密検査に失敗しました');
   process.exitCode = 1;
 }

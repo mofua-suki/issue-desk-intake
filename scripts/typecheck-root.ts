@@ -14,6 +14,81 @@ const ts: typeof TypeScript = createRequire(
   path.join(root, 'client/package.json'),
 )('typescript');
 
+function unwrap(expression: TypeScript.Expression): TypeScript.Expression {
+  while (
+    ts.isParenthesizedExpression(expression) ||
+    ts.isAsExpression(expression) ||
+    ts.isTypeAssertionExpression(expression) ||
+    ts.isSatisfiesExpression(expression) ||
+    ts.isNonNullExpression(expression)
+  )
+    expression = expression.expression;
+  return expression;
+}
+
+function isNonRecordLiteral(expression: TypeScript.Expression) {
+  return (
+    ts.isLiteralExpression(expression) ||
+    ts.isNoSubstitutionTemplateLiteral(expression) ||
+    ts.isArrayLiteralExpression(expression) ||
+    expression.kind === ts.SyntaxKind.NullKeyword ||
+    expression.kind === ts.SyntaxKind.TrueKeyword ||
+    expression.kind === ts.SyntaxKind.FalseKeyword
+  );
+}
+
+// null はプロパティが確実にない場合、undefined は実行時の値に依存する場合。
+function literalProperty(
+  expression: TypeScript.Expression | undefined,
+  key: string,
+): TypeScript.Expression | null | undefined {
+  if (!expression) return null;
+  const value = unwrap(expression);
+  if (isNonRecordLiteral(value)) return null;
+  if (!ts.isObjectLiteralExpression(value)) return undefined;
+  let hasCustomPrototype = false;
+  // 後ろの定義が優先される。展開や計算されたキーは、前の定義を上書きしうる。
+  for (let i = value.properties.length - 1; i >= 0; i--) {
+    const property = value.properties[i];
+    if (ts.isSpreadAssignment(property)) return undefined;
+    const name = property.name;
+    let text: string;
+    if (ts.isComputedPropertyName(name)) {
+      const computed = unwrap(name.expression);
+      if (!ts.isStringLiteralLike(computed) && !ts.isNumericLiteral(computed))
+        return undefined;
+      text = computed.text;
+    } else {
+      text = name.text;
+    }
+    if (text === key) {
+      return ts.isPropertyAssignment(property)
+        ? unwrap(property.initializer)
+        : undefined;
+    }
+    if (
+      text === '__proto__' &&
+      !ts.isComputedPropertyName(name) &&
+      ts.isPropertyAssignment(property)
+    )
+      hasCustomPrototype = true;
+  }
+  return hasCustomPrototype ? undefined : null;
+}
+
+function dynamicJsonAttributesMayBeValid(
+  options: TypeScript.Expression | undefined,
+) {
+  const attributes = literalProperty(options, 'with');
+  if (attributes === null) return false;
+  if (attributes === undefined) return true;
+  const type = literalProperty(attributes, 'type');
+  if (type === null) return false;
+  if (type === undefined) return true;
+  if (ts.isStringLiteralLike(type)) return type.text === 'json';
+  return !(isNonRecordLiteral(type) || ts.isObjectLiteralExpression(type));
+}
+
 // Node（型の除去）で実行できる相対指定子か。拡張子を省いた指定・無いファイルは Node では読めない。
 const runnable = /\.(?:ts|mts|cts|mjs|cjs|js|json)$/;
 export function specifierProblems(file: TypeScript.SourceFile): string[] {
@@ -63,7 +138,12 @@ export function specifierProblems(file: TypeScript.SourceFile): string[] {
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword
     ) {
-      check(node, node.arguments[0], node.arguments.length > 1, false);
+      check(
+        node,
+        node.arguments[0],
+        dynamicJsonAttributesMayBeValid(node.arguments[1]),
+        false,
+      );
     }
     ts.forEachChild(node, visit);
   };

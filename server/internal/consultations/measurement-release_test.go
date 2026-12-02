@@ -4,12 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"issue-desk-intake/server/internal/fleet"
 	"reflect"
 	"slices"
 	"testing"
 
 	"issue-desk-intake/server/internal/auth"
+	"issue-desk-intake/server/internal/fleet"
 )
 
 func heldDraft(kind string) Record {
@@ -17,6 +17,16 @@ func heldDraft(kind string) Record {
 		"usageMeasurementHold": Record{"at": "2026-11-02T22:00:00Z", "step": "受付AIの呼び出し", "diagnostic": Record{"kind": kind, "id": "diag-1"}},
 		"consultationBudget":   Record{"calls": float64(5), "weighted": float64(100), "unknownCalls": float64(1), "pendingCall": Record{"id": "p1", "at": "2026-11-02T22:00:00Z"}},
 	}
+}
+
+func heldExitNonzeroDraft(reason string) Record {
+	next := heldDraft("exit_nonzero")
+	hold := record(next["usageMeasurementHold"])
+	hold["originalFailure"], hold["reason"] = "execution", "missing"
+	diagnostic := record(hold["diagnostic"])
+	diagnostic["failureReason"], diagnostic["stage"] = reason, "exit"
+	record(next["consultationBudget"])["calls"] = float64(1)
+	return next
 }
 
 func TestReleaseUnmeasuredHoldOnlyForTimeoutKindsAndKeepsTheCallCount(t *testing.T) {
@@ -43,13 +53,6 @@ func TestReleaseUnmeasuredHoldOnlyForTimeoutKindsAndKeepsTheCallCount(t *testing
 			t.Fatalf("%q の保留を解除しました", kind)
 		}
 	}
-	for _, reason := range []string{"authentication", "usage_limit", "rate_limit", "input_invalid"} {
-		next := heldDraft("exit_nonzero")
-		record(record(next["usageMeasurementHold"])["diagnostic"])["failureReason"] = reason
-		if releaseUnmeasuredHold(next, "m1", "x") || next["usageMeasurementHold"] == nil {
-			t.Fatalf("failureReason %s の保留を解除しました", reason)
-		}
-	}
 	for _, field := range []struct{ key, value string }{{"reason", "record_failed"}, {"originalFailure", "authentication"}, {"originalFailure", "usage_limit"}, {"originalFailure", "format"}} {
 		next := heldDraft("exit_nonzero")
 		record(next["usageMeasurementHold"])[field.key] = field.value
@@ -62,22 +65,110 @@ func TestReleaseUnmeasuredHoldOnlyForTimeoutKindsAndKeepsTheCallCount(t *testing
 	}
 }
 
-func TestReleaseUnmeasuredHoldStopsAfterTheLimit(t *testing.T) {
-	for _, kind := range []string{"timeout_idle", "exit_nonzero"} {
-		next := heldDraft(kind)
-		for i := 0; i < maxMeasurementReleases; i++ {
-			if !releaseUnmeasuredHold(next, "m", "2026-11-03T01:00:00Z") {
-				t.Fatalf("%d回目を解除しません", i+1)
+func TestCanReleaseMeasurementHoldForExitFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		want   bool
+	}{
+		{"", true},
+		{"unknown", true},
+		{"input_invalid", true},
+		{"authentication", false},
+		{"usage_limit", false},
+		{"rate_limit", false},
+		{"provider_unavailable", false},
+		{"unrecognized_reason", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			next := heldExitNonzeroDraft(tc.reason)
+			if got := CanReleaseMeasurementHold(next); got != tc.want {
+				t.Fatalf("failureReason %q の解除可否 = %t、期待値 = %t", tc.reason, got, tc.want)
 			}
-			next["usageMeasurementHold"] = heldDraft(kind)["usageMeasurementHold"]
-		}
-		if releaseUnmeasuredHold(next, "m", "2026-11-03T01:00:00Z") || next["usageMeasurementHold"] == nil {
-			t.Fatal("上限を超えて解除しました")
-		}
+			if tc.want {
+				return
+			}
+			if releaseUnmeasuredHold(next, "m1", "2026-11-03T01:00:00Z") {
+				t.Fatal("保留を解除しました")
+			}
+			want := heldExitNonzeroDraft(tc.reason)
+			for _, key := range []string{"usageMeasurementHold", "consultationBudget"} {
+				if !reflect.DeepEqual(next[key], want[key]) {
+					t.Fatalf("%s を書き換えました。実際 = %v、期待値 = %v", key, next[key], want[key])
+				}
+			}
+		})
 	}
 }
 
-func holdFixtureDraft(t *testing.T, s *Service, kind string) {
+func TestReleaseUnmeasuredInputInvalidHoldRejectsIneligibleHolds(t *testing.T) {
+	for _, field := range []struct{ key, value string }{
+		{"reason", "record_failed"},
+		{"originalFailure", "authentication"},
+		{"originalFailure", "format"},
+		{"originalFailure", "usage_limit"},
+	} {
+		t.Run(field.key+"="+field.value, func(t *testing.T) {
+			next := heldExitNonzeroDraft("input_invalid")
+			record(next["usageMeasurementHold"])[field.key] = field.value
+			if CanReleaseMeasurementHold(next) {
+				t.Fatal("保留を解除できると判定しました")
+			}
+			if releaseUnmeasuredHold(next, "m1", "2026-11-03T01:00:00Z") || next["usageMeasurementHold"] == nil {
+				t.Fatal("保留を解除しました")
+			}
+		})
+	}
+}
+
+func TestReleaseUnmeasuredInputInvalidHold(t *testing.T) {
+	next := heldExitNonzeroDraft("input_invalid")
+	if !releaseUnmeasuredHold(next, "m1", "2026-11-03T01:00:00Z") {
+		t.Fatal("input_invalid の保留を解除しません")
+	}
+	budget := record(next["consultationBudget"])
+	if next["usageMeasurementHold"] != nil || budget["unknownCalls"] != float64(0) || budget["pendingCall"] != nil {
+		t.Fatal("保留または未確定の呼び出しが残りました", next)
+	}
+	if budget["calls"] != float64(1) || budget["weighted"] != float64(100) {
+		t.Fatal("呼び出し回数と使用量を書き換えました", budget)
+	}
+	releases := fleet.Items(budget["measurementReleases"])
+	if len(releases) != 1 {
+		t.Fatalf("解除の記録が1件ではありません %v", releases)
+	}
+	if r := record(releases[0]); r["kind"] != "exit_nonzero" || r["diagnosticId"] != "diag-1" || r["at"] != "2026-11-03T01:00:00Z" || r["messageId"] != "m1" {
+		t.Fatal("解除の記録が不足しています", r)
+	}
+}
+
+func TestReleaseUnmeasuredHoldStopsAfterTheLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		held func() Record
+	}{
+		{"timeout_idle", func() Record { return heldDraft("timeout_idle") }},
+		{"exit_nonzero", func() Record { return heldDraft("exit_nonzero") }},
+		{"input_invalid", func() Record { return heldExitNonzeroDraft("input_invalid") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := tc.held()
+			for i := 0; i < 3; i++ {
+				if !releaseUnmeasuredHold(next, "m", "2026-11-03T01:00:00Z") {
+					t.Fatalf("%d回目を解除しません", i+1)
+				}
+				next["usageMeasurementHold"] = tc.held()["usageMeasurementHold"]
+			}
+			if releaseUnmeasuredHold(next, "m", "2026-11-03T01:00:00Z") || next["usageMeasurementHold"] == nil {
+				t.Fatal("上限の3回を超えて解除しました")
+			}
+			if releases := fleet.Items(record(next["consultationBudget"])["measurementReleases"]); len(releases) != 3 {
+				t.Fatalf("解除の記録が3件ではありません %v", releases)
+			}
+		})
+	}
+}
+
+func holdFixtureDraft(t *testing.T, s *Service, held Record) {
 	t.Helper()
 	ctx := context.Background()
 	p := auth.Principal{Kind: auth.Screen}
@@ -85,7 +176,7 @@ func holdFixtureDraft(t *testing.T, s *Service, kind string) {
 		t.Fatal(err)
 	}
 	if _, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
-		for k, v := range heldDraft(kind) {
+		for k, v := range held {
 			d[k] = v
 		}
 		d["status"], d["error"] = "error", "前のAI呼び出しの使用量またはその保存を確定できないため、自動の呼び出しを停止しました。"
@@ -99,32 +190,47 @@ func TestChatReplyReleasesTimeoutHoldButAutomaticRetryDoesNot(t *testing.T) {
 	ctx := context.Background()
 	p := auth.Principal{Kind: auth.Screen}
 
-	for _, kind := range []string{"timeout_idle", "exit_nonzero"} {
-		s, _, _ := fixture(t)
-		holdFixtureDraft(t, s, kind)
-		d, _ := s.Draft(ctx, todoID, p)
-		if _, err := s.Chat(ctx, todoID, Record{"retry": true, "revision": d["revision"]}, p); err != nil {
-			t.Fatal(err)
-		}
-		d, _ = s.Draft(ctx, todoID, p)
-		if d["usageMeasurementHold"] == nil {
-			t.Fatal("自動の再試行が保留を解除しました")
-		}
+	for _, tc := range []struct {
+		name string
+		held func() Record
+	}{
+		{"timeout_idle", func() Record { return heldDraft("timeout_idle") }},
+		{"exit_nonzero", func() Record { return heldDraft("exit_nonzero") }},
+		{"input_invalid", func() Record { return heldExitNonzeroDraft("input_invalid") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := fixture(t)
+			holdFixtureDraft(t, s, tc.held())
+			d, _ := s.Draft(ctx, todoID, p)
+			if _, err := s.Chat(ctx, todoID, Record{"retry": true, "revision": d["revision"]}, p); err != nil {
+				t.Fatal(err)
+			}
+			d, _ = s.Draft(ctx, todoID, p)
+			if d["usageMeasurementHold"] == nil || len(fleet.Items(record(d["consultationBudget"])["measurementReleases"])) != 0 {
+				t.Fatal("自動の再試行が保留を解除しました", d)
+			}
 
-		s, _, count := fixture(t)
-		holdFixtureDraft(t, s, kind)
-		if _, err := s.Chat(ctx, todoID, Record{"messageId": sendID, "text": "読む範囲を絞ります"}, p); err != nil {
-			t.Fatal(err)
-		}
-		d, _ = s.Draft(ctx, todoID, p)
-		budget := record(d["consultationBudget"])
-		if d["usageMeasurementHold"] != nil || fmt.Sprint(budget["unknownCalls"]) != "0" || budget["pendingCall"] != nil || len(fleet.Items(budget["measurementReleases"])) != 1 || fmt.Sprint(budget["calls"]) != "5" || count.Load() != 1 {
-			t.Fatal("利用者の返信で保留が解除されず、相談が再開されませんでした", d, count.Load())
-		}
-
+			s, _, count := fixture(t)
+			holdFixtureDraft(t, s, tc.held())
+			before := count.Load()
+			if _, err := s.Chat(ctx, todoID, Record{"messageId": sendID, "text": "読む範囲を絞ります"}, p); err != nil {
+				t.Fatal(err)
+			}
+			d, _ = s.Draft(ctx, todoID, p)
+			budget := record(d["consultationBudget"])
+			if d["usageMeasurementHold"] != nil || fleet.Number(budget["unknownCalls"]) != 0 || budget["pendingCall"] != nil || len(fleet.Items(budget["measurementReleases"])) != 1 {
+				t.Fatal("利用者の返信で保留を解除できませんでした", d)
+			}
+			if want := fleet.Number(record(tc.held()["consultationBudget"])["calls"]); fleet.Number(budget["calls"]) != want {
+				t.Fatal("解除で記録済みの呼び出し回数を書き換えました", budget)
+			}
+			if count.Load() != before+1 {
+				t.Fatal("利用者の返信で受付AIの呼び出しに進みませんでした", count.Load())
+			}
+		})
 	}
 	s, _, _ := fixture(t)
-	holdFixtureDraft(t, s, "authentication")
+	holdFixtureDraft(t, s, heldDraft("authentication"))
 	if _, err := s.Chat(ctx, todoID, Record{"messageId": sendID, "text": "返信"}, p); err != nil {
 		t.Fatal(err)
 	}

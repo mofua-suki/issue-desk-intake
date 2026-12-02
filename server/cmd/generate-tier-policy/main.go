@@ -60,17 +60,15 @@ func run(root string, check bool) error {
 	blocks := map[string]string{
 		"skills/issue-desk-operations/SKILL.md":                   tierpolicy.SelectionRules + "\n\n相談と実装の判定基準・引継ぎは [難易度と分割](refs/tier-and-splitting.md)、確定前は [相談の確定](../issue-desk-finalization/SKILL.md) を読む。",
 		"skills/issue-desk-operations/refs/tier-and-splitting.md": "## 相談の内容判定\n\n" + tierpolicy.ConsultationRules + "\n\n" + tierpolicy.ReasonRules + "\n\n" + tierpolicy.SelectionRules + "\n\n## 実装の機械判定\n\n" + tierpolicy.ImplementationRules() + "\n\n## 資料の引継ぎ\n\n" + tierpolicy.HandoffRules + "\n\n## 分割と確定\n\n" + tierpolicy.SplittingRules + "\n\n" + tierpolicy.FinalizationRules,
-		"skills/issue-intake/SKILL.md":                            tierpolicy.Guidance(),
 		"skills/issue-desk-finalization/SKILL.md":                 tierpolicy.FinalizationRules + "\n\n## 資料と判断の根拠\n\n" + tierpolicy.HandoffRules + "\n\n## 二つの難易度\n\n" + tierpolicy.SelectionRules + "\n\n相談: " + tierpolicy.ConsultationRules + "\n\n" + tierpolicy.ImplementationRules() + "\n\n" + tierpolicy.SplittingRules + "\n\n起票・相談への回答は既存のissue-desk-operations Skillと受付APIの条件に従う。この点検は起票・PR・承認・状態変更の追加許可ではない。",
 	}
 	// These removed defaults must not reappear outside the generated block.
 	retired := map[string][]string{
 		"skills/issue-desk-operations/SKILL.md":                   {"通常は `light`"},
 		"skills/issue-desk-operations/refs/tier-and-splitting.md": {"通常は Sonnet", "Sonnet（低または中）"},
-		"skills/issue-intake/SKILL.md":                            {"Sonnetで始め相談ごとに見直す。"},
 	}
 	outputs := map[string][]byte{}
-	paths := []string{"skills/issue-desk-operations/SKILL.md", "skills/issue-desk-operations/refs/tier-and-splitting.md", "skills/issue-intake/SKILL.md", "skills/issue-desk-finalization/SKILL.md", "api/schemas/tier.schema.json"}
+	paths := []string{"skills/issue-desk-operations/SKILL.md", "skills/issue-desk-operations/refs/tier-and-splitting.md", "skills/issue-desk-finalization/SKILL.md", "api/schemas/tier.schema.json"}
 	changed := []string{}
 	for _, path := range paths {
 		original, err := os.ReadFile(filepath.Join(root, path))

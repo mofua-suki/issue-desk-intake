@@ -42,7 +42,7 @@ node scripts/github-reconcile-to-gitea.ts --source <Gitea参照元> --branch <�
 
 ## Claude APIキーの受付登録
 
-NASホストで本人が対話端末から `bash deploy/nas/set-claude-api-key.sh set` を実行し、表示されない入力欄にキーを入れる。再実行すると置換する。Ctrl-Dで入力を取り消せる。消去は `bash deploy/nas/set-claude-api-key.sh clear`。稼働中の書き手を一意に確認でき、受付の管理CLIを実行できる既存のDocker権限が必要。値は標準入力で管理CLIへ渡し、共有状態ボリュームの受付トークンと同じ保護領域へ保存する。blue・greenはこの領域を共有する。
+NASホストで本人が対話端末から `bash deploy/nas/set-claude-api-key.sh set` を実行し、表示されない入力欄にキーを貼り付けて Enter で確定する。中止は Ctrl+C。再実行すると置換する。消去は `bash deploy/nas/set-claude-api-key.sh clear`。稼働中の書き手を一意に確認でき、受付の管理CLIを実行できる既存のDocker権限が必要。値は標準入力で管理CLIへ渡し、共有状態ボリュームの受付トークンと同じ保護領域へ保存する。blue・greenはこの領域を共有する。
 
 失敗した場合は稼働書き手と受付の状態、保護領域の所有者・権限を確認する。失敗表示だけで保存状態を推測せず、状態を確認してから再操作する。配布APIは未登録・登録済み・消去済みを区別する。取得記録 `claude-api-key-reads.jsonl` は保護領域にあり、PC名・版・UTC日時だけを残す。取得記録はWorkerへの配置完了を意味しない。記録先の破損や書込不能から復旧するときは受付を停止し、記録を同じ保護領域内で退避して原因を解消する。受付の再開後、取得成功で記録ファイルが0600で再作成されることを確認し、退避記録も同じ保護を維持する。Worker側の取得・反映への対応が完了するまでは、各PCの既存の配置手順が必要。
 
@@ -95,10 +95,11 @@ Ubuntu PCの同じ窓口は、稼働WorkerイメージへIntakeの`scripts/`と`
 | 削除の承認 | issue-desk-issue-control Skillの削除承認 | `POST /api/comment`（`approve-deletions`） | 承認の記録とIssue・PRの監査コメント「指示の日時」 |
 | 権限変更の承認 | issue-desk-issue-control Skillの権限承認 | `POST /api/comment`（`approve-permissions`） | `permissionApproval` の承認記録と監査コメント「指示の日時」 |
 | 上限超過の再試行・返信 | 再試行Skillの `overLimitStatement`・`reply-issue.ts --over-limit-statement` | `POST /api/comment`（`overLimitStatement`） | ジョブの `overLimitApprovals[].instructionAt` |
-| 相談の続行・代理回答の取消・プロジェクト作成の同意 | issue-desk-issue-control Skillの相談承認 | 各 `continue`・`proxy-undo`・`approve` | 続行・取消・同意の記録の `instructionAt` |
+| 相談の続行・代理回答の取消 | issue-desk-issue-control Skillの相談承認 | 各 `continue`・`proxy-undo` | 続行・取消の記録の `instructionAt` |
 | 承認付きマージ | merge-manual-pr Skillの汎用 operation | `POST /api/v1/requests`（`merge_manual` の `instructionAt`） | マージ依頼の内容 |
 | 停止中のNASの入れ替え | なし | `POST /api/intake/force-handoff` | 監査記録の `instructionAt` |
-| 許可の付与 | issue-desk-issue-control Skillの許可登録手順 | `POST /api/permission-grants` | JSONの `quote`・`statedAt` が必須 |
+| 許可の付与 | issue-desk-issue-control Skillの許可登録手順 | `POST /api/permission-grants` | JSONの `quote`・`statedAt` が必須（`implementation-limit-retry` で有効な `delegationId` を添えたときだけ7日制限なし） |
+| 参謀の委任の記録 | なし（参謀または運用の代行PCトークンから直接送信） | `POST /api/strategist-delegations`・`POST /api/strategist-delegations/{id}/revoke` | JSONの `evidence.quote`・`evidence.statedAt` が必須（未来不可・古さの制限なし）。登録と取消を `admin_audit` に記録 |
 
 受付は発言・日時・経路（`chat`・`token`）・送信元PCを、それぞれの記録に残す。
 
@@ -140,7 +141,7 @@ Ubuntu PCの同じ窓口は、稼働WorkerイメージへIntakeの`scripts/`と`
 
 StopフックのscopeMentionは、返答が担当外（依頼の範囲外・ほかのセッション・別件）に触れたとき、また利用者がPRに触れていない回に直接PRを尋ねたときに止める。語の照合で、利用者がその回に使った語は対象外にする。常設指示の「報告・質問・提案は依頼の範囲だけ」を機械で検査するためのもので、語に当たらない担当外の話までは検出しない。謝罪や失敗の認識には再発防止の依頼を示す記述か、同じ回に成功した依頼送信が必要で、番号だけの記載や無関係な返信では通らない。呼び出しの `--text` に再発防止・防止・仕組み・フック・検査の語があるかと tool_result のエラーを照合する。語を含むだけの無関係な本文は通り得る。`--file` や標準入力など本文が見えない場合は内容を検証できず、エラーでなければ通す。ただし `--hold` は送信と数えない。コマンドを解析できない場合も送信と数えない。引用行・コード内や利用者がその回に使った謝罪語は対象外。返答の最後の文にある短い指示待ちも、質問分類がなければ止める。
 
-NASの更新処理は`deploy/nas/update-skills.sh`と`update-skills-instructions.sh`をsourceして`skills_listed`を呼ぶ。`chat-deploy.json`で指定したSkillをClaudeとCodexへ配り、常設指示は既存の目印の範囲だけを書き換える。NASは受付イメージのNode、UbuntuはホストのNode.js 24でStopフックを動かす。PreToolUseフックは配布するが、未登録のフックを勝手に登録しない。
+NASの更新処理は`deploy/nas/update-skills.sh`と`update-skills-instructions.sh`をsourceして`skills_listed`を呼ぶ。`chat-deploy.json`で指定したSkillをClaudeとCodexへ配る。配布先ごとの記録にあるSkillが一覧から外れたときだけ回収し、記録も一覧もないディレクトリは保持して報告する。初回は回収せず、dry-runでは回収予定と管理外の名前を表示する。常設指示（`chat-instructions.md`）は共通設定（`~/.claude/CLAUDE.md`・`~/.codex/AGENTS.md`）へ配らず、このリポジトリの `AGENTS.md` から参照して `issue-desk-intake` で作業するときだけ効かせる。更新時に共通設定に既存の目印の範囲が残っていれば、目印の行を含めてその範囲だけを消し、ほかの部分は残す（目印の範囲が無ければ何もしない）。NASは受付イメージのNode、UbuntuはホストのNode.js 24でStopフックを動かす。Stopフック（`scripts/chat-stop-hook.ts`）は作業場所（`cwd`）が `issue-desk-intake` のリポジトリ（作業用の複製を含む）か `~/.issue-desk` の中のときだけ検査し、それ以外は何もせずに通す。PreToolUseフックは配布するが、未登録のフックを勝手に登録しない。
 
 `update-remote-control.sh`と`update-remote-control-guard.sh`は、既に管理されているremote-controlのunitと設定だけを更新する。独自設定や追跡された設定を上書きせず、必要な再起動後に稼働を確認し、失敗したら前の内容へ戻す。unitの差がコメント行と空行だけのときは配っても再起動しない（チャットを切らない）。許可一覧の変更は、動いているClaude Codeが読み直すと確かめていないため再起動する。
 
@@ -148,13 +149,13 @@ Remote Controlの自動圧縮は、正本 `deploy/nas/claude-rc@.service` で `C
 
 Claude Codeの更新時は各配置先で `~/.local/bin/claude --version` と `systemctl --user show 'claude-rc@<名前>.service' -p Environment` を確認し、unitに `CLAUDE_CODE_AUTO_COMPACT_WINDOW` が無いこと、チャットの `/context` に表示される上限がモデルの最大文脈であることを確かめる。指定を足している場合は、対象版の実行ファイルの設定読取・閾値計算、または隔離した実際の起動で値の単位と発動点を再検証し、確認できない版では発動点を断定しない。実会話の確認では圧縮後に作業を続けられることも確認する。debugログを扱う場合は会話内容や資格情報を公開しない。
 
-Claude Remote Control は NAS の四つの窓口（`issue-desk-intake`、`issue-desk-worker`、`image-review-client`、`demo-image-generator`）で使う。NAS 更新は `~/rc/image-review-client` に相談先の案内を置き、四つの `claude-rc@<名前>.service` の起動を確認してから、対象外の窓口を停止する。Ubuntu では既存の `rc-update.sh` が Claude の窓口を停止する。
+Claude Remote Control は NAS の六つの窓口（`issue-desk-intake`、`issue-desk-worker`、`image-review-client`、`demo-image-generator`、`second-opinion`、参謀の `strategy-officer`）で使う。NAS 更新は `~/rc/image-review-client` に相談先の案内を置き、六つの `claude-rc@<名前>.service` の起動を確認してから、対象外の窓口を停止する。Ubuntu では既存の `rc-update.sh` が Claude の窓口を停止する。
 
-Codex Remote Control は NAS のデーモンを共用する。接続先で `~/Consultations/<名前>`（Claude と同じ四つ）を選び、現在のフォルダーを使う「Local」で相談を始める。ここは Git 管理外のため、相談用のワークツリーは不要。画像判定・学習や生成に関する相談も、両方の `image-review-client` 窓口から始められる。受付に相談を送るときは、対象をそれぞれ `mofua-suki/demo-image-rating` または `mofua-suki/demo-image-generator` に指定する。
+Codex Remote Control は NAS のデーモンを共用する。接続先で `~/Consultations/<名前>`（Claude の窓口から参謀の `strategy-officer` を除いた五つ）を選び、現在のフォルダーを使う「Local」で相談を始める。ここは Git 管理外のため、相談用のワークツリーは不要。画像判定・学習や生成に関する相談も、両方の `image-review-client` 窓口から始められる。受付に相談を送るときは、対象をそれぞれ `mofua-suki/demo-image-rating` または `mofua-suki/demo-image-generator` に指定する。
 
-NASの更新時、使い終わった `~/rc/<名前>` と使い終わった `~/Workspace/<名前>` は自動で消える。`~/Workspace` で残す名前は空白区切りの `RC_CLEANUP_WORKSPACE_KEEP` で指定し、既定は `issue-desk-intake issue-desk-worker sample-scraper demo-image-culling polling-kit game-laboratory` で、設定にかかわらず `issue-desk-intake` と `image-review-client` は残す。`~/rc` の四窓口と `polling-kit`・`demo-image-culling`・`sample-scraper`、各根のリンク・使用中・3日以内に更新されたもの、未コミット変更（追跡外の `.tmp/` を除く）・stash・取得元にないコミットがあるもの、取得や判定に失敗したものは残し、worktreeの親は子もすべて削除可能な場合だけ消し、異なる根にまたがるworktreeグループは保持する。`~/Workspace` のGitでない親は、直下のディレクトリがすべて削除可能な通常のGit作業ツリーで1つ以上あり、親も使用中でなく古い場合に限り、直下のファイルを含めて消す。その他のGitでないディレクトリは残し、保持理由を出力する。
+NASの更新時、使い終わった `~/rc/<名前>` と使い終わった `~/Workspace/<名前>` は自動で消える。`~/Workspace` で残す名前は空白区切りの `RC_CLEANUP_WORKSPACE_KEEP` で指定し、既定は `issue-desk-intake issue-desk-worker sample-scraper demo-image-culling polling-kit game-laboratory` で、設定にかかわらず `issue-desk-intake` と `image-review-client` は残す。`~/rc` の五窓口と `polling-kit`・`demo-image-culling`・`sample-scraper`・`strategy-officer`、各根のリンク・使用中・3日以内に更新されたもの、未コミット変更（追跡外の `.tmp/` を除く）・stash・取得元にないコミットがあるもの、取得や判定に失敗したものは残し、worktreeの親は子もすべて削除可能な場合だけ消し、異なる根にまたがるworktreeグループは保持する。`~/Workspace` のGitでない親は、直下のディレクトリがすべて削除可能な通常のGit作業ツリーで1つ以上あり、親も使用中でなく古い場合に限り、直下のファイルを含めて消す。その他のGitでないディレクトリは残し、保持理由を出力する。
 
-Ubuntuの正本の写しは`~/.issue-desk/remote-control/source`に置いた`issue-desk-intake`。`deploy/clients/remote-control/rc-setup.sh`とuser timerが配布する。`rc-update.sh`も同じNAS用の配布関数を使い、Skill・常設指示・hooks・受付窓口を更新する。作業対象の各リポジトリは`~/rc/<名前>`へ置く。Windows用の導入資産は配らない。
+Ubuntuの正本の写しは`~/.issue-desk/remote-control/source`に置いた`issue-desk-intake`。`deploy/clients/remote-control/rc-setup.sh`とuser timerが配布する。`rc-update.sh`も同じNAS用の配布関数を使い、Skill・hooks・受付窓口を更新し、共通設定に残る常設指示の目印の範囲があれば消す。作業対象の各リポジトリは`~/rc/<名前>`へ置く。Windows用の導入資産は配らない。
 
 ### 必須検証の固定入口
 
@@ -236,9 +237,13 @@ Ubuntu本人のBashで次の1行を実行する。稼働Intakeの固定コミッ
 ssh user@192.168.0.10 'sh ~/Workspace/issue-desk-intake/deploy/clients/bootstrap-entry.sh' > ~/bootstrap-ubuntu.sh && bash ~/bootstrap-ubuntu.sh
 ```
 
+初回は端末に表示された番号から使うAIを1〜3種類選ぶ。先に決めている場合は、上の行の末尾を `bash ~/bootstrap-ubuntu.sh --providers codex,antigravity` のようにする。指定できるIDは `codex`、`claude`、`antigravity` で、カンマで区切り、同じIDは一度だけ書く。選んだAIだけにログインする。導入をやり直すときは、そのPCのWorker用ボリュームに保存された選択を使うため、`--providers` を省略できる。保存済みと異なる選択を明示した場合は理由を表示して止まる。旧Workerでは保存済みの選択や `--providers` があれば、対応版が必要と表示して止まる。どちらも無ければ従来どおりすべてのAIにログインする。
+
+必要なら `--review-provider antigravity` のように選択済みAIをレビュー担当に指定する。`opposite` も指定できる。省略して保存済みの担当も無ければ、共通の設定に従う。指定した担当はPCに保存して再利用し、管理側に固定担当がある場合はそちらが優先される。
+
 導入はOS・Docker・Tailscale・ホスト名を確かめ、担当表とfleetをIntakeから読む。Workerの望む版はNASのGo管理CLIから読み、その固定コミットの`deploy/`だけをWorker checkoutから取得する。K2はworkerId・serverUrl・serverTokenFileの3項目で、blueへ配置する。取得したWorkerのcompose.yamlが`issue-desk-worker-state-green`を参照する場合はgreenにも配置する。
 
-PCトークンの発行・失効はNASの管理CLIを使う。同名トークンが既に有効なら自動で失効せず、本人の明示入力を待つ。監視用Giteaトークンは既存のものを非表示入力で受け取り、Workerの`token-place`で対象のstateボリュームの本人照合を済ませてから配置する。対象はblueと、compose.yamlが`issue-desk-worker-state-green`を参照する場合のgreenで、対象すべての既存トークンが本人照合に合格すれば入力し直さない。gitUser用の管理トークンを監視用トークンとして配らない。
+PCトークンの発行・失効はNASの管理CLIを使う（受付の設定 `projectCreation.strategyOfficer` で指名した参謀のトークンも `/api/tokens` で新しい名前の発行と、自分が発行したトークンの取り消しができ、チャットのAIの運用代行トークンからはできない。README.md の参謀の段落）。例外として、参謀のトークンは書き出し先に有効なものが無ければ受付が起動時に自動で取り消して発行し直すので、管理CLIで失効させても戻る。参謀を止めるには設定から `projectCreation.strategyOfficer` を外す。同名トークンが既に有効なら自動で失効せず、本人の明示入力を待つ。監視用Giteaトークンは既存のものを非表示入力で受け取り、Workerの`token-place`で対象のstateボリュームの本人照合を済ませてから配置する。対象はblueと、compose.yamlが`issue-desk-worker-state-green`を参照する場合のgreenで、対象すべての既存トークンが本人照合に合格すれば入力し直さない。gitUser用の管理トークンを監視用トークンとして配らない。
 
 既存PCは受付で引き取りを止め、有効な停止期限・新しいheartbeat・restartSafe・実装中0・公開中0を確認してから局所更新する。起動後にWorkerの自己検査と新しいreadyのheartbeatを確認してから再開する。hostdはWorkerの局所installerで設置し、既存のtokenとregistry-passwordを保持する。
 
@@ -252,7 +257,7 @@ PCトークンの発行・失効はNASの管理CLIを使う。同名トークン
 
 `--from`・`--to` は必須の実在する日本時間の日付で終了日を含む1〜92日。`--repo` は任意の `owner/repo`、`--format` は `table`・`json`・`both`（既定）、`--population` は `merged`（既定）・`all`。`all` は未マージを含むJSON詳細を追加し、表や通常集計は変えない。各引数は高々1回、`--config` と `--application-dir` は `admin` の直後に指定する。CLIは `--sqlite` を受け付けない。終了状態、期間、件数、欠測・読めない行と分割相談の帰属を確認し、失敗や不明を成功・ゼロと扱わない。JSON詳細と通常集計の違いを含む確認手順はSkillを参照する。
 
-NASのチャットでは、許可の付与 `nas-claude-rule`／`usage-per-issue`（`deploy/nas/permission-grant-rules.json`）が、ホストから `sh ~/Workspace/issue-desk-worker/deploy/nas/intake.sh exec -T /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app usage-per-issue report --from …` を呼ぶ形だけを許す。`--config` と `--application-dir` は固定で、`report --from` より前を変えた呼び出しは許可されない。有効な許可が無ければレポートを実行しない。
+NASのチャットでは、許可の付与 `nas-claude-rule`／`usage-per-issue`（`deploy/nas/permission-grant-rules.json`）が、ホストから `sh ~/Workspace/issue-desk-intake/deploy/nas/intake.sh exec -T /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app usage-per-issue report --from …` を呼ぶ形だけを許す。`--config` と `--application-dir` は固定で、`report --from` より前を変えた呼び出しは許可されない。有効な許可が無ければレポートを実行しない。
 
 NASの共有DB接続環境変数を使用し、PostgreSQLは読み取り専用のrepeatable-readトランザクション、下書きはアプリ用のPostgreSQL（`issue_desk_app_migration`）から読む。日本時間の指定終了日を含む1〜92日間にマージされた依頼を選び、起票前の相談の使用量は下書きの最初の起票先へ集約する。マージ後の使用量は含めず、分割相談の帰属件数・欠測・読めない行を区別する。下書き本文・資格情報は返さない。非NASのHTTPチャット配布にはこのDB読取入口を含めない。
 
@@ -276,6 +281,8 @@ printf '%s' '{"target":"issue:owner/repo#12"}' | sh ~/.issue-desk/desk-pc operat
 
 新規相談・回答と `--check` は thinking・auto_ready・submitting の間、指定期限まで結果を読み続ける。質問、hold確定待ち、予算停止、引継ぎでは待機を終える。最後の下書き読取後は、共通番号・題名や分割した子の補助読取に少なくとも5秒の猶予を設ける。起票失敗は原因と返された操作を表示し終了コード1とする。分割では子ごとの結果も確認する。処理中に期限を迎えた場合は終了コード0だが結果は未確認で、送り直さず `--check` で確認する。接続喪失で確認を打ち切った場合は終了コード2。起票結果不明も送り直さず照合する。
 
+分割した相談は、すべての子の起票・終了・破棄を確認できると親を自動終了する。子に対応が必要な間は子を要対応に表示する。子の欠落、起票結果不明や処理中は完了とみなさない。親IDが記録されていない破棄は親子関係を確認できないため、自動終了の根拠にはしない。起票済みIssueと残っている子の記録は保持する。
+
 ## 交代時の要求処理
 
 更新はホストから実行する。待機色のDB接続・静的ファイルを確認し、実行中の処理が終わってから書き手を交代する。入口の確認に失敗したら旧色へ戻す。交代の間に届いた要求は、できるだけ失敗にせず書き手へ届ける。受け付けられない色（待機中、または交代で受付を閉じた後）は要求を業務処理へ渡さず最大120秒保留し、書き手になった色（`ISSUE_DESK_PEER_URL` の相手、または自色）へ1回だけ渡す。保留の期限・自色の停止で渡せなかった要求は `X-Issue-Desk-Not-Accepted: 1` 付きの503になり、チャットのスクリプト（`scripts/lib/desk-retry.ts`）は同じ内容を5秒間隔で送り直し、最初の未受理の応答から5分（または60回）を過ぎた応答で打ち切る（最後の1回が受付で保留された分だけ延びる）。保留するのは本文が1MiB以下の要求で、依頼側が切断した要求は渡さない。相手の色が交代の途中（受付を閉じたが書き手のまま）のときは保留されず未受理の503になる。旧色を止めるとき、保留中の読取は最大10秒間書き手を待つ。渡した後の読取（イベントの購読を含む）と `/next` で終わる書き込みの長い待ち（`jobs/next`）は最大10秒待ってから切る（依頼側が入口から繋ぎ直す）。ほかの書き込みは、書き手だった色なら停止の期限（45秒）まで終わるのを待つ（書き手にならずに止まる待機色はすぐ切る）。この印の無い失敗（渡した後の応答喪失の502など）は届いたか不明なので、送信IDで照合できる経路だけ送り直す。NASの一時キーは保留を始めるときに消費し、渡す直前に1回限りの引換キー（`X-Issue-Desk-Relay-Key`、共有DBに1分）へ置き換える。`ISSUE_DESK_PEER_URL` が無い色は保留せず503を返す。`deploy/nas/intake.sh status`で一意の稼働色とrevisionを確認できる。
@@ -296,24 +303,24 @@ printf '%s' '{"target":"issue:owner/repo#12"}' | sh ~/.issue-desk/desk-pc operat
 
 受付は保存されたジョブを周期的に追跡し、停止・停滞や判断待ちを要対応への通知で知らせる。通常の完了は対象PRのマージを確認し、明示された取り下げは別の終了として扱う。確認できない終了は未確認のまま残す。通知予約は共有DBに保存し、送信に失敗した事象は次の周期に再送する。送信成功後は同じ事象を再送しない。一部の送信先だけ成功した場合や送信成功後の記録前に停止した場合は、既に届いた送信先にも再送されることがある。自動復旧には既存の承認と上限が適用される。チャットでは `scripts/follow-issues.ts` でも依頼を見張れる。
 
-Codex向けのローカル入口は `node scripts/codex-issue-watch-deliver.ts --registration <登録ファイルの絶対パス> --notification-id <通知ID> --conversation-id <会話ID> --target <draft:下書きID または desk:共通番号> --state <held|decision|failed|completed>`。登録ファイルは同一ユーザー所有で他ユーザーから読書きできない通常ファイルとし、JSONに `host`、`conversationId`、`socket`、`journal`、`codexVersion` を指定する。`socket` は同一ユーザー所有のUnixソケットの絶対パス、`journal` は同一ユーザー所有で他ユーザーからアクセスできないディレクトリの絶対パスとする。現在の対応対象はCodex 0.171.0。登録の作成と維持は呼び出し側が行う。
+Codex向けのローカル入口は `node scripts/codex-issue-watch-deliver.ts --registration <登録ファイルの絶対パス> --notification-id <通知ID> --conversation-id <会話ID> --target <draft:下書きID または desk:共通番号> --state <held|decision|failed|completed>`。登録ファイルは同一ユーザー所有で他ユーザーから読書きできない通常ファイルとし、JSONに `host`、`conversationId`、`socket`、`journal` を指定する。`socket` は同一ユーザー所有のUnixソケットの絶対パス、`journal` は同一ユーザー所有で他ユーザーからアクセスできないディレクトリの絶対パスとする。initialize・thread/read・turn/start の互換RPCと履歴を確認できるCodexに対応する。登録の作成と維持は呼び出し側が行う。
 
-`delivered` は対象会話の履歴に同一通知の追跡システム由来の出力が確認できた場合に返る。`busy`・`offline`・`unsupported`・`unknown` は未配信として保持し、`invalid` は入力または登録を確認する。送信前に通知IDと会話IDの組を記録するため、応答消失や待ち行列入りで `unknown` となった場合は同じIDで再実行して履歴を照合し、確認できないまま再送しない。記録を消して再送すると二重配信のおそれがある。`turn/start` の待ち行列入りは新規ターンの開始を意味しない。後続の実機確認は対象会話と操作の個別許可を確認し、保留通知1件と同じ会話での受付詳細確認開始を証跡で照合する。
+`delivered` は対象会話の履歴に同一通知の追跡システム由来の出力が確認できた場合に返る。`busy`・`offline`・`unsupported`・`closed`・`unknown` は未配信として保持し、`invalid` は入力または登録を確認する。送信前に通知IDと会話IDの組を記録するため、応答消失や待ち行列入りで `unknown` となった場合は同じIDで再実行して履歴を照合し、確認できないまま再送しない。記録を消して再送すると二重配信のおそれがある。`turn/start` の待ち行列入りは新規ターンの開始を意味しない。後続の実機確認は対象会話と操作の個別許可を確認し、保留通知1件と同じ会話での受付詳細確認開始を証跡で照合する。
 
 NASのCodexは起票前の私有記録を受付の受領と照合し、下書きと分割子の対応から共通番号を追う。通知対象は受付の一覧APIが返す画面の「要対応」「停止中」。通常の依存待ちは通知の対象外。送達直前にも対象と分類を読み直し、読取失敗時は未確認のまま次回に持ち越す。端末が応答できない場合は既存の要対応に未配信を出す。
 
-元会話に「Issue Desk 追跡通知」が届いたら、その回に対象の詳細を読み、停止や保留の理由を調べる。許可済みの対処を送ったら受付の送信IDを照合する。利用者の判断が必要なら受付の具体的な質問や最終承認の対象を提示する。明示的な停止、操作の上限、個別承認の条件に従う。元会話で `node scripts/codex-issue-watch.ts record <通知ID> <draft:下書きID または desk:共通番号> read` を実行して調査を記録できる。対処を送った場合は `read` の代わりに `operation <受付の送信ID>`、判断を求めた場合は `waiting <question または 承認ID@headSHA>` を使う。通知の送達と対処の記録は独立して保持し、対象のPRマージまたは明示的な取下げを確認するまで巡回する。
+元会話に「Issue Desk 追跡通知」が届いたら、その回に対象の詳細を読み、停止や保留の理由を調べる。許可済みの対処を送ったら受付の送信IDを照合する。利用者の判断が必要なら受付の具体的な質問や最終承認の対象を提示する。明示的な停止、操作の上限、個別承認の条件に従う。元会話で `node scripts/codex-issue-watch.ts record <通知ID> <draft:下書きID または desk:共通番号> read` を実行して調査を記録できる。対処を送った場合は `read` の代わりに `operation <受付の送信ID>`、判断を求めた場合は `waiting <question または 承認ID@headSHA>` を使う。通知の送達と対処の記録は独立して保持し、対象のPRマージまたは明示的な取下げを確認するまで巡回する。受領のすべての対象が終わったら（下書きは起票を終えるか起票なしで終了し、Issue はすべてPRマージか明示的な取下げを確認）、その受領の回復記録（`~/.issue-desk/recovery/<送信ID>.json`）を `receiptState: "reconciled"` に書き換え、次の巡回から外す。
 
 ### NASの定期巡回
 
-NASの更新が既存のユーザーsystemdへ `issue-desk-codex-watch.timer` と対応するサービスを配布する。サービスはNAS本体の `~/.local/bin/node` を使い、巡回の終了から約1分後に次を起動する。遅い受付照会が後続を塞がないよう、登録ごとに照会時間を区切る。強制終了した回は次の登録から巡回し、中断した登録も次の周回に含める。同じホスト・同じOS利用者のCodex 0.171.0で、管理されたローカルのapp-serverが元会話を開ける場合に配信する。対象端末が対応していない場合も、配信できなかったことを受付の要対応から確認できる。
+NASの更新が既存のユーザーsystemdへ `issue-desk-codex-watch.timer` と対応するサービスを配布する。サービスはNAS本体の `~/.local/bin/node` を使い、巡回の終了から約1分後に次を起動する。遅い受付照会が後続を塞がないよう、登録ごとに照会時間を区切る。強制終了した回は次の登録から巡回し、中断した登録も次の周回に含める。同じホスト・同じOS利用者のCodexで、管理されたローカルのapp-serverが元会話を開ける場合に配信する。対象端末が対応していない場合も、配信できなかったことを受付の要対応から確認できる。
 
 反映は `systemctl --user show issue-desk-codex-watch.timer issue-desk-codex-watch.service` と `journalctl --user -u issue-desk-codex-watch.service` で確認する。実機検証の記録にはテスト会話と送信ID、受領、返答終了、元会話の通知ID、原因読取と対処の受付結果、対象PRのマージ確認を同じ対象について時系列で残す。通信障害や停止の条件も、対象端末・稼働版・未配信の受付表示を記録する。
 
 以下は既存のセッション内監視の手順。
 
 - 起動: Monitor（`timeout_ms` 1800000）で `~/.issue-desk/desk follow-issues.ts --desk <共通番号,…> --state <絶対パス>`。`--state` はホームの下の、見張りごとのファイル。張り直しても同じ通知を繰り返さない。共通番号がなく下書きIDだけで終わった相談は `--draft <下書きID,…>` で見張り、`--desk` と併用できる。起票後は共通番号を照合して引き続き見張る。NASの一時キー窓口では `--draft` を指定した見張りは受付交代後に自動再起動されないため、交代で終了したら同じコマンドで起動し直す。
-- 通知: 30分ごと（`--interval`、既定1800秒）に読み、変化があったときだけ1行出す。変化が無ければ何も出さない。読み取りの失敗と判断待ちの確かめ直しは60秒後に読み直す。`【要対処】`は進行中の状態の一覧に無いすべての未完了の状態（保留・失敗・回答待ち・未知の状態）、`【停滞】`は進行中のまま60分更新が無いとき、`【読取失敗】`は5回続けて読めないとき、`【完了】`はマージ・クローズ。全件完了で`【見張り終了】`を出して終わる。`【要対処】`・`【停滞】`には題名と、次の担当・次にすること（受付の `nextActor`・`nextAction`）を添える。
+- 通知: 2分ごと（`--interval`、既定120秒）に読み、変化があったときだけ1行出す。変化が無ければ何も出さない。読み取りの失敗と判断待ちの確かめ直しは60秒後に読み直す。`【要対処】`は進行中の状態の一覧に無いすべての未完了の状態（保留・失敗・回答待ち・未知の状態）、`【停滞】`は進行中のまま60分更新が無いとき、`【読取失敗】`は5回続けて読めないとき、`【完了】`はマージ・クローズ。全件完了で`【見張り終了】`を出して終わる。`【要対処】`・`【停滞】`には題名と、次の担当・次にすること（受付の `nextActor`・`nextAction`）を添える。
 - 相談: 質問・起票失敗・エラー・停滞を `【要対処】` で知らせる。起票結果の共通番号や分割子を確認できない場合は追跡を続け、5回続けば `【読取失敗】` で未確認を知らせる。通知は状態ファイルに記録し、確認できるまで重ねない。TODO化と起票せず終了は追跡を終える。404は「相談が見つからない（破棄されたか、この接続では読めない）」と1回知らせて追跡を終える。ほかの読取失敗は追跡を続ける。
 - 判断待ち: 残りの全件が利用者の判断待ち（`nextActor` が `user` で進行中の状態でない）と続けて2回読めたら、`【判断待ち】`を1回出して終わる。返事を送ったら同じコマンドで起動し直す。画面で返事をした場合は見張りが止まったままで、受付の要対応（`desk-alerts.ts`）は別に残る。
 - 張り直し: Monitorの上限より前（28分）に`【張り直し】`を出して終わる。新しい変化が無い知らせなので、通知の回は同じコマンドで起動し直すだけにし、返答の文を一切書かない（「変化なし」「張り直しました」も書かない）。
@@ -405,7 +412,7 @@ PR作成・通常マージは既存のmerge-manual-pr Skillとコントローラ
 
 NAS上のClaude remote control・Codexでは、実装がNASでも全体の固定検証・ビルド・race検出はこのSSH入口へ送る。NASでは軽い個別テスト・整形確認だけを行う。issue-desk-intakeは担当表のGT12（`gt12-pro`）を優先し、停止中・利用不可・並行実行で必要なら次順位のNAB-9S（`nab-9s`）へ送る。対象PCへの検証SSHがこの会話で許可済みなら聞き直さず、原文・日時を添えた期限付き許可付与を登録し、用後に取り消す。未許可の接続や恒久の許可付与はしない。SSHで送れない場合は全体検証を保留し、NASへ戻して重い処理を始めない。
 
-NASからissue-desk-intakeの直接PRを検証するときは、確定済みの `chat/` ブランチを `ssh-verify.ts --direct-pr <対象コミットSHA>` で送る。受付では運用代行が有効なNASのPCトークン、登録リポジトリ、担当のGT12、固定操作 `verify` を照合し、対象SHAが受付で読んだ既定枝につながることを確かめ、対象SHAと方針承認を申請記録に残す。発券時にも同じ登録と委任の有効性を確認する。証明書には対象SHAを結び付け、GT12で受け取ったGitオブジェクトからそのコミットを復元し、共通の固定テストを実行する。ほかの検証やSSHには既存の個別承認が適用される。
+NASからissue-desk-intakeの直接PRを検証するときは、確定済みの `chat/` ブランチを `ssh-verify.ts --direct-pr <対象コミットSHA>` で送る。受付では運用代行が有効なNASのPCトークン、登録リポジトリ、`directPRVerification` の `hosts` に登録した送り先のPC（GT12・NAB-9S）、固定操作 `verify` を照合し、対象SHAが受付で読んだ既定枝につながることを確かめ、対象SHAと方針承認を申請記録に残す。発券時にも同じ登録と委任の有効性を確認する。証明書には対象SHAを結び付け、送り先のPCで受け取ったGitオブジェクトからそのコミットを復元し、共通の固定テストを実行する。ほかの検証やSSHには既存の個別承認が適用される。
 
 `host-ssh.json` の `verify` は、リポジトリを問わず、そのリポジトリの固定テストを担当PCで流す汎用の操作。
 書き込み・任意コード実行に当たるため `readOnlyOperations` に入れない。接続先は送られたテストの指定（コマンド）を `fleet.json` と照合せず検証しない。
@@ -459,6 +466,18 @@ Workerの固定テストとの差は次のとおり。
 - WorkerはCodexのsandboxの中で、プロキシ経由の通信（JVMにはプロキシ用の `JDK_JAVA_OPTIONS` のagent）で流す。ここは容器の `--network host` で直接通信する。
 - 整形（`prettier --write`・`go fmt`）を流さない。Workerの基点の照合・証拠の検査（headの一致など）はしない。
 
+## SSHでWorkerのAntigravityにログインする
+
+`host-ssh.json` の `ai-agy-login-start` と `ai-agy-login-finish` は、接続先のWorkerの容器（`issue-desk-client`）の中でAntigravityにログインする。承認のURL・コードは、利用者とチャットでやり取りする。接続先は `ai-auth-status` と同じ5台に限る（`operationHosts`）。資格情報を書き換えるため、`readOnlyOperations` には入れない。許可の付与は、PCと操作ごとに利用者の発言で登録する。どちらも最後の行は `verify=<終了コード>` で、容器の処理は240秒で打ち切る。出力は `ai-auth-status` と同じ規則で秘匿の行を除くが、決まった発行先の承認のURLの行はそのまま返す。前回の裏の処理は、終了の印が無く生きているpidだけを止めてから始める。`/proc` で照合できるときは、コマンドも照合する。
+
+- `ai-agy-login-start`: 未ログインなら、`worker antigravity-prepare` の後に画面版の `agy` を裏で起動し、Google OAuth を選んで `antigravity: url=<URL>` を返す。`agy models` が成功すれば `antigravity: ログイン済み`、失敗すれば `antigravity: 状態を読めません(<終了コード>)` を返し、ログインを始めない。
+- `ai-agy-login-finish`: `--input` に承認後のコードを書いたファイルを渡す。コードは英数字と `/_.-` だけを受け付け、ほかは終了コード2で止める。結果は `ログイン済み`・`承認待ち`・`ログインを始めていません`・`コードを渡せません` のどれかで返す。ログインできたら、裏の `agy` を止めて `worker antigravity-prepare` を流す。
+
+```bash
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host gt12-pro --operation ai-agy-login-start --reason '<理由>'
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host gt12-pro --operation ai-agy-login-finish --input <コードのファイル> --reason '<理由>'
+```
+
 ## SSHで精算アプリの固定テストを別PCで流す
 
 `host-ssh.json` の `verify-sample-expense-server`（mofua-suki/sample-expense-server）と
@@ -487,6 +506,10 @@ git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do case "$f
 5. 正常終了・失敗・HUP/INT/TERMの中断・接続の切断（PIPE。実行中は、切断後の `.` の書き込みが失敗した時点で気付く）のどれでも、`docker run` を止め、容器と作業場所を消す。後始末なしの強制終了（`KILL`・電源断）では `${TMPDIR:-/tmp}/host-ssh-verify*` と `host-ssh-verify-*` の容器が残る。`host-ssh.sh` の打ち切りは1900秒で、容器内の1800秒より後に切る。
 
 
+### 返信時の変更範囲
+
+`reply-issue.ts` は返信で名指ししたファイルと現在の変更範囲を照合し、担当外の追加で8件を超える場合は送信を止める。テストパスとディレクトリ指定は件数に含めない。範囲を取得できない場合は警告して送信する。意図して範囲を広げる場合は `--expand-scope <理由>` を指定し、理由を返信本文に記録する。この指定は別途必要な承認を代替しない。
+
 ### 非同期の確定・返信の再開と復旧
 
 相談からマージ依頼までの待機手順はskills/issue-desk-operations/SKILL.mdの「受理と完了を分け、同じ識別子で待つ」を使う。CLIが結果を待っていてもPOSTは長い処理の完了を待たず、受付に保存した識別子でGETする。
@@ -494,6 +517,51 @@ git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do case "$f
 確定の意図は既存draftsのsubmissionRequest（確定元revision・at・送り手owner/kind）とauto_readyに保存する。受理直後に既存Engineが起票を開始し、Quiesce・Shutdownは結果保存を待つ。起票再開の既存周期は1分。再起動後も同じ下書きから再開する。画面（画像付きも含む）とチャットCLIはasync=trueで返信を送り、同じ送信IDをGETして適用完了を待つ。返信の意図は既存actionsのreply-request:<UUID>に、資格情報を含めず保存する。本文のinput・送り手owner/kind・経路via・status・結果を持ち、queuedは起動時と1分周期で再開する。投稿の重複照合には従来の同じ送信IDのactionsを使う。確定した拒否はfailedとして残す。通信断・5xx等はqueuedとerrorを保存し、同じ送信IDで結果を照合して再開する。自動で別IDの返信を作らない。
 
 新しいDBテーブルや既存レコードの移行は不要。古い版へ戻す前に、下書きのauto_ready/submitting/submit_unknownと、返信GETのqueuedが解消したことを確認する。旧版はreply-requestレコードを実行しないため、queuedを残して戻した場合は対応版へ戻して同じ送信IDで再開する。投稿済みか不明な返信を別IDで送り直さない。既存actionsとdraftsを含む通常のDBバックアップ・復元で意図と二重投稿防止記録を一緒に復元する。
+
+## SSHでWorkerのClaudeに入り直す
+
+`host-ssh.json` の `ai-claude-login-start` と `ai-claude-login-finish` は、接続先のWorkerの容器（`issue-desk-client`）の中で、Claudeの認証を入り直して期限を延ばす。承認のURL・コードは、利用者とチャットでやり取りする。接続先は `ai-auth-status` と同じ5台に限る（`operationHosts`）。資格情報を書き換えるため、`readOnlyOperations` には入れない。許可の付与は、PCと操作ごとに利用者の発言で登録する。どちらも最後の行は `verify=<終了コード>` で、容器の処理は240秒で打ち切る。出力は `ai-auth-status` と同じ規則で秘匿の行を除くが、決まった発行先の承認のURLの行はそのまま返す。前回の裏の処理は、終了の印が無く生きているpidだけを止めてから始める。`/proc` で照合できるときは、コマンドも照合する。
+
+- `ai-claude-login-start`: claude.ai でログイン中なら、`claude auth login` を画面版で裏に始め、`claude: url=<URL>` を返す。ほかの方式（APIキー・長期OAuth）は入り直さない。状態を読めなければ `claude: 状態を読めません` を返す。この操作で始めた入り直しが済まずに未ログインになったときは、もう一度入り直す。URLの範囲には `org:create_api_key` が入るため、URLの行は秘匿の除外の対象外にしている。
+- `ai-claude-login-finish`: `--input` に承認後のコード（`<code>#<state>`）を書いたファイルを渡す。コードは英数字と `/_.#-` だけを受け付け、ほかは終了コード2で止める。結果は `入り直し済み`・`承認待ち`・`入り直しに失敗`・`入り直しを始めていません` のどれかで返す。
+
+```bash
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host gt12-pro --operation ai-claude-login-start --reason '<理由>'
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host gt12-pro --operation ai-claude-login-finish --input <コードのファイル> --reason '<理由>'
+```
+
+## X1のホスト作業用SSHを調査・復旧する
+
+`x1-pro1`・`x1-pro2` が無出力で非0を返す場合、強制コマンドが実行されていない可能性はあるが、原因は確定しない。X1ではTailscale SSHに短命証明書のforce-commandを送る。接続先の証明書による強制コマンドの制約は使わず、tailnetのACLでNASを認証する。方式未指定のPCには `/bin/false` を送り、証明書の強制コマンドで固定操作を実行する。GT12・NAB-9Sで成功する場合も、各PCのTailscale SSHとOpenSSHの受け入れ設定は別々に確認する。
+
+各PCのローカル端末で `sudo tailscale debug prefs | python3 -c 'import json,sys; print(json.load(sys.stdin).get("RunSSH"))'` の出力、`sudo sshd -T` の `trustedusercakeys`・`authorizedprincipalsfile`・`authorizedprincipalscommand` を確認する。Match条件を含む実効値はNASのTailscale IPv4とホスト名、X1のTailscale IPv4を使い、`sudo sshd -T -C user=user,host=<NASのホスト名>,addr=<NASのTailscale IPv4>,laddr=<X1のTailscale IPv4>,lport=22` で確認する。`tailscale ip -4` は各PC自身のIPv4を表示する。経路やホスト鍵が不明なら変更しない。NASの `/etc/issue-desk/ssh-repair-ca.pub` の公開鍵と、スクリプトに記載された公開鍵が一致することも利用者が確認する。
+
+X1ではTailscale SSHを停止せず、無効と確認でき、22番のTailscaleアドレスで見えるホスト鍵がローカルOpenSSHの鍵と一致する場合に限り、利用者が次を実行する。Tailscale SSHが有効な場合や設定が競合する場合はスクリプトが停止する。まず利用者が接続経路と既存設定を調査する。NASのIPv4とホスト名は実際の接続元に合わせる。作業中はローカル端末を開いたままにする。
+
+Tailscale SSHが有効な場合、利用者が通常のSSHへの影響を理解して切り替えるときは、元の `RunSSH` を記録し、ローカル端末から `sudo tailscale set --ssh=false` を実行してからスクリプトを流せる。通常の `ssh x1-pro1`・`ssh x1-pro2` もTailscale SSHではなくOpenSSHによる認証に変わるため、既存の接続方法が使えなくなる場合がある。ローカル端末を代替経路として確保し、切り替え前にOpenSSHの利用者・鍵・待受と通常の接続方法を確認する。元が有効だった場合、戻すにはローカル端末で `sudo tailscale set --ssh=true` を実行する。これによりホスト作業用SSHは再び動かなくなる可能性がある。
+
+```sh
+sudo sh deploy/clients/x1-ssh-accept.sh <NASのTailscale IPv4> <NASのホスト名>
+```
+
+実行前に `/etc/ssh/sshd_config.d/00-issue-desk-x1.conf`、`/etc/ssh/issue-desk-repair-ca.pub`、`/etc/ssh/issue-desk-principals/user` の有無と内容・属性を別の安全な場所へ保存する。スクリプトは異なる既存ファイルや競合する実効設定を上書きせず、変更後の検査または再読込が失敗した場合はファイルを元に戻す。手動で元に戻すには、上記3ファイルを実行前に存在したものは保存した内容と属性に戻し、存在しなかったものだけを削除する。その後 `sudo sshd -t` と上記の `sshd -T -C` で設定を確認し、`sudo systemctl reload ssh`（サービス名が `sshd` の場合は `sudo systemctl reload sshd`）を実行する。失敗した場合はローカル端末から原因を直す。
+
+修理後、NASで両PCに対して次をそれぞれ実行し、`status` がホスト名などを表示して終了コード0、`ai-auth-status` がclaude・codexの行と最後に `verify=0` を表示して終了コード0になることを確認する。
+
+```sh
+for host in x1-pro1 x1-pro2; do
+  ~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host "$host" --operation status --reason '<理由>'
+  echo "status=$?"
+  ~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host "$host" --operation ai-auth-status --reason '<理由>'
+  echo "ai-auth-status=$?"
+done
+```
+
+`ai-auth-status` の許可はPCと操作ごとに利用者の発言で登録し、既存の個別承認条件を守る。設定の変更はX1の利用者が実施する。
+
+## SSHでPCの機器構成を読む
+
+`host-ssh.json` の `hardware` は、接続先PCの名前・OS・機種・CPU・論理コア数・メモリ・GPU・ディスクだけを返す読み取り専用の固定操作（`readOnlyOperations`）。LinuxはDMIの機種名、`/proc/cpuinfo`、`/proc/meminfo`、`lspci`、`nvidia-smi`（あるときだけ）、`lsblk` を、macOSは `sw_vers`、`sysctl`、`system_profiler SPDisplaysDataType`、`diskutil info disk0` の決まった行を読む。製造番号・UUIDなど個体を識別する値は読まない。出力は16KiBまで。`nvidia-smi` は20秒で打ち切り、ほかの道具が固まったときは接続の入口の300秒（`host-ssh.sh`）で切れる。接続先は `gt12-pro`・`a9-max`・`x1-pro1`・`x1-pro2`・`nab-9s`・`macbook-pro` に限る（`operationHosts`）。
 
 ## SSHでWorkerのAIの認証状態を読む
 
@@ -505,3 +573,29 @@ git ls-files -co --exclude-standard -z | while IFS= read -r -d '' f; do case "$f
 ```
 
 `loggedIn=true` でも、更新用の期限（`refreshExpiresAt`）を過ぎていれば次の呼び出しで認証に失敗する。Codex の `last_refresh` は最後に更新した時刻で、期限そのものではない。
+
+## SSHでWorkerのCodexに入り直す
+
+`host-ssh.json` の `ai-login-start` と `ai-login-finish` は、接続先のWorkerの容器（`issue-desk-client`）の中でCodexに入り直す。承認のURL・コードは、利用者とチャットでやり取りする。接続先は `ai-auth-status` と同じ5台に限る（`operationHosts`）。資格情報を書き換えるため、`readOnlyOperations` には入れない。許可の付与は、PCと操作ごとに利用者の発言で登録する。
+
+- `ai-login-start`: ChatGPT でログイン中なら、`codex login --device-auth` を裏で始め、`codex: url=<URL> code=<コード>` を返す。始めた時点で前の認証は使えなくなる（推定）ため、承認まで待つ（コードの期限は15分）。APIキーでのログインと未ログインは入り直さない。状態を読めなければ `codex: 状態を読めません` を返し、入り直しの記録を残す。この操作で始めた入り直しが済まずに未ログインになったときは（容器の `/tmp` の記録。容器を作り直すと消える）、もう一度入り直す。前回の裏の処理は、終了の印が無く生きているpidだけを止めてから始める。`/proc` で照合できるときは、コマンドも照合する。
+- `ai-login-finish`: 結果を `入り直し済み`・`承認待ち`・`入り直しに失敗`・`入り直しを始めていません` のどれかで返す。
+- どちらも最後の行は `verify=<終了コード>` で、容器の処理は240秒で打ち切る。出力は `ai-auth-status` と同じ規則で、秘匿の行を除く。
+
+```bash
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host gt12-pro --operation ai-login-start --reason '<理由>'
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host gt12-pro --operation ai-login-finish --reason '<理由>'
+```
+
+## SSHでX1-1の顔の候補を確認用NASへ出す
+
+`host-ssh.json` の `faces-colab-1127-publish` は、X1-1（`x1-pro1`）で、NASの共有 `/mnt/nas/igs-shared/faces-colab-1127` にある顔の候補を、demo-image-generator の `scripts/review_images.py publish --no-classify` で確認用NASのページ（系統4、選ぶだけ・全体の評価）に99枚ずつ出す。入力は受け取らない。接続先は `x1-pro1` だけに限る（`operationHosts`）。確認用NASへ書き込むため `readOnlyOperations` に入れず、許可の付与は `x1-pro1:faces-colab-1127-publish` で利用者の発言を添えて登録する。
+
+- ホーム（`$HOME`）の空きが50GB未満なら何もせず終了コード3、共有のフォルダが無ければ終了コード4で止める。
+- `$HOME/rc/demo-image-generator` の `.venv/bin/python` で、各フォルダの `captions.json` に載っていて実在する画像だけを集め、台帳 `runtime/reviews/colab-face-1127-ledger.txt`（`<連番><TAB><画像の絶対パス>` の行）に載った画像を除き、seed 1127 で並びを混ぜる。画像はX1-1のホームへ写さず、共有から直接読む。
+- 連番は台帳の最大の次から付け、セッション・配置先は `colab-face-1127-p<連番>`、題名は `顔の候補 <連番>`。公開する前に、そのページの連番と画像を `runtime/reviews/colab-face-1127-pending.txt` に書き、成功したら台帳へ足して消す。失敗したら入口の標準エラーの末尾2000文字を出し、後のページを出さずに止める（終了コード1）。失敗・時間切れで残った予定のページは、次の呼び出しで同じセッション・同じ画像で先に出し直す（`review_images.py` の続きからの公開に任せる）。その後、残りの画像を次の連番から出す。出し直しも失敗したら（共有の `captions.json` や入口の実装が変わって同じセッションを続けられないときなど）、その連番だけの行（画像なし）を台帳に足して予定を消し、終了コード1で止める。次の呼び出しは、その画像を含む残りを新しい連番から出す。公開途中のページは確認用NASに残る。
+- 最後に公開したページ数・枚数と `df -h $HOME` の1行を出し、最後の行は `verify=<終了コード>`。Pythonは3300秒、入口（`host-ssh.sh`）は3500秒で打ち切る。
+
+```bash
+~/Workspace/issue-desk-intake/deploy/nas-host/host-ssh.sh --host x1-pro1 --operation faces-colab-1127-publish --reason '<理由>'
+```

@@ -44,6 +44,7 @@ type Report struct {
 	PR               Optional[int64]   `json:"pr"`
 	HeadSHA          Optional[string]  `json:"headSha"`
 	DiffFingerprint  Optional[string]  `json:"diffFingerprint"`
+	DiffOwnHead      Optional[string]  `json:"diffOwnHead"`
 	View             map[string]any    `json:"view"`
 	Result           map[string]any    `json:"result"`
 }
@@ -72,6 +73,9 @@ func validateReport(report Report) error {
 	}
 	if report.DiffFingerprint.Value != nil && (!regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(*report.DiffFingerprint.Value) || report.HeadSHA.Value == nil) {
 		return contract.NewProblem(400, "diffFingerprint には正しい指紋と同じ報告の headSha が必要です。", "")
+	}
+	if report.DiffOwnHead.Present && (report.DiffOwnHead.Value == nil || !shaPattern.MatchString(*report.DiffOwnHead.Value) || report.DiffFingerprint.Value == nil || report.HeadSHA.Value == nil) {
+		return contract.NewProblem(400, "diffOwnHead には40桁の小文字SHAと同じ報告の diffFingerprint・headSha が必要です。", "")
 	}
 	if err := checkObject(report.View, "view"); err != nil {
 		return err

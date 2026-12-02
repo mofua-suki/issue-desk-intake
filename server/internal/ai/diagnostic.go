@@ -17,18 +17,19 @@ import (
 // exit_nonzero, authentication, rate_limit, usage_limit, format, session, input_invalid, execution.
 // Stage is one of: preflight, spawn, run, exit, answer, done.
 type Diagnostic struct {
-	ID            string
-	Kind          string
-	Stage         string
-	ElapsedMs     int64
-	FirstOutputMs *int64
-	LastOutputMs  *int64
-	StdoutBytes   int
-	StderrBytes   int
-	ExitCode      *int
-	FinalEvent    string
-	FailureReason string
-	UsageEvidence string
+	ID             string
+	Kind           string
+	Stage          string
+	ElapsedMs      int64
+	FirstOutputMs  *int64
+	LastOutputMs   *int64
+	StdoutBytes    int
+	StderrBytes    int
+	ExitCode       *int
+	FinalEvent     string
+	FailureReason  string
+	StartupFailure string
+	UsageEvidence  string
 	// Idle is set only for timeout_idle.
 	Idle          *IdleSnapshot
 	IdleCondition string
@@ -58,6 +59,9 @@ func (d Diagnostic) Map() map[string]any {
 	}
 	if d.FailureReason != "" {
 		out["failureReason"] = d.FailureReason
+	}
+	if d.StartupFailure != "" {
+		out["startupFailure"] = d.StartupFailure
 	}
 	if d.UsageEvidence != "" {
 		out["usageEvidence"] = d.UsageEvidence
@@ -109,6 +113,31 @@ func failureReason(process ProcessResult) string {
 		}
 	}
 	return "unknown"
+}
+
+var codexStartupFailures = []struct {
+	marker *regexp.Regexp
+	kind   string
+}{
+	{regexp.MustCompile(`(?im)^(error parsing -c overrides:|error: (unexpected argument|invalid value|the following required arguments were not provided))`), "arguments"},
+	{regexp.MustCompile(`(?im)^(error: )?(error (finding codex home|loading (config[.]toml|configuration|rules)):|failed to (load configuration|initialize in-process app-server client):)`), "configuration"},
+	{regexp.MustCompile(`(?im)^(failed to read prompt from stdin:|no prompt provided via stdin[.])`), "stdin"},
+	{regexp.MustCompile(`(?im)^(failed to read output schema file |output schema file [^\r\n]+ is not valid json:)`), "schema"},
+	{regexp.MustCompile(`(?im)^(error: )?failed to (open last message file |(?:initialize|start|set up) (?:the )?sandbox[: ])`), "runtime"},
+	{regexp.MustCompile(`(?im)^error: thread/(start|resume):`), "session"},
+}
+
+func codexStartupFailure(process ProcessResult) string {
+	if process.Cause != "exit_nonzero" || len(process.Stdout) != 0 {
+		return ""
+	}
+	// Keep only a fixed identifier. The stderr line can include paths and input.
+	for _, rule := range codexStartupFailures {
+		if rule.marker.Match(process.Stderr) {
+			return rule.kind
+		}
+	}
+	return ""
 }
 
 func newDiagnosticID() string {

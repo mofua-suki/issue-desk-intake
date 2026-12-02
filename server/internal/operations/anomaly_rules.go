@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -102,7 +103,7 @@ func (s *Service) withIncidentCauses(ctx context.Context, write bool, change fun
 	var raw string
 	err = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='incident-causes' FOR UPDATE").Scan(&raw)
 	causes := map[string]IncidentCause{}
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err == nil {

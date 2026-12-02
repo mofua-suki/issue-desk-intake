@@ -3,9 +3,11 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"issue-desk-intake/server/internal/fleet"
+	"issue-desk-intake/server/internal/hosts"
 	"issue-desk-intake/server/internal/workplan"
 )
 
@@ -18,11 +20,13 @@ type dispatchEligibility struct {
 	capacity    int
 	states      map[string]hostState
 	running     []*Job
+	doc         *fleet.Document
 	a           *fleet.Assignments
 	at          time.Time
 	drain       time.Duration
 	explicit    map[int64]bool
 	reservation *reservation
+	disabled    map[string]bool
 }
 
 type dispatchDecision struct {
@@ -56,14 +60,16 @@ func (e dispatchEligibility) checkWithOverlap(job *Job, recordOffer, checkOverla
 	if err != nil {
 		return dispatchDecision{skip: map[string]any{"reason": "execution_plan"}}, nil
 	}
-	compatible := func(state hostState) string { return executionPlanIncompatibility(plan, state) }
-	if reason := compatible(own); reason != "" {
+	compatible := func(state hostState) string {
+		return e.compatible(job, plan, state)
+	}
+	if reason := executionPlanIncompatibility(plan, own); reason != "" {
 		return dispatchDecision{skip: map[string]any{"reason": reason}}, nil
 	}
 
 	if !availableHost(e.host, job.Repo, e.states, e.running, e.a, e.at) {
 		data := slotData(e.host, job.Repo, e.capacity, e.states, e.running, e.a, false)
-		if data["slots"].(int) == 0 && len(fleet.List(own.Hold["reasons"])) == 0 && e.at.Sub(own.Heartbeat) < heartbeatFreshness && artifactDispatchable(job, e.host) {
+		if data["slots"].(int) == 0 && !hosts.ProviderIntakeHeld(own.Hold, own.Capabilities, own.Heartbeat, e.at, effectiveJobProvider(job, e.host, e.doc, e.disabled)) && e.at.Sub(own.Heartbeat) < heartbeatFreshness && artifactDispatchable(job, e.host) {
 			return dispatchDecision{skip: data}, nil
 		}
 		return dispatchDecision{}, nil
@@ -80,6 +86,9 @@ func (e dispatchEligibility) checkWithOverlap(job *Job, recordOffer, checkOverla
 			return dispatchDecision{skip: map[string]any{"reason": "overlap", "by": busy.ID}}, nil
 		}
 	}
+	if reason := compatible(own); reason != "" {
+		return dispatchDecision{skip: map[string]any{"reason": reason}}, nil
+	}
 	if !preferred {
 		var preferredHost string
 		permits, preferredHost, err = dispatchPreferenceDecision(e.ctx, e.tx, job, e.host, e.states, e.running, e.a, e.at, recordOffer, compatible)
@@ -94,6 +103,77 @@ func (e dispatchEligibility) checkWithOverlap(job *Job, recordOffer, checkOverla
 		}
 	}
 	return dispatchDecision{ready: true, reason: reason}, nil
+}
+
+func (e dispatchEligibility) compatible(job *Job, plan *workplan.Plan, state hostState) string {
+	if reason := executionPlanIncompatibility(plan, state); reason != "" {
+		return reason
+	}
+	provider := effectiveJobProvider(job, state.Host, e.doc, e.disabled)
+	if provider == "antigravity" && e.disabled["antigravity"] {
+		return "provider"
+	}
+	_, heldProviders := hosts.IntakeHoldScope(state.Hold, state.Capabilities, state.Heartbeat, e.at)
+	if heldProviders[provider] {
+		return "provider_hold"
+	}
+	if job.Provider == nil || *job.Provider == "" {
+		return ""
+	}
+	raw, reported := state.Capabilities["providers"]
+	if !reported {
+		if *job.Provider == "antigravity" {
+			return "provider"
+		}
+		return ""
+	}
+	providers, ok := raw.([]any)
+	if !ok {
+		return "provider"
+	}
+	found := false
+	for _, value := range providers {
+		p, ok := value.(string)
+		if !ok {
+			return "provider"
+		}
+		found = found || p == *job.Provider
+	}
+	if !found {
+		return "provider"
+	}
+	return ""
+}
+
+func effectiveJobProvider(job *Job, host string, doc *fleet.Document, disabled map[string]bool) string {
+	provider := ""
+	if job != nil && job.Provider != nil && *job.Provider != "" {
+		provider = *job.Provider
+	} else if job != nil && doc != nil {
+		config := fleet.EffectiveConfig(*doc, host)
+		for _, raw := range fleet.List(config["repositories"]) {
+			entry := fleet.Object(raw)
+			if strings.EqualFold(fleet.Text(entry["name"]), job.Repo) {
+				if p := fleet.Text(entry["provider"]); p != "" {
+					provider = p
+				}
+				break
+			}
+		}
+		if provider == "" {
+			provider = fleet.Text(config["provider"])
+		}
+	}
+	if provider == "" {
+		provider = "codex"
+	}
+	if provider == "codex" && disabled["codex"] && !disabled["claude"] {
+		return "claude"
+	}
+	if provider == "claude" && disabled["claude"] && !disabled["codex"] {
+		return "codex"
+	}
+	return provider
 }
 
 // executionPlanIncompatibility applies the same measured capability gate to

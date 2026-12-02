@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type transport func(*http.Request) (*http.Response, error)
@@ -86,6 +88,62 @@ func TestMutationFailureDoesNotRetryOrExposeRequestSecrets(t *testing.T) {
 	var failure *Error
 	if !errors.As(err, &failure) || !failure.UnknownOutcome || count != 1 || strings.Contains(err.Error(), "fixture-secret") {
 		t.Fatalf("unsafe mutation handling: %v %d", err, count)
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, header string
+		status               int
+		dateAfter, wait      time.Duration
+		retry                bool
+	}{
+		{name: "long seconds", method: http.MethodGet, status: 429, header: "31"},
+		{name: "overflowing seconds", method: http.MethodGet, status: 429, header: "999999999999999999999999999999"},
+		{name: "long HTTP date", method: http.MethodGet, status: 503, dateAfter: time.Minute},
+		{name: "at wait limit", method: http.MethodGet, status: 429, header: "00030", wait: 30 * time.Second, retry: true},
+		{name: "short HTTP date", method: http.MethodGet, status: 503, dateAfter: 3 * time.Second, wait: 3 * time.Second, retry: true},
+		{name: "past HTTP date", method: http.MethodGet, status: 503, dateAfter: -time.Second, retry: true},
+		{name: "zero seconds", method: http.MethodGet, status: 429, header: "0", retry: true},
+		{name: "absent header", method: http.MethodGet, status: 503, wait: 500 * time.Millisecond, retry: true},
+		{name: "malformed header", method: http.MethodGet, status: 429, header: "999999999999999999999999999999ms", wait: 500 * time.Millisecond, retry: true},
+		{name: "write", method: http.MethodPost, status: 503, header: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				header := tc.header
+				if tc.dateAfter != 0 {
+					header = start.Add(tc.dateAfter).UTC().Format(http.TimeFormat)
+				}
+				calls := 0
+				c := fixtureClient(t, func(*http.Request) (*http.Response, error) {
+					calls++
+					if calls > 1 {
+						return response(http.StatusNoContent, ""), nil
+					}
+					res := response(tc.status, "")
+					if header != "" {
+						res.Header.Set("Retry-After", header)
+					}
+					return res, nil
+				})
+				err := c.Do(context.Background(), tc.method, "/user", nil, nil)
+				if tc.retry {
+					if err != nil || calls != 2 {
+						t.Fatalf("retry: calls=%d err=%v", calls, err)
+					}
+				} else {
+					var failure *Error
+					if calls != 1 || !errors.As(err, &failure) || failure.Status != tc.status || failure.UnknownOutcome != (tc.method == http.MethodPost) {
+						t.Fatalf("HTTP failure: calls=%d err=%v", calls, err)
+					}
+				}
+				if elapsed := time.Since(start); elapsed != tc.wait {
+					t.Fatalf("wait: got %v, want %v", elapsed, tc.wait)
+				}
+			})
+		})
 	}
 }
 

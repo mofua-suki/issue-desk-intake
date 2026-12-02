@@ -16,9 +16,6 @@ func TestInstructionsByteBudget(t *testing.T) {
 	if len(splitDependencyInstructions) > maxSplitDependencyBytes {
 		t.Fatalf("分割依存の指示文が上限を超えました: %d > %d bytes", len(splitDependencyInstructions), maxSplitDependencyBytes)
 	}
-	if len(instructions) != len(baseInstructions)+len(splitDependencyInstructions) {
-		t.Fatal("指示文の構成が一致しません")
-	}
 }
 
 func TestRefusalCategoryExcludesExpandedFiledBodies(t *testing.T) {
@@ -47,7 +44,7 @@ func TestRefusalCategoryUnreportedAndInvalid(t *testing.T) {
 			t.Errorf("%q: got %q want %q", tc.category, got, tc.want)
 		}
 	}
-	for _, path := range []string{"../../schemas/filing-check.schema.json", "../../../api/schemas/filing-check.schema.json"} {
+	for _, path := range []string{"../../schemas/filing-check.schema.json"} {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

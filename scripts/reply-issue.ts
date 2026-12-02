@@ -1,8 +1,9 @@
+import { showFailurePatternHints } from './lib/failure-pattern-hint.ts';
 // Issueへの返信（実装AIの質問への回答・レビュー保留への修正指示・追加指示）を、動いている受付の POST /api/comment
 // （action 'reply'）で送る（Issue #1121）。受付画面のIssue画面の「回答して再開」「修正指示を送る」「追加指示を送る」と
-// 同じ経路・同じ判定（server/src/intake-actions.mjs の actions）。AIはGiteaへ直接コメントを書かずにこれを使う。
-// - A9 MAX上で接続の指定が無ければ一時キー。--url/--token-file（または環境変数）と、受付が別のPCにある設定
-//   （config.local.json の intake.remoteUrl）では、PC別トークン（scripts/desk-client.ts の connection・openDesk）。
+// 同じ経路・同じ判定（server/internal/issueapi/comment.go）。AIはGiteaへ直接コメントを書かずにこれを使う。
+// - 受付と同じPCで接続の指定が無ければ一時キー。--url/--token-file（または環境変数）と、受付が別のPCにある設定
+//   （config.local.json の K2 の serverUrl・serverTokenFile・workerId）では、PC別トークン（scripts/desk-client.ts の connection・openDesk）。
 //   受付がトークンからの返信を受けるのは、利用者が受付画面でそのトークンに運用の代行を許したときだけ（Issue #1120）。
 // - 送信IDは送る前に決めて表示する。応答を失ったら --id <送信ID> で同じ送信として照合する。
 // - 本文は8000 UTF-16コード単位まで。先頭が /codex の本文は監視がコマンドとして読むので、送る前に断る。画像は付けられない。
@@ -24,8 +25,9 @@ import {
   configuredRemote,
 } from './desk-client.ts';
 import { invokedAs } from './lib/invoked.ts';
+import { checkReplyScope } from './lib/reply-scope-guard.ts';
 
-const usage = `使い方: node scripts/reply-issue.ts --project <owner/repo> --number <Issue番号> (--text <本文> | --file <ファイル>) [--id <送信ID>] [--allow-worker-commands <理由>] [--over-limit-statement <利用者の承認発言> --instruction-at <利用者が指示した日時> | --implementation-limit-retry]
+const usage = `使い方: node scripts/reply-issue.ts --project <owner/repo> --number <Issue番号> (--text <本文> | --file <ファイル>) [--id <送信ID>] [--allow-worker-commands <理由>] [--expand-scope <理由>] [--over-limit-statement <利用者の承認発言> --instruction-at <利用者が指示した日時> | --implementation-limit-retry]
 
 準備: --project <owner/repo> --number <Issue番号> --desk <共通番号> --prepare --prepared <準備ファイル>
 準備後の送信: 通常の送信引数に --prepared <準備ファイル> を追加します。
@@ -35,16 +37,17 @@ const usage = `使い方: node scripts/reply-issue.ts --project <owner/repo> --n
 本文は --text か --file のどちらか1つで、8000 UTF-16コード単位まで。先頭が /codex のコマンドの本文は送りません（再試行は
 issue-desk-issue-control Skillの再試行・停止・再開手順）。画像は付けられません（画像付きの返信は受付画面から送ります）。
 操作指示の検査が誤検出した場合のみ --allow-worker-commands に理由を指定して解除できます。権限や承認条件は変わりません。
+変更範囲の上限を超える返信は止めます。意図して広げる場合は --expand-scope <理由> を指定します。
 送る前に送信IDを表示します。応答が無かったときは、同じ引数に --id <送信ID> を付けて送り直してください
 （受付が同じ送信として照合し、重ねて投稿しません）。
-A9 MAX上では一時キーで送ります。他のPCからと、受付が別のPCにある設定（config.local.json の intake.remoteUrl）では、
+受付と同じPCで実行するときは一時キーで送ります。他のPCからと、受付が別のPCにある設定（config.local.json の K2 の serverUrl・serverTokenFile・workerId）では、
 受付画面で運用の代行を許したPC別トークンで送ります（許していないトークンは受付が断ります）。
 上限超過のレビュー保留、実装回数の上限で止まった依頼、使用量の上限を超えた質問待ち（waiting）の依頼には --over-limit-statement に対象の共通番号かGitea番号を数字で含む利用者の発言そのままを指定できます。${approvalStatementMinLength}文字以上で、「承認します」などの定型語だけは不可です。
 使用量の上限を超えた質問待ちの依頼への承認のない返信は受付が理由を示して断ります。
 承認を聞くときは、質問文に対象番号と操作を書きます。記号（「A」など）の回答で足ります。
 ${choiceApprovalGuidance}
 --over-limit-statement（--approval-question と --approval-answer を含む）には --instruction-at が必須です。${instructionAtGuidance}
-期限付きプロジェクト許可は --implementation-limit-retry を指定し、本文に原因・直し方を記入します。
+実装回数または使用量（重み付き累計）の上限で止まった依頼には、期限付きプロジェクト許可と --implementation-limit-retry を使い、本文に原因・直し方を記入します。
 両指定は併用できず、どちらも運用の代行を許したトークン接続が必須です。
 ${connectionUsage}`;
 
@@ -74,7 +77,7 @@ export function parseArgs(argv: string[]) {
       continue;
     }
     const name = argv[i].match(
-      /^--(project|number|text|file|id|over-limit-statement|approval-question|approval-answer|instruction-at|allow-worker-commands|prepared|desk)$/,
+      /^--(project|number|text|file|id|over-limit-statement|approval-question|approval-answer|instruction-at|allow-worker-commands|expand-scope|prepared|desk)$/,
     )?.[1];
     if (!name || out[name] !== undefined)
       throw Error(`引数を確認してください: ${argv[i]}\n${usage}`);
@@ -96,6 +99,8 @@ export function parseArgs(argv: string[]) {
     !out['allow-worker-commands'].trim()
   )
     throw Error('--allow-worker-commands には空でない理由が必要です。');
+  if (out['expand-scope'] !== undefined && !out['expand-scope'].trim())
+    throw Error('--expand-scope には空でない理由が必要です。');
   if (!out.project || !/^[1-9]\d*$/.test(out.number || '')) throw Error(usage);
   if (out.text !== undefined && out.file !== undefined)
     throw Error(`--text と --file は同時に指定できません。\n${usage}`);
@@ -282,8 +287,8 @@ function workerCommand(text) {
   return null;
 }
 
-// 送る本文（前後の空白を除く）。空・長すぎる・先頭が /codex（監視がコマンドとして読む。client/src/core.mjs の command と同じ
-// 読み方）のときは送らずに断る。readFile はテストで差し替えるためのもの。
+// 送る本文（前後の空白を除く）。空・長すぎる・先頭が /codex（監視がコマンドとして読む）のときは送らずに断る。
+// readFile はテストで差し替えるためのもの。
 function replyText(args, readFile = (file) => fs.readFileSync(file, 'utf8')) {
   let text = args.text;
   if (args.file !== undefined) {
@@ -299,6 +304,8 @@ function replyText(args, readFile = (file) => fs.readFileSync(file, 'utf8')) {
     .replace(/^\uFEFF/, '')
     .trim();
   if (!text) throw Error('返信の本文が空です。');
+  if (args['expand-scope'] !== undefined)
+    text += `\n範囲拡大の理由: ${args['expand-scope'].trim()}`;
   if (text.length > maxText)
     throw Error(
       `本文が長すぎます（${text.length} UTF-16コード単位）。${maxText} UTF-16コード単位以内にしてください。`,
@@ -348,7 +355,7 @@ export async function replyIssue(
   const target = (d) =>
     `${d.project || args.project}#${d.number || args.number}${d.desk ? `（受付の共通番号 #${d.desk}）` : ''} ${d.title ?? ''}`.trim();
   // 準備済みの照合（--prepared）は本文・コメントの指紋を取るので全文を読む。それ以外で使うのは
-  // project・number・desk・title・status・url だけなので、要約（view=summary）を読む。
+  // project・number・desk・title・status・url・dispatchRecord を含む要約（view=summary）を読む。
   const summaryQuery = new URLSearchParams({
     project: args.project,
     number: args.number,
@@ -365,6 +372,8 @@ export async function replyIssue(
       throw Error('送信前の詳細取得に失敗しました。再準備してください。');
     throw e;
   }
+  if (args['expand-scope'] === undefined)
+    checkReplyScope(text, before?.dispatchRecord, log);
   if (args.prepared) {
     const p = loadPreparation(args.prepared, args);
     const payload = digest({
@@ -396,6 +405,13 @@ export async function replyIssue(
       savePreparation(args.prepared, p);
     }
   }
+  await showFailurePatternHints(
+    call,
+    args.project,
+    ['reply', 'implementation'],
+    log,
+    remote,
+  );
   try {
     const receipt = await call('POST', '/api/comment', {
       async: true,
@@ -474,7 +490,7 @@ export async function replyIssue(
   return 0;
 }
 
-// コマンドの本体。接続先は他のスクリプトと同じ connection（引数・環境変数・intake.remoteUrl の設定・一時キーの順）。
+// コマンドの本体。接続先は他のスクリプトと同じ connection（引数・環境変数・config.local.json の K2 の設定・一時キーの順）。
 // env・configured・open・log・readFile はテストで差し替えるためのもの。
 export async function runCommand(
   argv,

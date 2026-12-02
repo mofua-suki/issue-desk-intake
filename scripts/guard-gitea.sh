@@ -1052,6 +1052,13 @@ deny() {
   exit 0
 }
 
+# (参謀) 参謀（mofua-suki/strategy-officer）は issue-desk の上位で、issue-desk の決まりに縛られない。
+# 利用者の指示「issue-deskにお前は縛られないようにはよ直せ」（2026-11-29）。作業場所（cwd）が strategy-officer の
+# フォルダーの中なら、このフックの検査を当てはめない。参謀の決まりは strategy-officer の AGENTS.md に置く。
+if printf '%s' "$input" | grep -Eq '"cwd": *"[^"]*[\\/]strategy-officer([\\/][^"]*)?"'; then
+  exit 0
+fi
+
 # (a) 所有ファイルの例外
 if printf '%s' "$input" | grep -Eq '"file_path": *"[^"]*(gitea_pr\.py|test_gitea_pr_script\.py|test_guard_gitea\.py|guard-gitea\.sh|guard-gitea\.test\.ts|skills[\\/]+(pr|issue-desk-request)[\\/]+SKILL\.md)"'; then
   exit 0

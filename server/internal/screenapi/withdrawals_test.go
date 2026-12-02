@@ -118,7 +118,7 @@ func TestWithdrawalUsageAPIContracts(t *testing.T) {
 		t.Fatal(code, v)
 	}
 	for i, at := range []string{"2026-10-31T10:00:00.000Z", "2026-10-31T12:00:00.000Z", "2026-10-31T12:00:00.000Z"} {
-		_, err := f.db.DB().Exec(`INSERT INTO draft_withdrawals(sequence,draft,project,operation,at,via) VALUES(?,?,'owner/repo','todo',?,'token')`, i+1, fixtureID, at)
+		_, err := f.db.DB().Exec(`INSERT INTO draft_withdrawals(sequence,draft,project,operation,at,via,parent) VALUES(?,?,'owner/repo','todo',?,'token',?)`, i+1, fixtureID, at, "parent-consultation")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,6 +145,9 @@ func TestWithdrawalUsageAPIContracts(t *testing.T) {
 	}
 	for i, row := range actual {
 		r := fleet.ObjectOrEmpty(row)
+		if r["parent"] != "parent-consultation" {
+			t.Fatalf("parent missing from withdrawal: %v", r)
+		}
 		if fleet.Text(r["at"]) != []string{"2026-10-31T10:00:00.000Z", "2026-10-31T12:00:00.000Z", "2026-10-31T12:00:00.000Z"}[i] {
 			t.Fatal(actual)
 		}

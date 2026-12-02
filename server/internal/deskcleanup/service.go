@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/auth"
 	"issue-desk-intake/server/internal/contract"
@@ -66,7 +67,7 @@ func draft(ctx context.Context, q interface {
 }, id string) (Object, error) {
 	var raw string
 	e := q.QueryRowContext(ctx, bindSQL(`SELECT json FROM drafts WHERE id=?`), id).Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, fail(404, "相談が見つかりません。")
 	}
 	if e != nil {

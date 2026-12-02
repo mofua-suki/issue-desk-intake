@@ -51,7 +51,10 @@ func reconcileSlowIncidents(ctx context.Context, service *operations.Service, ac
 		id := fleet.Text(row["id"])
 		if row["slowJudgement"] == "problem" && fleet.Object(row["slowFiling"]) != nil {
 			result := fleet.Object(row["slowFiling"])["result"]
-			if result != "success" && result != "failed" {
+			if result == "failed" {
+				_, err = actions.RetrySlowIncidentFiling(ctx, id, sender)
+				failures = errors.Join(failures, err)
+			} else if result != "success" {
 				_, err = actions.RecoverSlowIncidentFiling(ctx, id, sender)
 				failures = errors.Join(failures, err)
 			}

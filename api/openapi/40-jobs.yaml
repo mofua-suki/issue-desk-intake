@@ -49,7 +49,7 @@
               'parameters':
                 [{ 'name': 'x-issue-desk-contract', 'in': 'header', 'required': false, 'schema': { 'type': 'string' } }],
               'summary': '仕事を1件受け取る',
-              'description': 'hostは送り手と同じ。lease={epoch,expiresAt}。停止印・ready・依存・範囲・PCの枠を受付が判定。unknown_host・drain・not_readyの後でdispatch.loadLimitとdispatch.leaseMinutesによる過負荷を判定し、新規配布を見送る（内部結果job=null・reason=load、HTTP応答は本文なしの204）。判定は/api/hostsのoverloadedと共通。非超過標本などで回復後は次の配布要求から通常判定へ戻り、既存ジョブは変更しない。x-issue-desk-contractが受付の版と違えば409 CONTRACT_MISMATCH（ヘッダーの欠落では断らない）。実行中のlease・報告は継続。',
+              'description': 'hostは送り手と同じ。lease={epoch,expiresAt}。保存済みの実装先がある仕事はheartbeatのcapabilities.providersに含まれるPCへ配布する。providers省略は旧Worker互換として許可し、空配列・不正な値・不一致は見送る。providerDisable.antigravityが有効な間はantigravityの仕事を見送る（dispatch_skipのreasonはprovider）。実装先が未設定の仕事は従来どおり配布する。停止印・ready・依存・範囲・PCの枠を受付が判定。unknown_host・drain・not_readyの後でdispatch.loadLimitとdispatch.leaseMinutesによる過負荷を判定し、新規配布を見送る（内部結果job=null・reason=load、HTTP応答は本文なしの204）。判定は/api/hostsのoverloadedと共通。非超過標本などで回復後は次の配布要求から通常判定へ戻り、既存ジョブは変更しない。x-issue-desk-contractが受付の版と違えば409 CONTRACT_MISMATCH（ヘッダーの欠落では断らない）。実行中のlease・報告は継続。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':
@@ -308,6 +308,7 @@
                                   'branch': { 'type': 'string' },
                                   'pr': { 'type': 'integer' },
                                   'headSha': { 'type': 'string' },
+                                  'diffOwnHead': { 'type': 'string', 'pattern': '^[0-9a-f]{40}$', 'description': '取り込みだけのマージを読み替えた後のhead。同じ報告に値のあるdiffFingerprintとheadShaが必要。指紋の束縛にownHeadとして保存する。' },
                                   'diffFingerprint': {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$", "description": "baseとheadの一意なmerge-baseからheadまでの三点差分を表すsha256。merge-baseが無いか複数ある場合は報告しない。headがbaseの取り込みだけのマージである間は、その第1親をheadに読み替えることを繰り返し、読み替えた後のheadで差分を求める。取り込みだけのマージとは、親が2つで、第2親がbaseの祖先、第1親がbaseの祖先でなく、treeが両親を競合なく自動マージした結果（git merge-tree --write-tree 第1親 第2親）と一致するコミットをいう。手で編集したマージ、競合を解いたマージ、base以外の枝のマージは読み替えない。これにより、baseが同じファイルを変えていても、取り込みだけなら指紋は変わらない。両treeを再帰走査し、パス・モード・内容が異なるファイル、シンボリックリンク、サブモジュールを列挙する（renameは削除と追加）。パスの生バイトの符号なし辞書順に並べ、各行を長さ8バイトの符号なしbig endianのパス長、パスの生バイト、変更前モード6桁ASCII、変更後モード6桁ASCII、変更前の内容長8バイトbig endianと内容、変更後の内容長8バイトbig endianと内容の順で連結する。欠落側はモード000000と長さ0。通常ファイルとリンクの内容は変換しないblobの全バイト、サブモジュールはcommit object IDの小文字16進ASCIIとする。モードはGit treeの6桁表現。区切りや末尾改行は加えず、連結バイト列をSHA-256してsha256:と小文字16進64桁で表す。空差分は長さ0でsha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855。固定例: a.txtをモード100644・内容x\\n（78 0a）で新規追加した場合、入力hexは0000000000000005612e74787430303030303031303036343400000000000000000000000000000002780a、結果はsha256:85b96e7304348fab90523950169bc034c4a66fa8e30896f65c093b1b1daab191。同じ報告のheadShaが必須。nullは消去、欠落は対象が同じ場合だけ保持する。読出し時も保存されたjobId・generation・branch・pr・headShaを現在のジョブと照合し、不一致または項目欠落なら指紋をnullとして返す。承認の引継ぎ判定では、判定時点のジョブと保存された対象を必ず照合する。"},
                                   'view':
                                     {

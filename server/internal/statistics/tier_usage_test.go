@@ -155,3 +155,40 @@ func TestTiersCountCodexConsultationCostsAsKnown(t *testing.T) {
 		t.Fatal(g)
 	}
 }
+
+func TestTierJudgedSupportsAntigravityAndKeepsMissingUnknown(t *testing.T) {
+	measured := combinedOutcome(
+		nil,
+		[]map[string]any{{"provider": "antigravity", "inputTokens": float64(40), "cacheReadTokens": float64(100), "outputTokens": float64(5), "costUsd": nil, "step": "実装"}},
+		1,
+	)
+	if basis, value := tierJudged(map[string]any{"combined": measured}); basis != "tokens" || value != float64(145) {
+		t.Fatalf("antigravity measured: basis=%q value=%v", basis, value)
+	}
+	missingCacheRead := combinedOutcome(
+		nil,
+		[]map[string]any{{"provider": "antigravity", "inputTokens": float64(40), "outputTokens": float64(5), "costUsd": nil, "step": "実装"}},
+		1,
+	)
+	if basis, value := tierJudged(map[string]any{"combined": missingCacheRead}); basis != "tokens" || value != nil {
+		t.Fatalf("antigravity missing cacheReadTokens: basis=%q value=%v", basis, value)
+	}
+	missing := combinedOutcome(
+		nil,
+		[]map[string]any{{"provider": "antigravity", "inputTokens": nil, "cacheReadTokens": float64(100), "outputTokens": float64(5), "costUsd": nil, "step": "実装"}},
+		1,
+	)
+	if basis, value := tierJudged(map[string]any{"combined": missing}); basis != "tokens" || value != nil {
+		t.Fatalf("antigravity missing inputTokens: basis=%q value=%v", basis, value)
+	}
+	// Mixed codex (inputTokens already includes cacheReadTokens) + antigravity (uncached inputTokens)
+	// adds only antigravity's cacheReadTokens so units match without double-counting codex.
+	mixed := combinedOutcome(
+		[]map[string]any{{"provider": "codex", "inputTokens": float64(1000), "cacheReadTokens": float64(600), "outputTokens": float64(100), "costUsd": nil}},
+		[]map[string]any{{"provider": "antigravity", "inputTokens": float64(40), "cacheReadTokens": float64(100), "outputTokens": float64(5), "costUsd": nil, "step": "実装"}},
+		1,
+	)
+	if basis, value := tierJudged(map[string]any{"combined": mixed}); basis != "tokens" || value != float64(1245) {
+		t.Fatalf("codex+antigravity mixed: basis=%q value=%v", basis, value)
+	}
+}

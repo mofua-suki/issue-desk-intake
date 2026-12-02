@@ -13,11 +13,13 @@ import (
 )
 
 type Service struct {
-	Summary         bool
-	TokenNames      func(context.Context) ([]string, error)
-	draftOutcomes   map[string]map[string]any
-	reviewCache     *timedcache.Cache[reviewJudgment]
-	Assignments     *fleet.Assignments
+	Summary       bool
+	TokenNames    func(context.Context) ([]string, error)
+	draftOutcomes map[string]map[string]any
+	reviewCache   *timedcache.Cache[reviewJudgment]
+	Assignments   *fleet.Assignments
+	// RunLimit is the configured implementationRunLimit; 0 falls back to the assignments.
+	RunLimit        int64
 	UsageReviewHost string
 	RuntimeDir      string
 	Risk            map[string]any
@@ -50,7 +52,9 @@ func (s *Service) Usage(ctx context.Context, q Query) (any, error) {
 	rows, status := usage.CorrectCosts(rows, history)
 	service := *s
 	if !s.Summary {
-		service.draftOutcomes = s.draftUsageOutcomes(ctx)
+		if service.draftOutcomes, err = s.draftUsageOutcomes(ctx); err != nil {
+			return nil, err
+		}
 	}
 	report := map[string]any{"project": q.Project, "reason": nil, "skipped": skipped, "before": service.usagePeriod(rows, status, q.Before, q.Project), "after": service.usagePeriod(rows, status, q.After, q.Project)}
 	hosts := []string{}

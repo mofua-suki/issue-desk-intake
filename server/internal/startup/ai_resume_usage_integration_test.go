@@ -50,7 +50,7 @@ func TestRecordUsageResumedConsultation(t *testing.T) {
 			token := func(at time.Time, in, cache, out int) string {
 				return fmt.Sprintf("{\"timestamp\":%q,\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":%d,\"cached_input_tokens\":%d,\"output_tokens\":%d}}}}\n", at.UTC().Format(time.RFC3339Nano), in, cache, out)
 			}
-			response := `{"response":{"executionPlan":null,"completionPlan":null,"reply":"質問です","basisConflicts":[],"title":"","body":"","ready":false,"readFiles":[],"reviewedFiles":[],"questions":["確認してください"],"imageReviews":[],"splitIssues":[],"crossProject":{"reason":"","scopes":[],"approvalMessageId":""},"changeScope":{"known":false,"paths":[],"reason":""},"dependsOnIssues":[],"kind":"implementation","escalate":false,"escalateReason":"","heavyReason":"","workType":"bugfix","estimate":{"lines":0,"files":0}}}`
+			response := `{"response":{"independentQuestions":["確認してください"],"questionResolutions":[],"executionPlan":null,"completionPlan":null,"reply":"質問です","basisConflicts":[],"title":"","body":"","ready":false,"readFiles":[],"reviewedFiles":[],"questions":["確認してください"],"imageReviews":[],"splitIssues":[],"crossProject":{"reason":"","scopes":[],"approvalMessageId":""},"changeScope":{"known":false,"paths":[],"reason":"","none":false},"dependsOnIssues":[],"kind":"implementation","escalate":false,"escalateReason":"","heavyReason":"","workType":"bugfix","estimate":{"lines":0,"files":0}}}`
 			calls, resumes := 0, 0
 			runner := &ai.Runner{Execute: func(_ context.Context, p ai.ProcessRequest) (ai.ProcessResult, error) {
 				if p.Arguments[0] == "login" {

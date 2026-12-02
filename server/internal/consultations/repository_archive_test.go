@@ -14,6 +14,7 @@ import (
 
 	"issue-desk-intake/server/internal/auth"
 	"issue-desk-intake/server/internal/contract"
+	"issue-desk-intake/server/internal/gitea"
 	"issue-desk-intake/server/internal/store"
 )
 
@@ -23,16 +24,19 @@ func TestRepositoryArchiveLookup(t *testing.T) {
 		name              string
 		lookup            func(context.Context, string) (bool, error)
 		checked, rejected bool
+		code, message     string
 	}{
 		{"archived", func(_ context.Context, repo string) (bool, error) {
 			if repo != "owner/app" {
 				t.Errorf("repo: %s", repo)
 			}
 			return true, nil
-		}, true, true},
-		{"active", func(context.Context, string) (bool, error) { return false, nil }, true, false},
-		{"error", func(context.Context, string) (bool, error) { return true, errors.New("unavailable") }, false, false},
-		{"nil", nil, false, false},
+		}, true, true, "repository_archived", "起票先 owner/app は保管済みで新しいIssueを受け付けません。同じ内容での再起票では解消しません。登録済みの別プロジェクトを選択するか、この相談を終了してください。"},
+		{"not found", func(context.Context, string) (bool, error) { return false, &gitea.Error{Status: 404} }, true, true, "repository_not_found", "起票先 owner/app はGiteaに存在しません。プロジェクトの指定を確かめてください。"},
+		{"5xx", func(context.Context, string) (bool, error) { return false, &gitea.Error{Status: 500} }, false, false, "", ""},
+		{"active", func(context.Context, string) (bool, error) { return false, nil }, true, false, "", ""},
+		{"error", func(context.Context, string) (bool, error) { return true, errors.New("unavailable") }, false, false, "", ""},
+		{"nil", nil, false, false, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Service{options: Options{RepositoryArchived: tc.lookup}}
@@ -47,7 +51,7 @@ func TestRepositoryArchiveLookup(t *testing.T) {
 				return
 			}
 			var p *contract.Problem
-			if !errors.As(err, &p) || p.Status != 409 || p.Code != "repository_archived" || p.Message != "起票先 owner/app は保管済みで新しいIssueを受け付けません。同じ内容での再起票では解消しません。登録済みの別プロジェクトを選択するか、この相談を終了してください。" {
+			if !errors.As(err, &p) || p.Status != 409 || p.Code != tc.code || p.Message != tc.message {
 				t.Fatalf("problem: %#v", err)
 			}
 		})
@@ -62,6 +66,8 @@ func TestDraftArchiveHTTP(t *testing.T) {
 		code          string
 	}{
 		{"archived", `{"tier":"light","id":"` + todoID + `","project":"owner/app"}`, func(context.Context, string) (bool, error) { return true, nil }, 409, 1, "repository_archived"},
+		{"not found", `{"tier":"light","id":"` + todoID + `","project":"owner/app"}`, func(context.Context, string) (bool, error) { return false, &gitea.Error{Status: 404} }, 409, 1, "repository_not_found"},
+		{"5xx", `{"tier":"light","id":"` + todoID + `","project":"owner/app"}`, func(context.Context, string) (bool, error) { return false, &gitea.Error{Status: 500} }, 201, 1, ""},
 		{"active", `{"tier":"light","id":"` + todoID + `","project":"owner/app"}`, func(context.Context, string) (bool, error) { return false, nil }, 201, 1, ""},
 		{"unavailable", `{"tier":"light","id":"` + todoID + `","project":"owner/app"}`, func(context.Context, string) (bool, error) { return false, errors.New("unavailable") }, 201, 1, ""},
 		{"nil", `{"tier":"light","id":"` + todoID + `","project":"owner/app"}`, nil, 201, 0, ""},
@@ -498,5 +504,95 @@ func TestTodoArchiveOutsideTransactionAndProjectChange(t *testing.T) {
 	_, found, err = s.options.Records.Get(ctx, "drafts", todoID)
 	if err != nil || found {
 		t.Fatalf("draft=%v err=%v", found, err)
+	}
+}
+
+func TestReceiptArchivedRejected(t *testing.T) {
+	for _, name := range []string{"archived", "active", "unavailable", "nil", "replay"} {
+		t.Run(name, func(t *testing.T) {
+			s, _, ai := fixture(t)
+			ctx := context.Background()
+			calls := 0
+			archived := name == "archived"
+			if name != "nil" {
+				s.options.RepositoryArchived = func(_ context.Context, repo string) (bool, error) {
+					calls++
+					if repo != "owner/app" {
+						t.Fatalf("repository = %q", repo)
+					}
+					if name == "unavailable" {
+						return false, errors.New("unavailable")
+					}
+					return archived, nil
+				}
+			}
+			release := make(chan struct{})
+			engine := receiptEngineFor(t, s, func(context.Context, Record) (Record, error) {
+				<-release
+				ai.Add(1)
+				return Record{"reply": "確認", "ready": false, "questions": []any{}}, nil
+			}, nil)
+			s.BindEngine(engine)
+			defer close(release)
+			input := receiptInput(sendID)
+			p := auth.Principal{Kind: auth.Screen}
+			_, err := s.AcceptIssue(ctx, input, p)
+			if name == "archived" {
+				reference := &Service{options: Options{RepositoryArchived: func(context.Context, string) (bool, error) { return true, nil }}}
+				_, expected := reference.CheckRepositoryArchive(ctx, "owner/app")
+				var got, want *contract.Problem
+				if !errors.As(err, &got) || !errors.As(expected, &want) || got.Status != 409 || got.Code != "repository_archived" || got.Message != want.Message {
+					t.Fatalf("problem = %#v, expected %#v", err, expected)
+				}
+				_, found, getErr := s.options.Records.Get(ctx, "drafts", sendID)
+				if getErr != nil || found || ai.Load() != 0 || calls != 1 {
+					t.Fatalf("found=%v err=%v AI=%d calls=%d", found, getErr, ai.Load(), calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "replay" {
+				// 受け付けた相談は裏で実行が始まり、queued=false と run を保存してから Turn で止まる。
+				// その保存を待ってから比べないと、2回目の受付の前後の差に実行の開始が混ざる。
+				waitReceipt(t, "相談の実行が始まりません", func() bool {
+					record, found, err := s.options.Records.Get(ctx, "drafts", sendID)
+					return err == nil && found && record["run"] != nil && record["run"] != ""
+				})
+			}
+			before, found, err := s.options.Records.Get(ctx, "drafts", sendID)
+			if err != nil || !found {
+				t.Fatalf("saved=%v err=%v", found, err)
+			}
+			expectedCalls := 1
+			if name == "nil" {
+				expectedCalls = 0
+			}
+			if calls != expectedCalls {
+				t.Fatalf("calls=%d want=%d", calls, expectedCalls)
+			}
+			if name == "replay" {
+				encoded, err := json.Marshal(before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				archived = true
+				if _, err = s.AcceptIssue(ctx, receiptInput(sendID), p); err != nil {
+					t.Fatal(err)
+				}
+				after, found, err := s.options.Records.Get(ctx, "drafts", sendID)
+				if err != nil || !found {
+					t.Fatalf("saved=%v err=%v", found, err)
+				}
+				raw, err := json.Marshal(after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(encoded) != string(raw) || calls != 1 {
+					t.Fatalf("before=%s after=%s calls=%d", encoded, raw, calls)
+				}
+			}
+		})
 	}
 }

@@ -183,6 +183,68 @@ func TestTodoSaveRevisionAndSendIDAndUnknownFields(t *testing.T) {
 	}
 }
 
+func TestTodoSaveReplayRequiresSameProvider(t *testing.T) {
+	s, _, _ := fixture(t)
+	ctx := context.Background()
+	screen := auth.Principal{Kind: auth.Screen}
+	if _, err := s.CreateTodo(ctx, Record{"id": todoID, "project": "owner/app"}, screen); err != nil {
+		t.Fatal(err)
+	}
+	initial := Record{"id": sendID, "revision": 0, "text": "同じ本文", "provider": "codex"}
+	if _, err := s.SaveTodo(ctx, todoID, initial, screen); err != nil {
+		t.Fatal(err)
+	}
+	changed := clone(initial)
+	changed["provider"] = "claude"
+	if _, err := s.SaveTodo(ctx, todoID, changed, screen); problem(err).Status != 409 {
+		t.Fatalf("provider mismatch: %v", err)
+	}
+	pc := auth.Principal{Kind: auth.PC, TokenID: "pc", Delegated: true}
+	for _, input := range []struct {
+		principal auth.Principal
+		request   Record
+	}{
+		{screen, initial},
+		{screen, Record{"id": sendID, "revision": 0, "text": "同じ本文"}},
+		{pc, changed},
+	} {
+		got, err := s.SaveTodo(ctx, todoID, input.request, input.principal)
+		if n, _ := integer(got["revision"]); err != nil || got["provider"] != "codex" || n != 1 {
+			t.Fatalf("original save replay: got %v, err %v", got, err)
+		}
+	}
+	changed["id"], changed["revision"] = "44444444-4444-4444-8444-444444444444", 1
+	got, err := s.SaveTodo(ctx, todoID, changed, screen)
+	if n, _ := integer(got["revision"]); err != nil || got["provider"] != "claude" || n != 2 {
+		t.Fatalf("changed save: got %v, err %v", got, err)
+	}
+}
+
+func TestTodoReplayKeepsStoredProviderCompatibility(t *testing.T) {
+	for _, test := range []struct {
+		name, stored, requested string
+	}{
+		{"旧TODOは既定値で再送できる", "", "codex"},
+		{"保存後に選択肢から外れた実行先でも同じ内容は再送できる", "antigravity", "antigravity"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, _, _ := fixture(t)
+			ctx := context.Background()
+			if _, err := s.options.Records.Change(ctx, "todos", todoID, func(_ *sql.Tx, _ Record) (Record, error) {
+				return Record{"id": todoID, "project": "owner/app", "body": "同じ本文", "revision": 1, "requestId": sendID, "provider": test.stored}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			screen := auth.Principal{Kind: auth.Screen}
+			input := Record{"id": sendID, "revision": 0, "text": "同じ本文", "provider": test.requested}
+			got, err := s.SaveTodo(ctx, todoID, input, screen)
+			if n, _ := integer(got["revision"]); err != nil || got["provider"] != test.stored || n != 1 {
+				t.Fatalf("historical save replay: got %v, err %v", got, err)
+			}
+		})
+	}
+}
+
 func TestPCTodoOwnershipAndSavedByDoNotTransferOwner(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
@@ -208,8 +270,10 @@ func TestPCTodoOwnershipAndSavedByDoNotTransferOwner(t *testing.T) {
 func TestTodoStartMovesImagesAndBodyAtomically(t *testing.T) {
 	s, sqlite, count := fixture(t)
 	ctx := context.Background()
+	s.options.Providers = func() []string { return []string{"codex", "claude", "antigravity"} }
+	s.options.AntigravityEnabled = true
 	p := auth.Principal{Kind: auth.Screen}
-	if _, err := s.CreateTodo(ctx, Record{"id": todoID, "project": "owner/app"}, p); err != nil {
+	if _, err := s.CreateTodo(ctx, Record{"id": todoID, "project": "owner/app", "provider": "antigravity", "consultationProvider": "antigravity"}, p); err != nil {
 		t.Fatal(err)
 	}
 	meta := `{"id":"` + photoID + `","messageId":"before","mime":"image/png","width":1,"height":1}`
@@ -219,19 +283,24 @@ func TestTodoStartMovesImagesAndBodyAtomically(t *testing.T) {
 	if _, err := s.SaveTodo(ctx, todoID, Record{"revision": 0, "text": "画像付きの相談", "images": []string{photoID}}, p); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := s.StartTodo(ctx, todoID, Record{"tier": "light", "revision": 1, "id": sendID}, p)
+	start := Record{"tier": "light", "revision": 1, "id": sendID}
+	if _, err := s.StartTodo(ctx, todoID, start, p); problem(err).Status != 400 || count.Load() != 0 {
+		t.Fatalf("text-only consultation started with an image: %v", err)
+	}
+	start["consultationProvider"] = "claude"
+	draft, err := s.StartTodo(ctx, todoID, start, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count.Load() != 1 || draft["status"] != "thinking" {
+	if count.Load() != 1 || draft["status"] != "thinking" || draft["provider"] != "antigravity" || draft["consultationProvider"] != "claude" {
 		t.Fatalf("start: %v", draft)
 	}
 	if _, found, err := s.options.Records.Get(ctx, "todos", todoID); err != nil || found {
 		t.Fatalf("TODO survived promotion: %v", err)
 	}
 	stored, found, err := s.options.Records.Get(ctx, "drafts", todoID)
-	if err != nil || !found {
-		t.Fatalf("draft missing: %v", err)
+	if err != nil || !found || stored["provider"] != "antigravity" || stored["consultationProvider"] != "claude" {
+		t.Fatalf("stored draft: %v, error: %v", stored, err)
 	}
 	raw, _ := json.Marshal(stored["messages"])
 	if !strings.Contains(string(raw), "画像付きの相談") {
@@ -244,6 +313,214 @@ func TestTodoStartMovesImagesAndBodyAtomically(t *testing.T) {
 	}
 	if scope != "draft:"+todoID || message != todoID || bound != 1 {
 		t.Fatalf("image move: %s %s %d", scope, message, bound)
+	}
+}
+
+func TestTodoDetailAfterConsultationStarts(t *testing.T) {
+	s, db, starts := fixture(t)
+	ctx := context.Background()
+	p := auth.Principal{Kind: auth.Screen}
+	if err := db.PutSession(ctx, auth.Hash("todo-session"), auth.Session{CSRF: "todo-csrf", ExpiresAt: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTodo(ctx, Record{"id": todoID, "project": "owner/app"}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveTodo(ctx, todoID, Record{"revision": 0, "text": "相談に引き継ぐ本文"}, p); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.Register(mux)
+	startBody := `{"tier":"light","revision":1,"id":"` + sendID + `"}`
+	request := func(method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://localhost:8787"+path, strings.NewReader(body))
+		r.AddCookie(&http.Cookie{Name: "desk_session", Value: "todo-session"})
+		r.Header.Set("Origin", "http://localhost:8787")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CSRF-Token", "todo-csrf")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: status = %d, want %d: %s", path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	todoPath := "/api/todos/" + todoID
+	var todo Record
+	if err := json.Unmarshal(request(http.MethodGet, todoPath, "", http.StatusOK).Body.Bytes(), &todo); err != nil {
+		t.Fatal(err)
+	}
+	if todo["id"] != todoID || todo["body"] != "相談に引き継ぐ本文" || todo["url"] != "http://localhost:8787/#/todos/"+todoID {
+		t.Fatalf("TODO detail: %v", todo)
+	}
+	checkStarted := func(id, attempt string, messageCount int) {
+		t.Helper()
+		w := request(http.MethodPost, "/api/todos/"+id+"/start", startBody, http.StatusAccepted)
+		var started Record
+		if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil {
+			t.Fatal(err)
+		}
+		messages, _ := started["messages"].([]any)
+		if started["id"] != id || started["status"] != "thinking" || len(messages) != messageCount ||
+			record(messages[0])["requestId"] != sendID {
+			t.Fatalf("%s: start response = %v", attempt, started)
+		}
+		if _, present := started["_startedFromTodo"]; present {
+			t.Fatalf("%s: start response exposes its stored origin", attempt)
+		}
+	}
+	checkStarted(todoID, "initial", 1)
+	checkStarted(todoID, "replay", 1)
+	checkConflict := func(method, path, body, code string) {
+		t.Helper()
+		var failure contract.Problem
+		if err := json.Unmarshal(request(method, path, body, http.StatusConflict).Body.Bytes(), &failure); err != nil {
+			t.Fatal(err)
+		}
+		if failure.Code != code || failure.Message == "" || failure.ContractVersion != contract.Version {
+			t.Fatalf("%s: problem = %+v, want code %s", path, failure, code)
+		}
+	}
+	checkConflict(http.MethodGet, todoPath, "", "todo_started")
+	removeOrigin := func(id string) {
+		t.Helper()
+		if _, err := s.options.Records.Change(ctx, "drafts", id, func(_ *sql.Tx, current Record) (Record, error) {
+			if current["_startedFromTodo"] != true {
+				t.Fatal("TODO start did not persist its origin")
+			}
+			delete(current, "_startedFromTodo")
+			return current, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeOrigin(todoID)
+	checkConflict(http.MethodGet, todoPath, "", "todo_started")
+	checkStarted(todoID, "legacy replay", 1)
+	var draft Record
+	if err := json.Unmarshal(request(http.MethodGet, "/api/drafts/"+todoID, "", http.StatusOK).Body.Bytes(), &draft); err != nil {
+		t.Fatal(err)
+	}
+	if draft["id"] != todoID {
+		t.Fatalf("draft detail: %v", draft)
+	}
+	collisionPath := "/api/todos/" + photoID
+	request(http.MethodGet, collisionPath, "", http.StatusNotFound)
+	request(http.MethodPost, collisionPath+"/start", startBody, http.StatusNotFound)
+	if _, err := s.CreateTodo(ctx, Record{"id": photoID, "project": "owner/app"}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateDraft(ctx, Record{"id": photoID, "project": "owner/app", "tier": "light"}, p, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Chat(ctx, photoID, Record{"messageId": photoID, "text": "独立した相談の本文"}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveTodo(ctx, photoID, Record{"revision": 0}, p); err != nil {
+		t.Fatal(err)
+	}
+	checkCollision := func(path string) {
+		t.Helper()
+		before := starts.Load()
+		checkConflict(http.MethodGet, path, "", "REQUEST_REJECTED")
+		checkConflict(http.MethodPost, path+"/start", startBody, "REQUEST_REJECTED")
+		if starts.Load() != before {
+			t.Fatal("starting a missing TODO ran the unrelated consultation")
+		}
+	}
+	checkCollision(collisionPath)
+	if _, err := s.options.Records.Change(ctx, "drafts", photoID, func(_ *sql.Tx, current Record) (Record, error) {
+		if current["status"] != "thinking" {
+			t.Fatalf("unrelated draft is not runnable: %v", current)
+		}
+		delete(record(current["messages"].([]any)[0]), "source")
+		delete(current, "completionPlanVersion")
+		return current, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkCollision(collisionPath)
+
+	unassigned, err := s.CreateDraft(ctx, Record{"unassigned": true, "tier": "light"}, p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unassignedPath := "/api/todos/" + text(unassigned["id"])
+	checkConflict(http.MethodGet, unassignedPath, "", "REQUEST_REJECTED")
+	checkConflict(http.MethodPost, unassignedPath+"/start", startBody, "REQUEST_REJECTED")
+
+	previous, err := s.CreateDraft(ctx, Record{"project": "owner/app", "tier": "light"}, p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	returnedID := text(previous["id"])
+	if _, err := s.Chat(ctx, returnedID, Record{"messageId": returnedID, "text": "TODOに戻す相談の本文"}, p); err != nil {
+		t.Fatal(err)
+	}
+	now := s.options.Now().Add(time.Second)
+	s.options.Now = func() time.Time { return now }
+	if _, err := s.ReturnToTodo(ctx, returnedID, Record{}, p); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	returnedPath := "/api/todos/" + returnedID
+	request(http.MethodPost, returnedPath+"/start", `{"tier":"light","revision":0,"id":"`+sendID+`"}`, http.StatusAccepted)
+	removeOrigin(returnedID)
+	checkConflict(http.MethodGet, returnedPath, "", "todo_started")
+	checkStarted(returnedID, "legacy replay after return", 1)
+	if _, err := s.options.Records.Change(ctx, "drafts", returnedID, func(_ *sql.Tx, current Record) (Record, error) {
+		current["status"] = "draft"
+		return current, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Chat(ctx, returnedID, Record{"text": "移行後の追加発言"}, p); err != nil {
+		t.Fatal(err)
+	}
+	checkConflict(http.MethodGet, returnedPath, "", "todo_started")
+	checkStarted(returnedID, "legacy replay after a later reply", 2)
+
+	if _, err := s.ReturnToTodo(ctx, returnedID, Record{}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RemoveTodo(ctx, returnedID, Record{"revision": 0}, p); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if _, err := s.CreateDraft(ctx, Record{"id": returnedID, "project": "owner/app", "tier": "light"}, p, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Chat(ctx, returnedID, Record{"messageId": returnedID, "text": "同じIDで作り直した別の相談"}, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.options.Records.Change(ctx, "drafts", returnedID, func(_ *sql.Tx, current Record) (Record, error) {
+		delete(record(current["messages"].([]any)[0]), "source")
+		delete(current, "completionPlanVersion")
+		return current, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkCollision(returnedPath)
+
+	plain := stopToken(t, db, false)
+	r := httptest.NewRequest(http.MethodPost, "http://localhost:8787"+collisionPath+"/start", strings.NewReader(startBody))
+	r.Header.Set("Authorization", "Bearer "+plain)
+	r.Header.Set("Origin", "http://localhost:8787")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("start without delegation: status = %d: %s", w.Code, w.Body)
+	}
+
+	s.options.Project = func(string) error {
+		return refuse(400, "許可されていないプロジェクトです。")
+	}
+	before := starts.Load()
+	request(http.MethodPost, todoPath+"/start", startBody, http.StatusBadRequest)
+	if starts.Load() != before {
+		t.Fatal("replaying the start ran a consultation for an unavailable project")
 	}
 }
 
@@ -746,5 +1023,40 @@ func TestTodoPageJSONCompatibility(t *testing.T) {
 			}
 			t.Logf("%s projection: calls=%d rows=%d bytes=%d; full: calls=%d rows=%d bytes=%d; compatibility: calls=%d rows=%d bytes=%d", tc.name, observed.projectedCalls, observed.projectedRows, observed.projectedBytes, observed.fullCalls, observed.fullRows, observed.fullBytes, observed.fallbackCalls, observed.fallbackRows, observed.fallbackBytes)
 		})
+	}
+}
+
+func TestResendWithoutProviderKeepsStoredProviderAcrossDefaultChange(t *testing.T) {
+	s, _, _ := fixture(t)
+	s.options.Providers = func() []string { return []string{"codex", "claude", "antigravity"} }
+	ctx := context.Background()
+	p := auth.Principal{Kind: auth.PC, TokenID: "pc", Name: "pc-one", Delegated: true}
+
+	draftID := "00000000-0000-4000-8000-000000000101"
+	created, err := s.CreateDraft(ctx, Record{"id": draftID, "project": "owner/app", "provider": "antigravity", "tier": "light"}, p, true)
+	if err != nil || created["provider"] != "antigravity" {
+		t.Fatalf("create draft: %v %v", created, err)
+	}
+	// Resending the same ID without provider must keep the stored provider instead of failing with 409.
+	replayed, err := s.CreateDraft(ctx, Record{"id": draftID, "project": "owner/app", "tier": "light"}, p, true)
+	if err != nil || replayed["provider"] != "antigravity" {
+		t.Fatalf("replay draft without provider: %v %v", replayed, err)
+	}
+	// Explicitly specifying a different provider must still fail with 409.
+	if _, err := s.CreateDraft(ctx, Record{"id": draftID, "project": "owner/app", "provider": "codex", "tier": "light"}, p, true); problem(err).Status != 409 {
+		t.Fatalf("draft explicit provider mismatch: %v", err)
+	}
+
+	resendTodoID := "00000000-0000-4000-8000-000000000102"
+	todo, err := s.CreateTodo(ctx, Record{"id": resendTodoID, "project": "owner/app", "provider": "antigravity"}, p)
+	if err != nil || todo["provider"] != "antigravity" {
+		t.Fatalf("create todo: %v %v", todo, err)
+	}
+	replayedTodo, err := s.CreateTodo(ctx, Record{"id": resendTodoID, "project": "owner/app"}, p)
+	if err != nil || replayedTodo["provider"] != "antigravity" {
+		t.Fatalf("replay todo without provider: %v %v", replayedTodo, err)
+	}
+	if _, err := s.CreateTodo(ctx, Record{"id": resendTodoID, "project": "owner/app", "provider": "codex"}, p); problem(err).Status != 409 {
+		t.Fatalf("todo explicit provider mismatch: %v", err)
 	}
 }

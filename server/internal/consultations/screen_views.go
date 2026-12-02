@@ -3,6 +3,7 @@ package consultations
 import (
 	"context"
 	"issue-desk-intake/server/internal/auth"
+	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/images"
 	"log"
 	"strings"
@@ -51,7 +52,28 @@ func (s *Service) DraftScreenViews(entries []DraftFields, p auth.Principal, orig
 		}
 		fallback = s.familyListViews(context.Background(), drafts)
 	}
-	family := s.familyRefusalIn(byID)
+	snapshotFamily := s.familyRefusalIn(byID)
+	family := func(d Record, action string) string {
+		if action == "finish" && has(d, "splitChildren") {
+			nested := text(d["parentSplit"]) != "" || d["status"] == "submitted"
+			for _, id := range fleet.Items(d["splitChildren"]) {
+				if has(byID[text(id)], "splitChildren") {
+					nested = true
+				}
+			}
+			if nested {
+				if s.options.Records == nil || s.options.Records.DB == nil {
+					return familyMessage
+				}
+				full, err := familyRead(context.Background(), s.options.Records.DB, text(d["id"]))
+				if err != nil || full == nil {
+					return familyMessage
+				}
+				return s.familyViewRefusal(full, action)
+			}
+		}
+		return snapshotFamily(d, action)
+	}
 	out := make([]Record, len(entries))
 	for i, entry := range entries {
 		d := entry.Record

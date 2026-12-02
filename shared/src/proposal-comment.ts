@@ -4,11 +4,11 @@ import type { VariantFields } from './types.ts';
 // 内容を推測して補わない。旧形式の「後続Issueの案」コメントと、後続Issue本文の issue-desk-followup マーカーとは
 // マーカー名が違うので取り違えない。
 // 版2（Issue #1146）は版1の9項目に変更範囲の宣言 changeScope（{paths} だけ）を加えた10項目。ここでは形だけを確かめ、
-// パスの中身は受付が起票時に確かめる（server/src/intake-proposals.mjs の proposalScope）。監視が出す実装由来の分割の案は、
-// 変更範囲のパスを決められれば版2、決められなければ版1（Issue #1290。shared/src/proposal-scope-paths.mjs）。レビュー由来の
+// パスの中身は受付が起票時に確かめる（server/internal/jobs/scope.go の NormalizeScope）。監視が出す実装由来の分割の案は、
+// 変更範囲のパスを決められれば版2、決められなければ版1（Issue #1290）。レビュー由来の
 // フォローアップと細かい改善のまとめは版1。
 // 版3（Issue #1536）は kind=followup だけの形で、目的・受入条件の代わりにマージ済みPR（pr）と、指摘・期待する動作と
-// 直し方・テスト方法の組（items）を持つ。受付はこの4項目だけの本文で起票する（shared/src/followup-issue-body.mjs）。
+// 直し方・テスト方法の組（items）を持つ。受付はこの4項目だけの本文で起票する（server/internal/proposals/followup_body.go）。
 //
 // 見本（版1）:
 //   後続Issueの案（実装由来の分割）
@@ -35,7 +35,11 @@ const proposalKinds = {
   followup: 'レビュー由来のフォローアップ',
   improvements: '細かい改善のまとめ',
 };
-const proposalProviders = { codex: 'Codex', claude: 'Claude' };
+const proposalProviders = {
+  codex: 'Codex',
+  claude: 'Claude',
+  antigravity: 'Antigravity',
+};
 const proposalLimits = {
   id: 128,
   title: 200,
@@ -189,7 +193,7 @@ function validDependsAndProvider(value) {
     typeof value.provider !== 'string' ||
     !Object.hasOwn(proposalProviders, value.provider)
   )
-    throw Error('provider は codex か claude です');
+    throw Error('provider は codex・claude・antigravity のどれかです');
 }
 
 // 版3の pr・items・changeScope（version・kind・id・source・title は validateProposal で確かめ済み）。changeScope は

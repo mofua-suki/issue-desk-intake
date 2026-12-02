@@ -27,7 +27,6 @@ type waitScopeCache struct {
 	histories      map[int64][]waitScopeVersion
 	timeline       []time.Time
 	timelineReady  bool
-	legacyCuts     bool
 	prepared       map[waitScopeKey][]string
 	exemptions     map[string]map[string]bool
 	pairs          map[waitScopePair]bool

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
@@ -16,6 +17,7 @@ import (
 type Cleanup struct {
 	Service    *Service
 	PostgreSQL *sql.DB
+	Retention  time.Duration
 	ReadIssue  func(context.Context, string, int64) (map[string]any, error)
 	mu         sync.Mutex
 	last       time.Time
@@ -39,7 +41,7 @@ func (c *Cleanup) Reconcile(ctx context.Context) error {
 	return c.archiveNoticeRemovals(ctx, remove)
 }
 
-// selectNoticeRemovals は運用の通知のうち、Issueが解決した・再試行された・Issueなしで7日たったものを選び、行の指紋ごとの理由を返す。
+// selectNoticeRemovals は運用の通知のうち、Issueが解決した・再試行された・Issueなしで設定期間が経過したものを選び、行の指紋ごとの理由を返す。
 func (c *Cleanup) selectNoticeRemovals(ctx context.Context) (map[string]string, error) {
 	s := c.Service
 	conn, e := s.DB.Conn(ctx)
@@ -69,7 +71,11 @@ func (c *Cleanup) selectNoticeRemovals(ctx context.Context) (map[string]string, 
 			continue
 		}
 		if len(targets) == 0 {
-			if s.now().Sub(at) >= 7*24*time.Hour {
+			retention := c.Retention
+			if retention <= 0 {
+				retention = 24 * time.Hour
+			}
+			if s.now().Sub(at) >= retention {
 				remove[encode(row)] = "expired_without_issue"
 			}
 			continue
@@ -194,7 +200,7 @@ func (c *Cleanup) readTarget(ctx context.Context, repo string, number int64) (re
 	var id int64
 	var status string
 	e = c.PostgreSQL.QueryRowContext(ctx, "SELECT id,status FROM jobs WHERE lower(repo)=lower($1)AND issue=$2", repo, number).Scan(&id, &status)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		result.valid = true
 		return
 	}

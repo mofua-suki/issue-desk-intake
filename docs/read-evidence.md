@@ -1,6 +1,6 @@
 # 読取済み資料の引継ぎ
 
-新規相談では `--read-evidence-file evidence.json` を指定できる。本文とは別に保存される。`--draft`、`--check`、`--submit`、`--check-only` とは併用できない。
+新規相談のCLIでは `--read-evidence-file evidence.json` を指定できる。`--draft`、`--check`、`--submit`、`--check-only` とは併用できない。通常の相談返信では `POST /api/drafts/{id}/chat` の `readEvidence` に同じ形式を指定でき、返信と対応付けて保存される。資料は本文とは別に保存される。
 
 ```json
 {"version":1,"documents":[{"id":"source1","project":"owner/repo","path":"README.md","revision":"0123456789abcdef0123456789abcdef01234567","start":1,"end":2,"text":"1行目\n2行目"}],"facts":[{"statement":"確認した事実","documents":["source1"]}]}

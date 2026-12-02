@@ -17,7 +17,7 @@
   },
   {
     "path": "/api/provider-disables",
-    "reason": "対象の実行先は /api/provider-disables/{provider} のenumでcodex・claudeの2つ。"
+    "reason": "対象の実行先は /api/provider-disables/{provider} のenumでcodex・claude・antigravityの3つ。"
   },
   {
     "path": "/api/model-overrides",
@@ -38,6 +38,14 @@
   {
     "path": "/api/permission-grants",
     "reason": "許可の付与一覧。status・kindで絞るが件数は未測定で、次の見直し候補は件数の測定。"
+  },
+  {
+    "path": "/api/strategist-delegations",
+    "reason": "参謀の委任の記録一覧。statusで絞るが件数は未測定で、次の見直し候補は件数の測定。"
+  },
+  {
+    "path": "/api/strategist-delegations/{id}",
+    "reason": "単一の委任の記録の詳細に対象プロジェクト配列（projects）を含む。件数は未測定で、次の見直し候補は件数の測定。"
   },
   {
     "path": "/api/v1/usage/summary",

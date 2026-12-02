@@ -75,6 +75,12 @@ func (s *Service) current(id string) (Object, error) {
 	if e != nil {
 		return nil, e
 	}
+	if p["mode"] == "register" {
+		if p["status"] != "registering" || p["registration"] == nil {
+			return nil, block("登録開始後に登録内容が変更されたため停止しました。")
+		}
+		return p, nil
+	}
 	if p["status"] != "creating" || !approved(p) || fleet.ObjectOrEmpty(p["creation"])["fingerprint"] != fleet.ObjectOrEmpty(p["approval"])["fingerprint"] {
 		return nil, block("作成開始後に定義または同意が変更されたため停止しました。")
 	}
@@ -89,7 +95,11 @@ func (s *Service) Mark(ctx context.Context, id, step string, value Object) error
 	if e != nil {
 		return e
 	}
-	if !approved(p) || fleet.ObjectOrEmpty(p["creation"])["fingerprint"] != fleet.ObjectOrEmpty(p["approval"])["fingerprint"] {
+	if p["mode"] == "register" {
+		if p["status"] != "registering" || p["registration"] == nil {
+			return block("登録内容が一致しません。")
+		}
+	} else if !approved(p) || fleet.ObjectOrEmpty(p["creation"])["fingerprint"] != fleet.ObjectOrEmpty(p["approval"])["fingerprint"] {
 		return block("作成する定義への同意が一致しません。")
 	}
 	c := fleet.ObjectOrEmpty(p["creation"])

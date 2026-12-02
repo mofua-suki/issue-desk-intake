@@ -125,7 +125,7 @@ function parseRoute(hash: string): ParsedRoute {
   if (hash === '#/stats') return { type: 'stats' };
   if (hash === '#/proposal-dismissals') return { type: 'home', tab: null };
   if (hash === '#/models') return { type: 'models' };
-  // PC別トークンの一覧と運用の代行の付け外し（docs/intake-client.md）。
+  // PC別トークンの一覧と運用の代行の付け外し（client/src/ui/app-tokens.ts）。
   if (hash === '#/tokens') return { type: 'tokens' };
   // 下書きは保存済みのUUIDだけを載せる。会話本文・画像・資格情報はURLへ入れない。
   // 余分なパスや欠けたIDでも下書きへのURLとして扱い、相談向けの案内を出す。

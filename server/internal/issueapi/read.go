@@ -123,6 +123,7 @@ func (s *Service) row(ctx context.Context, repo string, issue Object) (Object, *
 		r["origin"] = origin
 	}
 	if job != nil {
+		r["generation"] = job.Generation
 		s.copyJobView(r, repo, status, job)
 		if e := s.applyJobProjection(ctx, r, repo, status, job, batched); e != nil {
 			return nil, nil, e

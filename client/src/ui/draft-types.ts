@@ -108,11 +108,20 @@ export interface Draft {
   waitStartedAt?: string;
   waitSource?: string;
   provider?: string;
+  consultationProvider?: string;
   implementationTier?: TierRecord;
   priority?: string;
   priorityChangeable?: boolean;
   prioritySource?: PriorityRequest | null;
   questionReasons?: { question: string; reason: string }[];
+  questionState?: {
+    id: string;
+    question: string;
+    reasons: { question: string; reason: string; controller?: boolean }[];
+    resolved: boolean;
+    messageId?: string;
+    answer?: string;
+  }[];
   finishingTurn?: boolean;
   filingQueue?: {
     stuck: boolean;

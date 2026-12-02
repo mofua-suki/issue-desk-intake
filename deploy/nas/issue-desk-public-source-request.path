@@ -1,0 +1,9 @@
+[Unit]
+Description=公開要求を監視する
+
+[Path]
+PathExistsGlob=/var/lib/issue-desk-public-source/state/requests/*.request
+Unit=issue-desk-public-source-request.service
+
+[Install]
+WantedBy=multi-user.target

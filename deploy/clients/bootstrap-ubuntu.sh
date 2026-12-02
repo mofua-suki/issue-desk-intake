@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu を入れた直後に本人の Bash で叩く導入の入口。段①〜⑦の後に段⑧（bootstrap-ubuntu-hostd.sh）を冪等に進める。
-# 実行: bash bootstrap-ubuntu.sh（root では動かさない。sudo は必要な処理だけで使う）。
+# 実行: bash bootstrap-ubuntu.sh [--providers codex,claude,antigravity]（root では動かさない）。
 # 結果は 1 行ずつ表示する: [済み]=今回実行した / [飛ばした]=実際の状態で既に満たしていた / [止めた]=直して再実行が要る。
 set -Eeuo pipefail
 # bootstrap-pinned-v1: 入口はこの印を検査し、古い版を実行しない。
@@ -30,6 +30,47 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+client_args=()
+provider_args=()
+reviewer_args=()
+while (($#)); do
+  case $1 in
+    --providers)
+      [[ ${#provider_args[@]} -eq 0 && $# -ge 2 ]] || stop '--providers は1回だけ指定し、AIのIDをカンマ区切りで渡してください。'
+      [[ $2 =~ ^(codex|claude|antigravity)(,(codex|claude|antigravity)){0,2}$ ]] ||
+        stop '--providers に指定できるIDは codex、claude、antigravity です。'
+      IFS=, read -ra requested_providers <<<"$2"
+      seen_providers=,
+      for provider in "${requested_providers[@]}"; do
+        [[ $seen_providers != *",$provider,"* ]] || stop '--providers に同じAIを2回指定できません。'
+        seen_providers+="$provider,"
+      done
+      provider_args=(--providers "$2")
+      shift 2
+      ;;
+    --review-provider)
+      [[ ${#reviewer_args[@]} -eq 0 && $# -ge 2 && $2 =~ ^(opposite|codex|claude|antigravity)$ ]] ||
+        stop '--review-provider には opposite、codex、claude、antigravity のいずれかを1回だけ指定してください。'
+      reviewer_args=("$1" "$2")
+      shift 2
+      ;;
+    --tag)
+      [[ $# -ge 2 ]] || stop '--tag に版を渡してください。'
+      client_args+=("$1" "$2")
+      shift 2
+      ;;
+    *) stop "未対応の引数です: $1" ;;
+  esac
+done
+
+if [[ ${#reviewer_args[@]} -gt 0 && ${#provider_args[@]} -gt 0 && ${reviewer_args[1]} != opposite ]]; then
+  [[ ,${provider_args[1]}, == *",${reviewer_args[1]},"* ]] || stop 'レビュー担当は --providers で選択したAIにしてください。'
+fi
+
+if [[ ${BOOTSTRAP_SKIP_START:-} == 1 && ( ${#provider_args[@]} -gt 0 || ${#reviewer_args[@]} -gt 0 ) ]]; then
+  stop 'AI選択やレビュー担当を指定したときは BOOTSTRAP_SKIP_START=1 を使えません。'
+fi
 
 [[ $(id -u) -ne 0 ]] || stop 'root では実行しません。本人のアカウントの Bash で bash bootstrap-ubuntu.sh と叩いてください（sudo は必要な処理だけで使います）。'
 has sudo || stop 'sudo がありません。本人が sudo を使えるようにしてから叩き直してください。'
@@ -170,7 +211,7 @@ client="$work/deploy/clients/bootstrap-ubuntu-client.sh"
 # 段③〜⑧は担当表の名前を BOOTSTRAP_HOST で受け取る（実機の名前と違う PC があるため）。
 export BOOTSTRAP_NAS="$nas" BOOTSTRAP_NAS_DIR="$nas_dir" BOOTSTRAP_SSH_CTL="$ctl" BOOTSTRAP_HOST="$desk_host"
 status=0
-bash "$client" "$work" "$@" || status=$?
+bash "$client" "$work" "${client_args[@]}" || status=$?
 [[ $status -eq 0 ]] || exit "$status"
 
 # --- 段⑤〜⑦の呼び出し口: 取得した一式の bootstrap-ubuntu-start.sh（CLI のログイン・起動と確認・引き取りの再開） ---
@@ -181,7 +222,7 @@ if [[ ${BOOTSTRAP_SKIP_START:-} == 1 ]]; then
 fi
 start="$work/deploy/clients/bootstrap-ubuntu-start.sh"
 [[ -f $start ]] || stop "取得した一式に $start がありません。"
-bash "$start" "$work" || status=$?
+bash "$start" "$work" "${provider_args[@]}" "${reviewer_args[@]}" || status=$?
 [[ $status -eq 0 ]] || exit "$status"
 hostd="$work/deploy/clients/bootstrap-ubuntu-hostd.sh"
 [[ -f $hostd ]] || stop "取得した一式に $hostd がありません。"

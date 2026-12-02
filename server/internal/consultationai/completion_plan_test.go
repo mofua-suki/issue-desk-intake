@@ -582,7 +582,7 @@ func gateReply(gates ...any) map[string]any {
 		item["evidence"] = nil
 		item["children"] = nil
 	}
-	return map[string]any{"reply": "整理しました", "basisConflicts": []any{}, "title": "題名", "body": "## 受入条件\n- 内容", "ready": true, "readFiles": []any{}, "reviewedFiles": []any{"README.md"}, "questions": []any{}, "imageReviews": []any{}, "splitIssues": []any{}, "crossProject": map[string]any{"reason": "", "scopes": []any{}, "approvalMessageId": ""}, "changeScope": map[string]any{"known": true, "paths": []any{"a.go"}, "reason": ""}, "dependsOnIssues": []any{}, "kind": "implementation", "escalate": false, "escalateReason": "", "heavyReason": "", "workType": "bugfix", "estimate": map[string]any{"lines": 10, "files": 1}, "completionPlan": plan, "executionPlan": map[string]any{"version": 1, "requirements": []any{map[string]any{"id": "fixture", "criterion": "内容", "owner": "implementer", "phase": "verification", "method": "go test ./...", "expected": "終了コード0", "evidenceKind": "fixed_test", "capabilities": []any{}, "inputs": []any{}, "children": []any{}}}}}
+	return map[string]any{"independentQuestions": []any{}, "questionResolutions": []any{}, "reply": "整理しました", "basisConflicts": []any{}, "title": "題名", "body": "## 受入条件\n- 内容", "ready": true, "readFiles": []any{}, "reviewedFiles": []any{"README.md"}, "questions": []any{}, "imageReviews": []any{}, "splitIssues": []any{}, "crossProject": map[string]any{"reason": "", "scopes": []any{}, "approvalMessageId": ""}, "changeScope": map[string]any{"known": true, "paths": []any{"a.go"}, "reason": "", "none": false}, "dependsOnIssues": []any{}, "kind": "implementation", "escalate": false, "escalateReason": "", "heavyReason": "", "workType": "bugfix", "estimate": map[string]any{"lines": 10, "files": 1}, "completionPlan": plan, "executionPlan": map[string]any{"version": 1, "requirements": []any{map[string]any{"id": "fixture", "criterion": "内容", "owner": "implementer", "phase": "verification", "method": "go test ./...", "expected": "終了コード0", "evidenceKind": "fixed_test", "capabilities": []any{}, "inputs": []any{}, "children": []any{}}}}}
 }
 
 func gateTurn(t *testing.T, candidates ...map[string]any) (*Service, Record, int) {
@@ -717,7 +717,7 @@ func TestCompletionPlanChildrenRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{"../../schemas/intake.schema.json", "../../../api/schemas/intake.schema.json"} {
+			for _, path := range []string{"../../schemas/intake.schema.json"} {
 				schema, err := ai.Compile(filepath.Clean(path))
 				if err != nil {
 					t.Fatal(err)

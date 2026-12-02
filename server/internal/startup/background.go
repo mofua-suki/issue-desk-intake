@@ -42,10 +42,17 @@ func (a *App) startBackground() error {
 	a.periodically("proposals-scan", proposalsInterval, a.Proposals.Scan)
 	a.periodically("stalls-tick", time.Minute, a.Stalls.Tick)
 	a.periodically("stalls-check", 24*time.Hour, func(ctx context.Context) error { _, err := a.Stalls.Check(ctx, a.Engine); return err })
-	cleanup := &notices.Cleanup{Service: &notices.Service{DB: a.SQLite.DB()}, PostgreSQL: a.DB, ReadIssue: a.Gitea.Issue}
+	cleanup := a.noticeCleanup()
 	a.periodically("notices-cleanup", time.Minute, cleanup.Tick)
 	a.startRecoveryLoops()
+	if a.CurrentConfig().Antigravity != "" {
+		a.periodically("antigravity-auth", time.Minute, a.refreshConsultationAntigravity)
+	}
 	return nil
+}
+
+func (a *App) noticeCleanup() *notices.Cleanup {
+	return &notices.Cleanup{Service: &notices.Service{DB: a.SQLite.DB()}, PostgreSQL: a.DB, ReadIssue: a.Gitea.Issue, Retention: a.Config.NoticeRetention}
 }
 
 func (a *App) startFailedMergedRecovery() {
@@ -66,7 +73,7 @@ func (a *App) filingPendingCycle(ctx context.Context) error {
 }
 
 func (a *App) reconcileSplitParents(ctx context.Context) error {
-	entries, err := a.Records.ListDraftEntries(ctx, consultations.DraftReadRecovery)
+	entries, err := a.Records.ListDraftEntries(ctx, consultations.DraftReadScreen)
 	if err != nil {
 		return err
 	}
@@ -75,7 +82,10 @@ func (a *App) reconcileSplitParents(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if entry.Record["status"] != "submit_error" {
+		if entry.Record["status"] != "submit_error" && entry.Record["status"] != "draft" {
+			continue
+		}
+		if len(fleet.Items(entry.Record["splitChildren"])) == 0 && len(fleet.Items(entry.Record["consultationChildren"])) == 0 {
 			continue
 		}
 		_, err := a.Consultations.ReconcileSplitParent(ctx, entry.Key, a.Filing.Busy, func(event consultations.Record) { a.Publish(map[string]any(event)) })

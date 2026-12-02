@@ -140,10 +140,24 @@ func (s *Service) todoDetail(ctx context.Context, id string, p auth.Principal, o
 		return nil, problem(err)
 	}
 	if !found {
-		if _, started, _ := s.options.Records.Get(ctx, "drafts", id); started {
-			return nil, refuse(409, "このTODOは相談を開始済みです。相談画面から続けてください。")
+		draft, found, err := s.options.Records.Get(ctx, "drafts", id)
+		if err != nil {
+			return nil, problem(err)
 		}
-		return nil, refuse(404, "TODOが見つかりません。")
+		if !found {
+			return nil, refuse(404, "TODOが見つかりません。")
+		}
+		if s.draftAccess(draft, p) != nil {
+			return nil, refuse(409, "このTODOを開けません。")
+		}
+		started, err := startedFromTodo(ctx, s.options.Records.DB, id, draft)
+		if err != nil {
+			return nil, problem(err)
+		}
+		if started {
+			return nil, contract.NewProblem(http.StatusConflict, "このTODOは相談を開始済みです。相談画面から続けてください。", "todo_started")
+		}
+		return nil, refuse(409, todoDraftConflictMessage)
 	}
 	if err := s.todoAccess(row, p); err != nil {
 		return nil, problem(err)
@@ -184,6 +198,12 @@ func (s *Service) postTodoAction(r *http.Request, p auth.Principal, origin, id, 
 	}
 	if err != nil {
 		return nil, status, problem(err)
+	}
+	if action == "start" {
+		if _, present := value[todoOriginField]; present {
+			value = clone(value)
+			delete(value, todoOriginField)
+		}
 	}
 	if action == "start" || action == "remove" {
 		return value, status, nil

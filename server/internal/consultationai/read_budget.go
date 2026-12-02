@@ -17,8 +17,9 @@ const (
 )
 
 type readBudget struct {
-	budget *callBudget
-	value  Record
+	budget          *callBudget
+	value           Record
+	compactRequests []Document
 }
 
 func (b *callBudget) reads() (*readBudget, error) {
@@ -46,7 +47,7 @@ func (b *callBudget) reads() (*readBudget, error) {
 			return nil, errors.New("保存済みの読み足し残件が不正です")
 		}
 	}
-	return &readBudget{b, v}, nil
+	return &readBudget{budget: b, value: v}, nil
 }
 func (r *readBudget) save(ctx context.Context) error {
 	r.budget.value["contextRead"] = r.value
@@ -125,7 +126,8 @@ func (r *readBudget) remember(ctx context.Context, answer Record) error {
 	r.value["answerPending"] = true
 	r.value["generation"] = fleet.Number(r.value["generation"]) + 1
 	r.value["inputs"] = r.seenInputs()
-	return r.save(ctx)
+	r.budget.value["contextRead"] = r.value
+	return r.budget.persistWith(ctx, Record{"_compactRequests": r.compactRequests})
 }
 func (r *readBudget) begin(ctx context.Context, requests []any) error {
 	if len(requests) == 0 {
@@ -278,7 +280,7 @@ func (m *materials) finishOverlapList(ctx context.Context) bool {
 		}
 	}
 }
-func (m *materials) fresh(reads []any) ([]any, error) {
+func (m *materials) fresh(reads []any, allowRerequest ...bool) ([]any, error) {
 	out := []any{}
 	seen := map[string]bool{}
 	for _, value := range reads {
@@ -302,7 +304,15 @@ func (m *materials) fresh(reads []any) ([]any, error) {
 		seen[key] = true
 		found := false
 		if p := m.state.Projects[project]; p != nil {
-			_, found = m.readBefore(p, project, file, r)
+			doc, exists := m.readBefore(p, project, file, r)
+			found = exists
+			if found && len(allowRerequest) > 0 && allowRerequest[0] && m.omitted[documentKey(doc)] {
+				if m.rerequested == nil {
+					m.rerequested = map[string]bool{}
+				}
+				m.rerequested[documentKey(doc)] = true
+				found = false
+			}
 		}
 		if !found {
 			out = append(out, value)

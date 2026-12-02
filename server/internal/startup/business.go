@@ -83,7 +83,8 @@ func (a *App) registerBusiness(ctx context.Context) (err error) {
 	a.Consultations, err = consultations.New(consultations.Options{FamilyJobs: a.familyJobs, FamilyIssues: a.familyIssues, Records: a.Records, Auth: a.Auth, PublicURL: a.Config.PublicURL, Project: a.Project,
 		PublishDraft:       func(d consultations.Record) { a.Publish(map[string]any(d)) },
 		RepositoryArchived: a.Gitea.RepositoryArchived,
-		Providers:          func() []string { return []string{"codex", "claude"} },
+		Providers:          func() []string { return []string{"codex", "claude", "antigravity"} },
+		AntigravityEnabled: a.Config.Antigravity != "",
 		InitialTier: func(provider, requested string, at time.Time) (consultations.Record, error) {
 			c, e := a.Values()
 			if e != nil {
@@ -125,7 +126,7 @@ func (a *App) registerBusiness(ctx context.Context) (err error) {
 	if err = sessions.Register(a.Mux, sessions.Options{Auth: a.Auth, Store: a.SQLite, PublicURL: a.Config.PublicURL}); err != nil {
 		return err
 	}
-	if err = adminapi.Register(a.Mux, &adminapi.Options{AppDB: a.SQLite.DB(), Postgres: a.DB, RuntimeDir: a.Config.RuntimeDir, Auth: a.Auth, Config: c, Publish: a.Publish, AllowProject: func(repo string) bool { return a.Project(repo) == nil }, DirectPRBase: a.defaultBranchHead, Log: a.Log}); err != nil {
+	if err = adminapi.Register(a.Mux, &adminapi.Options{AppDB: a.SQLite.DB(), Postgres: a.DB, RuntimeDir: a.Config.RuntimeDir, Auth: a.Auth, Config: c, Publish: a.Publish, AllowProject: func(repo string) bool { return a.Project(repo) == nil }, DirectPRBase: a.defaultBranchHead, Log: a.Log, StrategyOfficer: fleet.Text(fleet.Object(c["projectCreation"])["strategyOfficer"])}); err != nil {
 		return err
 	}
 	if err = images.Register(a.Mux, images.Options{AppDB: a.SQLite.DB(), Auth: a.Auth, Project: a.Project, Issue: func(ctx context.Context, repo string, n int64) error {
@@ -140,6 +141,11 @@ func (a *App) registerBusiness(ctx context.Context) (err error) {
 		return err
 	}
 	limits := a.retryLimits(c)
+	// issueapi uses 4 when the limit is unset; the statistics share the same value.
+	a.retryRunLimit = int64(limits.run)
+	if a.retryRunLimit <= 0 {
+		a.retryRunLimit = 4
+	}
 	a.Issues, err = issueapi.Register(a.Mux, issueapi.Options{Principal: a.principal, Drafts: a.Records, ConfigReader: a.Values, DedicatedAuthor: a.DedicatedAuthor, AppDB: a.SQLite.DB(), Postgres: a.DB, Auth: a.Auth, Gitea: a.Gitea, Numbers: a.Numbers, Jobs: a.Jobs, Config: c, Project: a.Project, Repositories: a.Repositories, Own: a.Own, PublicLink: a.Link, Publish: a.Publish, Answer: a.AI.Answer, Attachments: a.Attachments, RunLimit: int64(limits.run), UsageLimit: limits.usage, UsageWeights: limits.weights, ActiveList: a.activeIssues})
 	if err != nil {
 		return err
@@ -153,7 +159,7 @@ func (a *App) registerBusiness(ctx context.Context) (err error) {
 func (a *App) workerOptions() httpapi.WorkerRouteOptions {
 	config := a.CurrentConfig()
 	notice := &notices.Service{DB: a.SQLite.DB(), Repositories: func() ([]string, error) { return a.Repositories(), nil }}
-	return httpapi.WorkerRouteOptions{ClaudeAPIKeyTokenFile: config.TokenFile, Publish: a.Publish, PublicLink: a.Link, SystemAlerts: a.systemAlerts, Gitea: a.Gitea, AIAlerts: a.AIFailures.Alerts, ContractMismatches: a.ContractMismatches, ReadComments: a.Gitea.Comments, ReportAuthor: a.executionReportAuthor, TrustedWriter: a.TrustedWriter, LiveAIAlerts: a.liveAIAlerts, DraftStallAlerts: a.draftStallAlerts, HostDrift: a.Drift, DB: a.DB, AppDB: a.SQLite.DB(), Auth: a.Auth, FleetPath: config.FleetPath, AssignmentsPath: config.AssignmentsPath, RuntimeDir: config.RuntimeDir, ModelConfig: a.Values, ModelProviders: a.modelProviders, ReadIssue: a.Gitea.Issue, IssueState: a.Gitea.SetIssueState, ReleasePolicy: a.releasePolicy, Notice: notice.Receive, TokenNames: a.SQLite.TokenNames, DeskNumber: a.DeskNumber, AttentionDraftAlerts: a.draftAlerts, StatisticsDrafts: func(ctx context.Context) ([]map[string]any, error) {
+	return httpapi.WorkerRouteOptions{StatisticsRunLimit: a.statisticsRunLimit, ClaudeAPIKeyTokenFile: config.TokenFile, Publish: a.Publish, PublicLink: a.Link, SystemAlerts: a.systemAlerts, Gitea: a.Gitea, AIAlerts: a.AIFailures.Alerts, ContractMismatches: a.ContractMismatches, ReadComments: a.Gitea.Comments, ReportAuthor: a.executionReportAuthor, TrustedWriter: a.TrustedWriter, LiveAIAlerts: a.liveAIAlerts, DraftStallAlerts: a.draftStallAlerts, HostDrift: a.Drift, DB: a.DB, AppDB: a.SQLite.DB(), Auth: a.Auth, FleetPath: config.FleetPath, AssignmentsPath: config.AssignmentsPath, RuntimeDir: config.RuntimeDir, ModelConfig: a.Values, ModelProviders: a.modelProviders, ReadIssue: a.Gitea.Issue, IssueState: a.Gitea.SetIssueState, ReleasePolicy: a.releasePolicy, Notice: notice.Receive, TokenNames: a.SQLite.TokenNames, DeskNumber: a.DeskNumber, AttentionDraftAlerts: a.draftAlerts, StatisticsDrafts: func(ctx context.Context) ([]map[string]any, error) {
 		rows, e := a.Records.List(ctx, "drafts")
 		out := []map[string]any{}
 		for _, d := range rows {
@@ -232,6 +238,10 @@ type retryLimitValues struct {
 	usage   float64
 	weights map[string]any
 }
+
+// statisticsRunLimit returns the run limit the retry API read at startup
+// (config, then assignments, then 4). It is set before the routes register.
+func (a *App) statisticsRunLimit() int64 { return a.retryRunLimit }
 
 func (a *App) retryLimits(c map[string]any) retryLimitValues {
 	out := retryLimitValues{run: fleet.Number(c["implementationRunLimit"]), usage: fleet.Number(c["usageLimit"]), weights: fleet.Object(c["usageWeights"])}

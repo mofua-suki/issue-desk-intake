@@ -107,12 +107,16 @@ try {
     result = execFileSync('sh', [path.join(script,'build-public-source.sh'), '--target',target,'--registry',reg,'--output',output], {encoding:'utf8', stdio:['ignore','pipe','pipe'], env:{PATH:process.env.PATH || '/usr/bin:/bin', HOME:temp}});
   } catch (error) {
     const lines = typeof error.stderr === 'string' ? error.stderr.split('\n') : [];
-    const pattern = /^公開ソース生成失敗: (公開前検査に失敗|置換元がありません|指定パスが通常ファイルではありません|runnerの固定SHA-256が一致しません): ([A-Za-z0-9._/-]{1,200})$/;
+    const pattern = /^公開ソース生成失敗: (整形に失敗|公開前検査に失敗|置換元がありません|置換元と3方向マージが衝突|指定パスが通常ファイルではありません|runnerの固定SHA-256が一致しません): ([A-Za-z0-9._/-]{1,200})$/;
+    const formatPattern = /^公開ソース生成失敗: (整形に失敗\[(?:install|format-write|collect|gofmt)\]: ([A-Za-z0-9._/-]{1,200})｜[^\r\n]{1,120})$/;
+    const formatMatches = lines.map(line => formatPattern.exec(line)).filter(Boolean).filter(m => m[2] === '-' || (!m[2].startsWith('/') && !m[2].includes('..') && m[2].split('/').every(part => part && part !== '.' && part.toLowerCase() !== '.git')));
     const matches = lines.map(line => pattern.exec(line)).filter(Boolean).filter(m => !m[2].startsWith('/') && !m[2].includes('..') && m[2].split('/').every(part => part && part !== '.' && part.toLowerCase() !== '.git'));
-    throw Error(matches.length === 1 ? matches[0][1] + ': ' + matches[0][2] : '登録・生成・検査を完了できません');
+    throw Error(formatMatches.length === 1 ? formatMatches[0][1] : matches.length === 1 ? matches[0][1] + ': ' + matches[0][2] : '登録・生成・検査を完了できません');
   }
   const match = /^tree-sha256: ([a-f0-9]{64})$/m.exec(result);
   if (!match || treeId(output) !== match[1]) throw Error('生成木の照合に失敗');
+  const autoAdded = /^auto-added: (0|[1-9][0-9]*)$/m.exec(result);
+  if (!autoAdded || !Number.isSafeInteger(Number(autoAdded[1]))) throw Error('自動収録件数が不正です');
   const index = path.join(temp,'index');
   const env = {...process.env, GIT_INDEX_FILE:index, GIT_WORK_TREE:output};
   const run = (...args) => execFileSync('git',['-C',entry.publicRepo,...args],{env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
@@ -141,7 +145,7 @@ try {
   if (opts['--public-base'] && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(opts['--public-base'])) throw Error('公開基点が不正です');
   const publicBase = git(entry.publicRepo,'rev-parse','--verify','--end-of-options',(opts['--public-base'] || entry.publicRef) + '^{commit}');
   const publicTree = git(entry.publicRepo,'rev-parse','--verify',publicBase + '^{tree}');
-  const resultData = {...base,treeSha256:match[1],publicTree,generatedTree};
+  const resultData = {...base,treeSha256:match[1],publicTree,generatedTree,autoAddedCount:Number(autoAdded[1])};
   if (generatedTree === publicTree) {
     resultData.status = 'no-diff';
     if (entry.send && entry.send.mergeMethod === 'merge') {
