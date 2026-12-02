@@ -1,3 +1,4 @@
+import { applyStoppedWork } from './stopped-work.js';
 import {
   shownProject,
   shownRepositoryReference,
@@ -61,16 +62,16 @@ const intakeErrorGuidance: Record<string, string> = {
 // 利用量の見直し（Issue #589）の見直し用の相談・調査Issueの行に添える案内。
 const usageReviewLabel = (round: unknown) =>
   Number.isSafeInteger(round) ? `自動（利用量の見直し 第${round}回）` : null;
-// 優先度の見直し（Issue #744。server/src/intake-priority-review.mjs）の相談・調査Issueの行に添える案内。
+// 優先度の見直し（Issue #744）の相談・調査Issueの行に添える案内。
 const priorityReviewLabel = (round: unknown) =>
   Number.isSafeInteger(round) ? `自動（優先度の見直し 第${round}回）` : null;
-// 開いている依頼の棚卸し（Issue #754。server/src/intake-inventory.mjs）の相談・調査Issueの行に添える案内。
+// 開いている依頼の棚卸し（Issue #754）の相談・調査Issueの行に添える案内。
 const inventoryLabel = (round: unknown) =>
   Number.isSafeInteger(round)
     ? `自動（開いている依頼の棚卸し 第${round}回）`
     : null;
 // 着手の遅れた割り込み（Issue #697）。受付サービスが、開いていて実行待ちの割り込みで待ち始めから
-// interruptDelayMinutes 以上たった行にだけ interruptDelay（src/intake-interrupt-alert.mjs）を付ける。実行待ちの間だけ
+// interruptDelayMinutes 以上たった行にだけ interruptDelay を付ける。実行待ちの間だけ
 // 要対応に入れ（フォローアップでも）、着手して実行待ちでなくなれば元の分類へ戻る。
 export function interruptDelayText(
   d?: RequestRow['interruptDelay'],
@@ -87,7 +88,7 @@ export function interruptDelayText(
   if (!Number.isSafeInteger(d?.unchangedMinutes)) return text;
   return `【要確認】待っている相手が ${d?.unchangedMinutes} 分変わっていません。${text}`;
 }
-// プロジェクト排他待ちの詳細（src/project-lock.mjs）。先行PR待ちとは別に、相手・理由・解除条件を示す。
+// プロジェクト排他待ちの詳細（projectWait）。先行PR待ちとは別に、相手・理由・解除条件を示す。
 // 依存や占有を無視して開始する操作へは案内しない。
 export function projectWaitText(
   wait?: ProjectWait | null,
@@ -109,23 +110,44 @@ export function projectWaitText(
 const reportedLabel = '報告済み';
 const isReported = (row: Pick<RequestRow, 'investigation' | 'status'>) =>
   row?.investigation === true && row.status === 'completed';
+const attentionWaitingLabels: Record<string, string> = {
+  incident: '有事',
+  job_recovery: '自動復旧',
+  ops_watch: '運用の見張り',
+  rc_update_missing: '更新の確認待ち',
+  main_broken: 'メインの異常',
+  attention_pending: '要対応の確認待ち',
+  usage_limit_wait: '使用量の上限待ち',
+  heavy_rework: '大きな手戻り',
+  unfiled_proposal: '未起票の提案',
+  split_scope_held: '分割範囲の判断待ち',
+  consultation_budget: '相談の上限',
+  acceptance_transfer: '受入条件の引き継ぎ',
+  consultation_stop: '相談の停止',
+};
 // 状態バッジの表示名の上書き（無ければ状態の表示名のまま）。
 export const statusLabel = (
-  row: Pick<RequestRow, 'investigation' | 'status' | 'executionProgress'>,
+  row: Pick<
+    RequestRow,
+    'investigation' | 'status' | 'executionProgress' | 'kind' | 'caseKind'
+  >,
 ) =>
-  isReported(row)
-    ? reportedLabel
-    : row?.status === 'completed' && row.executionProgress?.unavailable
-      ? 'マージ済み・受入確認を読取不能'
-      : row?.status === 'completed' && (row.executionProgress?.pending ?? 0) > 0
-        ? `マージ済み・受入確認 残り${row.executionProgress!.pending}件`
-        : row?.status === 'stall_alert'
-          ? '止まり'
-          : row?.status === 'family_in_progress'
-            ? '進行中'
-            : null;
+  row?.kind === 'attention' && row.status === 'waiting'
+    ? (attentionWaitingLabels[row.caseKind ?? ''] ?? null)
+    : isReported(row)
+      ? reportedLabel
+      : row?.status === 'completed' && row.executionProgress?.unavailable
+        ? 'マージ済み・受入確認を読取不能'
+        : row?.status === 'completed' &&
+            (row.executionProgress?.pending ?? 0) > 0
+          ? `マージ済み・受入確認 残り${row.executionProgress!.pending}件`
+          : row?.status === 'stall_alert'
+            ? '止まり'
+            : row?.status === 'family_in_progress'
+              ? '進行中'
+              : null;
 // 元の依頼の表示（Issue #1976。題名にはIssue番号を入れないので、元は題名と別に示す）。row.origin は受付の一覧・詳細の
-// 「元」（server/src/issue-origins.mjs）: { sources: [{ project, number, desk }] }、desk は共通番号で対応が不明なら null。
+// 「元」（server/internal/issueapi/origin.go）: { sources: [{ project, number, desk }] }、desk は共通番号で対応が不明なら null。
 // 元が確定していない依頼は null。対応が不明な元は「共通番号未確定」と示し、Gitea番号を共通番号の代わりに出さない。
 export function originLabel(row: Pick<RequestRow, 'origin'>) {
   const sources = row?.origin?.sources;
@@ -143,7 +165,7 @@ export function originLabel(row: Pick<RequestRow, 'origin'>) {
   return `元: ${[...known.map((n) => `共通番号${n}`), ...(unknown ? ['共通番号未確定'] : [])].join('・')}`;
 }
 // 相談の案内文。了承後の自動の具体化が上限で止まった下書きは、未送信の一般の案内ではなく止まった理由を示す。
-// 調査の結果（届いた報告・報告なしで終わった理由。server/src/intake-reports.mjs の investigationNotice）は案内に添える。
+// 調査の結果（届いた報告・報告なしで終わった理由。受付の一覧の行の investigationNotice）は案内に添える。
 export const draftGuidance = (d: RequestRow) =>
   handoffDraft(d)
     ? handoffGuidance()
@@ -483,6 +505,7 @@ export function requestGroupsWithAux(
     groups[group].push(row);
   }
 
+  applyStoppedWork(groups.stopped, data.attentionAlerts);
   groups.attention = selectAttention(groups.attention).attention;
   return groups;
 }

@@ -22,7 +22,9 @@
     "workType",
     "estimate",
     "completionPlan",
-    "executionPlan"
+    "executionPlan",
+    "questionResolutions",
+    "independentQuestions"
   ],
   "properties": {
     "basisConflicts": {
@@ -331,7 +333,8 @@
             "required": [
               "known",
               "paths",
-              "reason"
+              "reason",
+              "none"
             ],
             "properties": {
               "known": {
@@ -345,6 +348,10 @@
               },
               "reason": {
                 "type": "string"
+              },
+              "none": {
+                "type": "boolean",
+                "description": "ファイルを変えない依頼（検証・報告だけ）を宣言するときだけ true にし、known=true・paths=[]・reason=\"\" と組にする。それ以外は常に false。"
               }
             }
           },
@@ -422,7 +429,8 @@
       "required": [
         "known",
         "paths",
-        "reason"
+        "reason",
+        "none"
       ],
       "properties": {
         "known": {
@@ -436,6 +444,10 @@
         },
         "reason": {
           "type": "string"
+        },
+        "none": {
+          "type": "boolean",
+          "description": "ファイルを変えない依頼（検証・報告だけ）を宣言するときだけ true にし、known=true・paths=[]・reason=\"\" と組にする。それ以外は常に false。"
         }
       }
     },
@@ -788,6 +800,44 @@
         }
       },
       "description": "ready=trueでは全受入条件の実行分担を確定する。実機・本番・履歴・別repoの資料確認はcontroller、報告訂正はreporter。childrenは対象の分割案番号、全子共通なら空配列。"
+    },
+    "questionResolutions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "question",
+          "messageId",
+          "answer",
+          "resolved"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "messageId": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "resolved": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "independentQuestions": {
+      "type": "array",
+      "description": "計画了承とは独立して回答が必要なquestionsの文面。",
+      "items": {
+        "type": "string"
+      }
     }
   }
 }

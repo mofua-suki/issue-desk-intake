@@ -10,7 +10,7 @@ import (
 	"issue-desk-intake/server/internal/ai"
 )
 
-const completeResponseFixture = `{"executionPlan":null,"completionPlan":null,"reply":"質問です","basisConflicts":[],"title":"題名","body":"本文","ready":false,"readFiles":[],"reviewedFiles":[],"questions":["確認"],"imageReviews":[],"splitIssues":[],"crossProject":{"reason":"","scopes":[],"approvalMessageId":""},"changeScope":{"known":false,"paths":[],"reason":""},"dependsOnIssues":[],"kind":"implementation","escalate":false,"escalateReason":"","heavyReason":"","workType":"bugfix","estimate":{"lines":0,"files":0}}`
+const completeResponseFixture = `{"independentQuestions":[],"questionResolutions":[],"executionPlan":null,"completionPlan":null,"reply":"質問です","basisConflicts":[],"title":"題名","body":"本文","ready":false,"readFiles":[],"reviewedFiles":[],"questions":["確認"],"imageReviews":[],"splitIssues":[],"crossProject":{"reason":"","scopes":[],"approvalMessageId":""},"changeScope":{"known":false,"paths":[],"reason":"","none":false},"dependsOnIssues":[],"kind":"implementation","escalate":false,"escalateReason":"","heavyReason":"","workType":"bugfix","estimate":{"lines":0,"files":0}}`
 
 func TestTurnResponseKeepsCompleteValidation(t *testing.T) {
 	source := filepath.Join("..", "..", "schemas", "intake.schema.json")

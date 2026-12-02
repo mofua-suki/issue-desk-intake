@@ -263,10 +263,10 @@ func (s *Service) commentAllowed(detail Object, job *jobs.Job, action string, da
 			return false, fail(409, reason)
 		}
 	}
-	if action == "reply" && usageHeld && fleet.Text(data["overLimitStatement"]) == "" {
+	if action == "reply" && usageHeld && fleet.Text(data["overLimitStatement"]) == "" && data["implementationLimitRetry"] != true {
 		return false, fail(409, "累計使用量の上限を超えています。承認付き再試行を使ってください。")
 	}
-	limitHeld := fleet.Text(data["overLimitStatement"]) != "" && (jobs.RunLimitHeld(job, s.o.RunLimit) || usageHeld)
+	limitHeld := (fleet.Text(data["overLimitStatement"]) != "" || data["implementationLimitRetry"] == true) && (jobs.RunLimitHeld(job, s.o.RunLimit) || usageHeld)
 	if fleet.Text(data["overLimitStatement"]) != "" && action == "reply" && !limitHeld && (job == nil || job.Status != "held" || job.HoldReason == nil || *job.HoldReason != "review_held") {
 		return false, fail(409, "承認付き返信はレビュー保留、実装回数または使用量の上限で止まった依頼の指示だけに使えます。")
 	}
@@ -350,7 +350,7 @@ func (s *Service) controlCommentJob(ctx context.Context, repo string, n int64, j
 		controlAction := action
 		if action == "reply" {
 			controlAction = "instruction"
-			if c.limitHeld || job.Status == "held" && job.HoldReason != nil && *job.HoldReason == "review_held" {
+			if c.limitHeld || c.implementationLimit && job.Status == "failed" || job.Status == "held" && job.HoldReason != nil && *job.HoldReason == "review_held" {
 				controlAction = "retry"
 			}
 		}

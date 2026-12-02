@@ -1,5 +1,5 @@
-// 監視への依頼（PRの作成 pr_create・手動PRのマージ merge_manual。大整理 2-2 PR-3。docs/shared-db-requests.md『Shared DB: requests to the watcher (PR creation and manual PR merge)』）の
-// 項目の決まり。受付の受け口（server/src/api-v1-requests.mjs）、監視の処理（client/src/pr-requests.mjs・shared/src/merge-requests.mjs）、
+// 監視への依頼（PRの作成 pr_create・手動PRのマージ merge_manual。大整理 2-2 PR-3。API は api/openapi/41-merge-turns-requests.yaml）の
+// 項目の決まり。受付の受け口（server/internal/httpapi/queue_routes.go・検証は server/internal/dispatch）、監視（issue-desk-worker）の処理、
 // 受付APIとクライアントが共有するPR依頼の入力規約。
 import { createHash } from 'node:crypto';
 
@@ -156,9 +156,18 @@ export function requestPayload(
   if (kind === 'pr_close') {
     if (!validRepoName(repo))
       return { problem: 'リポジトリ名を owner/name で指定してください' };
-    if (![p.number, p.issue].every((n) => Number.isSafeInteger(n) && n > 0))
+    if (
+      !Number.isSafeInteger(p.number) ||
+      p.number <= 0 ||
+      ('issue' in p && (!Number.isSafeInteger(p.issue) || p.issue <= 0))
+    )
       return { problem: 'PR番号とIssue番号は正の整数で指定してください' };
-    return { payload: { number: p.number, issue: p.issue } };
+    return {
+      payload: {
+        number: p.number,
+        ...('issue' in p ? { issue: p.issue } : {}),
+      },
+    };
   }
   if (kind === 'full_test') {
     if (!validRepoName(repo))

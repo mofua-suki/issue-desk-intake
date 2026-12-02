@@ -279,6 +279,16 @@ func (s *service) issueSSHTicket(ctx context.Context, tx *repairTx, p auth.Princ
 			return bad(409, "直接PRの固定検証は現在の方針または運用代行で許可されていません。")
 		}
 	}
+	if grantID, isGrant := strings.CutPrefix(str(row["approver"]), "grant:"); isGrant {
+		grant, err := queryMap(ctx, tx, "SELECT * FROM permission_grants WHERE id=? FOR UPDATE", grantID)
+		if err != nil {
+			return err
+		}
+		now = s.Now()
+		if grant == nil || grant["kind"] != "host-ssh" || grant["target"] != host+":"+operation || grantStatus(grant, now) != "active" {
+			return bad(409, "承認の根拠となる許可の付与が有効ではありません。")
+		}
+	}
 	decided, valid := moment(row["decided_at"])
 	if row["status"] != "approved" || row["approver"] == nil || !valid || !decided.After(now.Add(-time.Duration(policy.TTL)*time.Minute)) || row["issued_at"] != nil {
 		return bad(409, "承認済み・期限内・未発券の申請だけ発券できます。")

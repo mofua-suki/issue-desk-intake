@@ -26,6 +26,9 @@ func (s *Service) familyListViews(ctx context.Context, drafts []Record) func(Rec
 	if len(parents) == 0 && len(children) == 0 {
 		return func(d Record, action string) string { return s.familyRefusal(d, d, nil, action) }
 	}
+	if s.options.Records == nil || s.options.Records.DB == nil {
+		return func(Record, string) string { return "分割した相談全体の状態を読み取れません。" }
+	}
 	p, _ := json.Marshal(parents)
 	c, _ := json.Marshal(children)
 	const query = `WITH parent_ids AS (SELECT json_array_elements_text(?::json) AS id),
@@ -64,13 +67,40 @@ func (s *Service) familyListViews(ctx context.Context, drafts []Record) func(Rec
 	if err != nil {
 		return func(Record, string) string { return "分割した相談全体の状態を読み取れません。" }
 	}
-	return s.familyRefusalIn(byID)
+	base := s.familyRefusalIn(byID)
+	return func(d Record, action string) string {
+		if action == "finish" && has(d, "splitChildren") {
+			nested := text(d["parentSplit"]) != "" || d["status"] == "submitted"
+			for _, id := range fleet.Items(d["splitChildren"]) {
+				if has(byID[text(id)], "splitChildren") {
+					nested = true
+				}
+			}
+			if nested {
+				full, err := familyRead(ctx, s.options.Records.DB, text(d["id"]))
+				if err != nil || full == nil {
+					return familyMessage
+				}
+				return s.familyViewRefusal(full, action)
+			}
+		}
+		return base(d, action)
+	}
 }
 
 // familyRefusalIn returns familyRefusal with each consultation's parent and
 // direct children looked up in byID.
 func (s *Service) familyRefusalIn(byID map[string]Record) func(Record, string) string {
 	return func(d Record, action string) string {
+		if action == "finish" && has(d, "splitChildren") {
+			_, handled, err := s.finishTreeWithRead(context.Background(), d, nil, func(_ context.Context, id string) (Record, error) { return byID[id], nil })
+			if handled {
+				if err != nil {
+					return familyMessage
+				}
+				return ""
+			}
+		}
 		parent := d
 		if id := text(d["parentSplit"]); id != "" {
 			parent = byID[id]

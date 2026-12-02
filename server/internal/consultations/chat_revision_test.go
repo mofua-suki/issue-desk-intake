@@ -6,11 +6,233 @@ import (
 	"encoding/json"
 	"fmt"
 	"issue-desk-intake/server/internal/auth"
+	"issue-desk-intake/server/internal/completionplan"
 	"issue-desk-intake/server/internal/fleet"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestRepeatedHeldAnswer(t *testing.T) {
+	for _, scenario := range []string{"repeat", "changed-answer", "changed-reason"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, _, calls := fixture(t)
+			ctx := context.Background()
+			p := auth.Principal{Kind: auth.Screen}
+			if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, p, false); err != nil {
+				t.Fatal(err)
+			}
+			setHold := func(reason string, addReply bool) {
+				t.Helper()
+				_, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+					d["status"], d["ready"] = "draft", false
+					d["questions"] = []any{"未解決の質問"}
+					d["questionReasons"] = []any{Record{"question": "未解決の質問", "reason": reason}}
+					if addReply {
+						d["messages"] = append(fleet.Items(d["messages"]), Record{"role": "assistant", "text": "確認が必要です"})
+					}
+					return d, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			setHold("情報不足", true)
+			if _, err := s.Chat(ctx, todoID, Record{"text": "同じ回答"}, p); err != nil {
+				t.Fatal(err)
+			}
+			setHold("情報不足", true)
+			if scenario == "changed-reason" {
+				setHold("別の不足", false)
+			}
+			answer := "同じ回答"
+			if scenario == "changed-answer" {
+				answer = "新しい回答"
+			}
+			second, err := s.Chat(ctx, todoID, Record{"text": answer, "images": []any{}}, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario != "repeat" {
+				if calls.Load() != 2 || second["status"] != "thinking" {
+					t.Fatalf("changed input was not processed: %d %v", calls.Load(), second)
+				}
+				return
+			}
+			if calls.Load() != 1 || second["status"] != "draft" {
+				t.Fatalf("repeat called AI: %d %v", calls.Load(), second)
+			}
+			secondMessages := fleet.Items(second["messages"])
+			if text(record(secondMessages[len(secondMessages)-1])["text"]) != "確認が必要です" {
+				t.Fatalf("previous hold was not shown: %v", secondMessages)
+			}
+			third, err := s.Chat(ctx, todoID, Record{"text": answer}, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := s.Draft(ctx, todoID, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := fleet.Items(saved["messages"])
+			reply := text(record(messages[len(messages)-1])["text"])
+			if calls.Load() != 1 || third["status"] != "draft" || !strings.Contains(reply, "未解決の質問") || !strings.Contains(reply, "情報不足") || !strings.Contains(reply, "担当: 利用者") {
+				t.Fatalf("third hold: %d %s", calls.Load(), reply)
+			}
+		})
+	}
+}
+
+func TestRepeatedHeldAnswerWithLegacyHistory(t *testing.T) {
+	s, _, starts := fixture(t)
+	ctx := context.Background()
+	p := auth.Principal{Kind: auth.Screen}
+	if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, p, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+		d["status"], d["ready"] = "draft", false
+		d["questions"] = []any{"未解決の質問"}
+		d["questionReasons"] = []any{Record{"question": "未解決の質問", "reason": "情報不足"}}
+		d["messages"] = []any{
+			Record{"id": sendID, "role": "user", "text": "同じ回答", "at": "2026-11-01T02:59:00Z", "images": []any{}, "source": "screen-session"},
+			Record{"id": photoID, "role": "assistant", "text": "確認が必要です", "at": "2026-11-01T02:59:01Z"},
+		}
+		return d, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Chat(ctx, todoID, Record{"text": "同じ回答", "images": []any{}}, p)
+	if err != nil || starts.Load() != 1 || first["status"] != "thinking" {
+		t.Fatalf("legacy answer was not queued: %v %d %v", err, starts.Load(), first)
+	}
+	saved, err := s.Draft(ctx, todoID, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := fleet.Items(saved["messages"])
+	if text(record(messages[len(messages)-1])["answeredHold"]) == "" {
+		t.Fatal("the new answer's hold fingerprint was not saved")
+	}
+	turns := 0
+	engine, err := NewEngine(ctx, EngineOptions{Service: s, Turn: func(context.Context, Record) (Record, error) {
+		turns++
+		return Record{"reply": "確認が必要です", "ready": false, "questions": []any{"未解決の質問"}, "questionReasons": []any{Record{"question": "未解決の質問", "reason": "情報不足"}}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	engine.attempt(ctx, todoID)
+	second, err := s.Chat(ctx, todoID, Record{"text": "同じ回答", "images": []any{}}, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages = fleet.Items(second["messages"])
+	if turns != 1 || starts.Load() != 1 || second["status"] != "draft" || text(record(messages[len(messages)-1])["text"]) != "確認が必要です" {
+		t.Fatalf("repeat after legacy answer: turns=%d starts=%d draft=%v", turns, starts.Load(), second)
+	}
+}
+
+func TestRepeatedHoldProxyAndCompletionPresentation(t *testing.T) {
+	s, _, calls := fixture(t)
+	ctx := context.Background()
+	principal := auth.Principal{Kind: auth.Screen}
+	if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, principal, false); err != nil {
+		t.Fatal(err)
+	}
+	plan := consultationCompletionPlanFixture()
+	_, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+		d["status"], d["ready"] = "intake_waiting", false
+		d["questions"] = []any{"計画の確認"}
+		d["questionReasons"] = []any{Record{"question": "計画の確認", "reason": "確認待ち"}}
+		d["messages"] = []any{Record{"role": "assistant", "text": "計画を了承するならAと返信", "completionPlan": plan.Record(), "completionProposal": plan.Fingerprint()}, Record{"role": "proxy", "text": "代理回答"}}
+		return d, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "同じ回答"}, principal); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+		d["status"] = "intake_waiting"
+		d["messages"] = append(fleet.Items(d["messages"]), Record{"role": "assistant", "text": "計画を了承するならAと返信", "completionPlan": plan.Record(), "completionProposal": plan.Fingerprint()}, Record{"role": "proxy", "text": "代理回答"})
+		return d, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		result, e := s.Chat(ctx, todoID, Record{"text": "同じ回答"}, principal)
+		if e != nil || result["status"] != "intake_waiting" || calls.Load() != 1 {
+			t.Fatalf("repeat %d: %v %v", i, result, e)
+		}
+	}
+	saved, err := s.Draft(ctx, todoID, principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := fleet.Items(saved["messages"])
+	last := record(messages[len(messages)-1])
+	if strings.Count(text(last["text"]), "要対応:") != 1 {
+		t.Fatal(last)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "A"}, principal); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = s.Draft(ctx, todoID, principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, ok := completionplan.Confirmed(plan, saved["messages"])
+	if !ok || receipt.Quote != "A" {
+		t.Fatal(receipt, ok)
+	}
+}
+
+func TestRepeatedHoldDoesNotOverflowConversation(t *testing.T) {
+	s, _, _ := fixture(t)
+	ctx := context.Background()
+	p := auth.Principal{Kind: auth.Screen}
+	if _, err := s.CreateDraft(ctx, Record{"tier": "light", "id": todoID, "project": "owner/app"}, p, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+		d["status"] = "draft"
+		d["ready"] = false
+		d["questions"] = []any{"質問"}
+		d["questionReasons"] = []any{Record{"question": "質問", "reason": "不足"}}
+		d["messages"] = []any{Record{"role": "assistant", "text": strings.Repeat("x", 39000)}}
+		return d, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "回答"}, p); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.options.Records.Change(ctx, "drafts", todoID, func(_ *sql.Tx, d Record) (Record, error) {
+		d["status"] = "draft"
+		d["messages"] = append(fleet.Items(d["messages"]), Record{"role": "assistant", "text": strings.Repeat("x", 39000)})
+		return d, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "回答"}, p); err == nil || problem(err).Status != 400 {
+		t.Fatalf("overflow accepted: %v", err)
+	}
+	saved, err := s.Draft(ctx, todoID, p)
+	if err != nil || len(fleet.Items(saved["messages"])) != 3 {
+		t.Fatal(saved, err)
+	}
+	if _, err = s.Chat(ctx, todoID, Record{"text": "訂正"}, p); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestChatExpectedRevision(t *testing.T) {
 	s, _, calls := fixture(t)

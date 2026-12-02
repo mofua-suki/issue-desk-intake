@@ -1,5 +1,5 @@
-// 稼働実績の「フォローアップの実行先別の比較（Antigravity と Claude）」（Issue #843。集計は shared/src/antigravity-stats.mjs、定義は
-// docs/providers-antigravity.md『Comparing follow-ups by provider』）。client/src/ui/app.js の一部で、単独のモジュールではない
+// 稼働実績の「フォローアップの実行先別の比較（Antigravity と Claude）」（Issue #843。受付の応答は
+// server/internal/statistics/saved.go の antigravity）。client/src/ui/app.js の一部で、単独のモジュールではない
 // （client/scripts/build.ts の順に app.js とつなぐ）。antigravity の無い応答（更新前の受付）では出さない。
 const antigravityStatsHeaders = [
   '項目',

@@ -43,6 +43,9 @@ func (s *Service) Implementation(ctx context.Context, q Query) (any, error) {
 	}
 	before, after := data.build(q.Before, now), data.build(q.After, now)
 	before["noImplementationRecord"] = data.noRecordBefore(to)
+	limit := s.implementationRunLimit()
+	addImplementationLimit(before, data.jobs, data.screenRetries, limit, q.Before)
+	addImplementationLimit(after, data.jobs, data.screenRetries, limit, q.After)
 	after["noImplementationRecord"] = before["noImplementationRecord"]
 	return map[string]any{"before": implementationPublic(before), "after": implementationPublic(after)}, nil
 }

@@ -14,6 +14,7 @@ const providerDisableFreshMs = 60000;
 const providerDisableNames: Record<string, string> = {
   codex: 'Codex',
   claude: 'Claude',
+  antigravity: 'Antigravity',
 };
 function providerDisableJst(value: string) {
   return new Date(Date.parse(value) + 9 * 60 * 60 * 1000)
@@ -128,11 +129,16 @@ function providerDisableDraw() {
       const cancel = el('button', { type: 'button', text: '取り消す' });
       cancel.disabled = providerDisableBusy;
       cancel.onclick = () => providerDisableSend(entry.provider, {}, true);
+      const label = providerDisableNames[entry.provider] || entry.provider;
+      const detail =
+        entry.provider === 'antigravity'
+          ? `期限 ${providerDisableJst(entry.until).replace('T', ' ')} 日本時間まで。Antigravity の実装は配布されません`
+          : `期限 ${providerDisableJst(entry.until).replace('T', ' ')} 日本時間まで ${providerDisableNames[other]} で動きます`;
       return el(
         'div',
         {},
         el('span', {
-          text: `${providerDisableNames[entry.provider]} を無効にしています（期限 ${providerDisableJst(entry.until).replace('T', ' ')} 日本時間まで ${providerDisableNames[other]} で動きます）`,
+          text: `${label} を無効にしています（${detail}）`,
         }),
         cancel,
       );
@@ -140,10 +146,11 @@ function providerDisableDraw() {
   );
   if (!providerDisableForm) return;
   for (const [provider, form] of providerDisableForm) {
-    const other = provider === 'codex' ? 'claude' : 'codex';
-    const blocked = entries.some(
-      (entry: { provider: string }) => entry.provider === other,
-    );
+    const other =
+      provider === 'codex' ? 'claude' : provider === 'claude' ? 'codex' : '';
+    const blocked =
+      other !== '' &&
+      entries.some((entry: { provider: string }) => entry.provider === other);
     form.button.disabled =
       providerDisableBusy || !providerDisableView || blocked;
     form.note.textContent = blocked
@@ -167,7 +174,7 @@ function providerDisableSection() {
     { class: 'model-step', id: 'provider-disables' },
     el('h2', { text: '実行先の一時的な無効' }),
   );
-  for (const provider of ['codex', 'claude']) {
+  for (const provider of ['codex', 'claude', 'antigravity']) {
     const name = providerDisableNames[provider];
     const until = el('input', {
       type: 'datetime-local',

@@ -19,6 +19,14 @@ case "${1:-}" in ''|*[!A-Za-z0-9._-]*|*..*) echo '受付スクリプト名を指
 # 入口は .ts だけを受け付ける。権限保護で .mjs のまま残る scripts/ssh-*-runner.mjs はホスト作業用SSHの固定操作が動かし、この窓口からは呼ばない。
 case "$1" in *.ts) ;; *) echo '受付スクリプト名.tsを指定してください。' >&2;exit 2;; esac
 script=$1;shift
+if [ "$script" = clean-tmp.ts ]; then
+ clean_source=$HOME/.issue-desk/checkout
+ [ -f "$HOME/.issue-desk/scripts-root" ] || { echo 'スクリプトの配置先がありません。' >&2; exit 1; }
+ IFS= read -r clean_source < "$HOME/.issue-desk/scripts-root" || exit 1
+ [ -f "$clean_source/scripts/clean-tmp.ts" ] || { echo '片付けスクリプトがありません。' >&2; exit 1; }
+ if [ -x "$HOME/.local/bin/node" ]; then exec "$HOME/.local/bin/node" "$clean_source/scripts/clean-tmp.ts" "$@"; fi
+ exec node "$clean_source/scripts/clean-tmp.ts" "$@"
+fi
 physical_home=$(CDPATH= cd "$HOME" && pwd -P) || exit 1
 physical_cwd=$(pwd -P) || exit 1
 case "$physical_cwd/" in "$physical_home/"*) ;; *) echo 'ホームの下から実行してください。' >&2;exit 1;; esac

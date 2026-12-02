@@ -348,6 +348,9 @@ func bindReportFingerprint(current *Job, report Report, view map[string]any) {
 			return
 		}
 		target["value"] = *report.DiffFingerprint.Value
+		if report.DiffOwnHead.Value != nil {
+			target["ownHead"] = *report.DiffOwnHead.Value
+		}
 		view["diffFingerprint"] = target
 		return
 	}

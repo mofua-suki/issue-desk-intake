@@ -1,3 +1,4 @@
+import { showFailurePatternHints } from './lib/failure-pattern-hint.ts';
 import { showDraftEstimate } from './lib/draft-estimate.ts';
 import { retryDraft } from './lib/retry-draft.ts';
 import { readEvidenceFile } from './lib/read-evidence.ts';
@@ -16,7 +17,7 @@ import { consultationSpecText } from '../shared/src/consultation-spec.generated.
 // create an Issue: they never call Gitea's Issue API themselves (AGENTS.md). The text becomes the
 // opening message of an intake consultation (POST /api/issues); the intake AI asks only for what is
 // still missing and files the Issue itself, which then starts automatically. The provider defaults
-// to codex; the agent passes claude only when the user asked for Claude.
+// to antigravity; the agent passes codex or claude when the user explicitly requests it.
 import {
   openDesk,
   requestArgs,
@@ -34,7 +35,7 @@ import {
   type RequestArgs,
 } from './desk-client.ts';
 
-const usage = `使い方: node scripts/create-issue.ts --project <owner/repo> [--provider codex|claude] [--consultation-provider codex|claude]
+const usage = `使い方: node scripts/create-issue.ts --project <owner/repo> [--provider codex|claude|antigravity] [--consultation-provider codex|claude|antigravity]
                                   [--priority high|normal] [--priority-reason <理由>] --tier light|standard|heavy
                                   [--send-id <UUID>] [--implementation-tier light|standard|heavy] [--not-duplicate <理由>] [--over-spec <理由>]
        node scripts/create-issue.ts --spec
@@ -42,7 +43,7 @@ const usage = `使い方: node scripts/create-issue.ts --project <owner/repo> [-
                                   [--despite-pending <下書きID> --reason <理由>]
                                   [--history-read <読んだ要点>] [--read-evidence-file <JSON>]
                                   [--text <本文> | --file <パス>] [--timeout <秒>]
-       node scripts/create-issue.ts --project <owner/repo> --hold --tier light|standard|heavy [--provider codex|claude] [--consultation-provider codex|claude] [--text <本文> | --file <パス>]
+       node scripts/create-issue.ts --project <owner/repo> --hold --tier light|standard|heavy [--provider codex|claude|antigravity] [--consultation-provider codex|claude|antigravity] [--text <本文> | --file <パス>]
        node scripts/create-issue.ts --project <owner/repo> --check-only --text <本文>
        node scripts/create-issue.ts --draft <下書きID> [--tier light|standard|heavy] --text <受付AIの質問への回答>
        node scripts/create-issue.ts --draft <下書きID> --retry
@@ -61,10 +62,10 @@ const usage = `使い方: node scripts/create-issue.ts --project <owner/repo> [-
 --submit は --draft とだけ使い、本文・--tier・--hold などとは同時に指定できません。起票できたら共通番号と題名を表示して
 終了コード0、受付が断ったら理由を表示して1、結果が未確認なら --check の案内を表示して2です。
 
---consultation-provider は相談元のAIです。Codexからはcodex、Claudeからはclaudeを指定します。省略はcodexです。
---provider は実装の実行先です。省略するとcodexです。利用者がClaudeを指示したときだけ claude を指定します。
+--consultation-provider は相談元のAIです。codex、claude、antigravityから指定できます。省略はcodexです。
+--provider は実装の実行先です。省略するとantigravityです。利用者がCodexまたはClaudeを指示したときは codex または claude を指定します。
 --priority は優先度（high: 割り込み、normal: 通常）で、利用者が明示したときに付けます。省略すると自動（監視のAIが判定）です。
-high は docs/scheduling.md『Agent Interrupts』の条件に当てはまるとエージェントが判断したときも付けられます
+high は skills/issue-desk-operations/SKILL.md の「起票する」にある割り込みの条件に当てはまるとエージェントが判断したときも付けられます
 （パイプラインを止めている問題の修正・利用枠や時間の大きな無駄を止める対策・利用者が急ぎと言ったもの・後続の依頼が進まない土台）。
 high には --priority-reason で理由（1〜500文字）を必ず添えます。受付が記録して画面に出します（待っている割り込みの
 件数では断りません）。high 以外や --draft には付けられません。
@@ -175,10 +176,13 @@ async function main() {
     throw Error(
       `新しい依頼（--project）には --tier light|standard|heavy を必ず付けてください。依頼の難しさで判断します（通常は light、難しければ上げる）。\n${usage}`,
     );
-  if (args.project && !args.provider) args.provider = 'codex';
-  if (args.project && !['codex', 'claude'].includes(args.provider))
+  if (args.project && !args.provider) args.provider = 'antigravity';
+  if (
+    args.project &&
+    !['codex', 'claude', 'antigravity'].includes(args.provider)
+  )
     throw Error(
-      `--provider codex|claude を指定してください（省略するとcodex）。\n${usage}`,
+      `--provider codex|claude|antigravity を指定してください（省略するとantigravity）。\n${usage}`,
     );
   if (args.draft && args.provider)
     throw Error(
@@ -186,10 +190,11 @@ async function main() {
     );
   if (
     args.consultationProvider !== undefined &&
-    (args.draft || !['codex', 'claude'].includes(args.consultationProvider))
+    (args.draft ||
+      !['codex', 'claude', 'antigravity'].includes(args.consultationProvider))
   )
     throw Error(
-      '--consultation-provider は新しい相談で codex または claude を指定します。',
+      '--consultation-provider は新しい相談で codex、claude、antigravity のいずれかを指定します。',
     );
   if (checkOnly && args.readEvidenceFile !== undefined)
     throw Error('--read-evidence-file は --check-only と併用できません。');
@@ -312,6 +317,16 @@ async function main() {
       const estimateRevision = args.draft
         ? await showDraftEstimate(call, args.draft, text)
         : undefined;
+      await showFailurePatternHints(
+        call,
+        args.project ??
+          (conn && args.draft
+            ? await draftProject(call, args.draft)
+            : undefined),
+        ['request', 'implementation'],
+        console.error,
+        !!conn,
+      );
       process.exitCode = await consult(
         call,
         {

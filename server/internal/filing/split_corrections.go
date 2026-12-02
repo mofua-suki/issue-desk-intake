@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
@@ -31,7 +32,7 @@ func loadSplitChildren(ctx context.Context, tx *sql.Tx, parent Record, ids []any
 		}
 		var raw string
 		err := tx.QueryRowContext(ctx, bindSQL("SELECT json FROM drafts WHERE id=? FOR UPDATE"), id).Scan(&raw)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fail(409, "保存済みの分割先の相談がありません。子の状態を確認してください。")
 		}
 		if err != nil {

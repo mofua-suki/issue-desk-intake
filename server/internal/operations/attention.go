@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/appsql"
 	"issue-desk-intake/server/internal/deskcleanup"
@@ -17,7 +18,7 @@ import (
 func (s *Service) setting(ctx context.Context, key string) (any, error) {
 	var raw string
 	e := s.DB.QueryRowContext(ctx, bindSQL("SELECT json FROM settings WHERE id=?"), key).Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {

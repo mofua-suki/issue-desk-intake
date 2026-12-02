@@ -15,6 +15,8 @@ import {
 
 const usage =
   '使い方: node scripts/ssh-verify.ts [--host auto|<PC名>] --repo <owner/repo> --cwd <作業ツリー> [--reason <理由>] [--direct-pr <検証対象のコミットSHA>]';
+const remoteTimeout = 5000;
+const remoteTimeoutMessage = `Gitの問い合わせが期限切れになりました（${remoteTimeout}ms）。`;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readJSON = (file: string) =>
   JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
@@ -146,12 +148,19 @@ export function main(
     throw Error('host-ssh.json に操作 verify がありません。');
   const spec = buildSpec(config, flags['--host'], flags['--repo']);
   const cwd = path.resolve(flags['--cwd']);
-  const git = (args) => {
+  const git = (args, timeout?: number) => {
     const result = spawnSync('git', args, {
       cwd,
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
+      timeout,
     });
+    if (
+      result.error &&
+      'code' in result.error &&
+      result.error.code === 'ETIMEDOUT'
+    )
+      throw Error(remoteTimeoutMessage);
     if (result.error || result.status !== 0)
       throw Error(
         result.stderr || result.error?.message || 'Gitの確認に失敗しました。',
@@ -188,7 +197,52 @@ export function main(
     const archive = path.join(work, 'tree.tar.gz');
     const proofFile = path.join(work, 'direct-pr.json');
     if (directHead) {
-      const base = git(['rev-parse', 'refs/remotes/origin/trunk']).trim();
+      const tried: string[] = [];
+      const resolveBase = (ref: string) => {
+        tried.push(ref);
+        try {
+          return git(['rev-parse', '--verify', ref + '^{commit}']).trim();
+        } catch {
+          return '';
+        }
+      };
+      let base = '';
+      try {
+        const ref = git([
+          'symbolic-ref',
+          '-q',
+          'refs/remotes/origin/HEAD',
+        ]).trim();
+        if (ref.startsWith('refs/remotes/origin/')) base = resolveBase(ref);
+        else tried.push(`refs/remotes/origin/HEAD → ${ref}（origin外）`);
+      } catch {
+        tried.push('refs/remotes/origin/HEAD（未設定）');
+      }
+      if (!base) {
+        try {
+          // origin の既存の Git 接続を使い、サーバーの HEAD を尋ねる。
+          const remote = git(
+            ['ls-remote', '--symref', 'origin', 'HEAD'],
+            remoteTimeout,
+          );
+          const match = remote.match(/^ref: (refs\/heads\/[^\s]+)\s+HEAD$/m);
+          if (match)
+            base = resolveBase(
+              'refs/remotes/origin/' + match[1].slice('refs/heads/'.length),
+            );
+          else tried.push('origin HEAD（既定枝を取得できません）');
+        } catch (error) {
+          tried.push(
+            error.message === remoteTimeoutMessage
+              ? `origin HEAD（${remoteTimeoutMessage}）`
+              : 'origin HEAD（既定枝の取得に失敗）',
+          );
+        }
+      }
+      if (!base)
+        throw Error(
+          `直接PRの基点を解決できません: ${tried.join('、')}（参照またはコミットがありません）`,
+        );
       const branch = git(['branch', '--show-current']).trim();
       const commits = git([
         'rev-list',

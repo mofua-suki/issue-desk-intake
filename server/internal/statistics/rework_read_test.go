@@ -18,6 +18,38 @@ import (
 	"time"
 )
 
+func TestReworkExplicitPeriod(t *testing.T) {
+	db, ctx := testPostgres(t)
+	for i, at := range []string{"2026-11-30T13:59:59Z", "2026-11-30T14:00:00Z", "2026-12-01T13:59:59Z", "2026-12-01T14:00:00Z", "2026-12-01T15:00:00Z"} {
+		var id int64
+		if err := db.QueryRowContext(ctx, `INSERT INTO jobs(repo,issue,kind,pr,status,result,filed_at,view) VALUES('owner/period',$1,'followup',10,'merged','{"mergeCommit":"abc"}','2026-11-01','{}') RETURNING id`, i+1).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO job_events(job_id,kind,at,data) VALUES($1,'state',$2,'{"to":"merged"}')`, id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &Service{DB: db}
+	for _, tc := range []struct {
+		from, to, utcFrom, utcTo string
+		count                    int
+	}{
+		{"2026-11-30T23:00", "2026-12-01T23:00", "2026-11-30T14:00:00.000Z", "2026-12-01T14:00:00.000Z", 2},
+		{"2026-11-30", "2026-12-01", "2026-11-29T15:00:00.000Z", "2026-12-01T15:00:00.000Z", 4},
+	} {
+		result, err := svc.ReworkBreakdown(ctx, url.Values{"from": {tc.from}, "to": {tc.to}}, []string{"owner/period"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := fleet.Object(result)
+		breakdown := fleet.Object(out["breakdown"])
+		period := fleet.Object(breakdown["period"])
+		if out["from"] != tc.utcFrom || out["to"] != tc.utcTo || period["from"] != tc.utcFrom || period["to"] != tc.utcTo || fleet.Number(breakdown["merged"]) != float64(tc.count) {
+			t.Fatalf("period %s to %s: %#v", tc.from, tc.to, out)
+		}
+	}
+}
+
 func TestReworkUsesSweepLeaseExpiredEventPostgres(t *testing.T) {
 	db, ctx := testPostgres(t)
 	now := time.Date(2026, 11, 1, 3, 0, 0, 0, time.UTC)

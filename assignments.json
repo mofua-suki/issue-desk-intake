@@ -12,7 +12,7 @@
   "fixedTestRepairRounds": 1,
   "repositories": {
     "mofua-suki/demo-image-rating": {
-      "deployHost": "a9max"
+      "deployHost": "x1-pro1"
     },
     "mofua-suki/demo-image-generator": {
       "deployHost": "a9max"
@@ -265,7 +265,7 @@
       "claudeModel": "haiku"
     },
     "antigravity": {
-      "model": "gemini-3.8-flash-high"
+      "model": "gemini-4-neon-high"
     }
   }
 }

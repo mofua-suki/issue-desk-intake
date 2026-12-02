@@ -33,11 +33,11 @@ Codexの再開時はrolloutを読み、累積使用量の差分を求める。�
 
 ### 保留の解除
 
-時間切れ・中断（診断の種類が `timeout_idle`・`timeout_total`・`canceled_by_server`）で使用量を取れなかった保留だけは、利用者が相談へ新しい返信を送ると解除される。解除しても使用量を0などで補わない。未確定だった呼び出しの印（`unknownCalls`・`pendingCall`）だけを外し、呼び出し回数と使用量の上限の数え方は変えない。解除は `consultationBudget.measurementReleases` に、時刻・発言ID・診断の種類・診断IDを残す。
+時間切れ・中断（診断の種類が `timeout_idle`・`timeout_total`・`canceled_by_server`）と、下記の条件を満たす異常終了（`exit_nonzero`）の保留は、利用者が相談へ新しい返信を送ると解除される。未確定だった呼び出しの印（`unknownCalls`・`pendingCall`）を外し、使用量と呼び出し回数は記録済みの値を保持する。解除は `consultationBudget.measurementReleases` に、時刻・発言ID・診断の種類・診断IDを残す。
 
 - 保留が付かず、完了の記録が無い呼び出し（`pendingCall`。受付の再起動などで途中で中断した呼び出し）だけが残っている相談も、利用者の新しい返信で解除する（記録の `kind` は `interrupted`）。使用量が未確定の呼び出しの件数（`unknownCalls`）だけがある場合は、下書きの診断の記録（`aiDiagnostics`）の最後が `timeout_idle`・`timeout_total` のときだけ解除する（時間切れの後の1回だけの再試行も時間切れで終わった相談。記録の `kind` はその診断の種類）。それ以外は解除せず、停止の文にも返信での再開を出さない。
 - 自動の再試行（stall の再試行など `retry` を付けた送信）では解除しない。解除するのは利用者が書いた返信だけ。停止の文にも、返信で再開できること（1相談3回まで）と再試行では再開しないことを出す。
-- 認証・形式・使用量の保存の失敗など、時間切れ・中断以外の保留は解除しない。
+- `exit_nonzero` の保留は、`failureReason` が空・`unknown`・`input_invalid` のいずれかで、`reason` が `record_failed` 以外、`originalFailure` が `execution`・`error`・空のいずれかの場合だけ解除する。`input_invalid` は、提供元が送信形式を拒否した場合に、受付の送信処理を修正・反映した後で利用者の返信により再開できるように含める。
 - 1つの相談で解除できるのは3回まで（`maxMeasurementReleases`）。超えたら従来どおり止まる。
 
 テスト: `server/internal/consultations/measurement-release_test.go`。

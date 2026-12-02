@@ -49,8 +49,8 @@
                                   'id': { 'type': 'string' },
                                   'project': { 'type': 'string' },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
-                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
+                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                                 },
                               'additionalProperties': true,
                             },
@@ -96,7 +96,7 @@
             {
               'operationId': 'get_api_todos_id',
               'summary': 'TODO詳細',
-              'description': '処理と状態による可否は参照先の実装を正本とする。',
+              'description': 'TODOから同じIDの閲覧可能な相談へ移行済みの場合は409でcode=todo_startedを返す。移行を確認できない同IDの相談との衝突は409でcode=REQUEST_REJECTED。どちらも見つからないIDには404を返す。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -122,7 +122,7 @@
             {
               'operationId': 'post_api_todos_id_save',
               'summary': 'TODOのsave',
-              'description': 'saveは同じ送信IDで照合、revisionが違えば409。トークンは自分のTODOを保存でき、代行許可があれば所有者を問わない。画像は既存のものを引き継ぐ。一時キーもimages省略時は既存を維持。',
+              'description': '同じ送信IDと保存内容（実行先を含む）の再送は保存済みのTODOを返す。同じ送信IDで保存内容が違うか、再送以外でrevisionが違えば409。トークンは自分のTODOを保存でき、代行許可があれば所有者を問わない。画像は既存のものを引き継ぐ。一時キーもimages省略時は既存を維持。',
               'x-issue-desk-delegate': '他の所有者',
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -167,12 +167,12 @@
                                   'text': { 'type': 'string' },
                                   'images': { 'type': 'array', 'items': { 'type': 'string' } },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
                                   'provider':
                                     {
                                       'type': 'string',
-                                      'enum': ['codex', 'claude'],
-                                      'description': '相談を始めるときの実行先。省略時は保存済みの実行先を維持。スクリプトは渡せない（変更は受付画面のTODOタブ）。',
+                                      'enum': ['codex', 'claude', 'antigravity'],
+                                      'description': '相談を始めるときの実装先。省略時とPCトークンでの保存時は保存済みの実装先を維持する。',
                                     },
                                   'check':
                                     {
@@ -213,7 +213,7 @@
             {
               'operationId': 'post_api_todos_id_start',
               'summary': 'TODOのstart',
-              'description': 'TODOを同じIDの下書きへ永続保存して202を返す。重複照合とAIは非同期。同一ID再送は既存の相談を返す。下書きのtopicCheck.stateはpending（照合待ち）、complete（取得範囲の照合完了）、incomplete（上限・時間切れ・失敗）。incompleteは重複なしを意味しない。GET /api/drafts/{id}で確認できる。revisionが違えば409。保管済みの起票先は409 repository_archivedで拒否し、保管状態を照会できない場合は開始を続ける。',
+              'description': 'TODOを同じIDの下書きへ永続保存して202を返す。重複照合とAIは非同期。再送時は同じIDでこのTODOから開始済みの相談を202で返す。同じIDに別の相談があれば409 REQUEST_REJECTED、TODOも相談もなければ404。下書きのtopicCheck.stateはpending（照合待ち）、complete（取得範囲の照合完了）、incomplete（上限・時間切れ・失敗）。incompleteは重複なしを意味しない。GET /api/drafts/{id}で確認できる。revisionが違えば409。保管済みの起票先は409 repository_archivedで拒否する。Giteaに存在しない起票先は409 repository_not_foundで拒否する。404以外の照会失敗は開始を続ける。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -255,9 +255,9 @@
                                 {
                                   'id': { 'type': 'string' },
                                   'revision': { 'type': 'integer' },
-                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                                   'consultationProvider':
-                                    { 'type': 'string', 'enum': ['codex', 'claude'], 'default': 'codex' },
+                                    { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'], 'default': 'codex' },
                                   'tier':
                                     {
                                       'type': 'string',
@@ -506,7 +506,7 @@
             {
               'operationId': 'post_api_comment',
               'summary': 'Issueに返信・再試行・優先度・停止・再開・権限変更の承認',
-              'description': 'async=trueかつaction=replyでは返信を永続化して202（accepted=true・id=送信ID・project・number・status=queued/done/failed）を返す。投稿と実装の再開はバックグラウンドで行い、GET /api/comment?id=<送信ID>でdoneかつresultを確認する。同ID・同本文・同じ送り手の再送は同じ結果を返し、異なる本文や送り手は409。トークンの失効と運用代行を実行前に再確認する。queuedは再起動時と1分周期で再開する。確定した未送信の拒否はfailedとerror/errorCodeから確認する。投稿済みまたは結果不明の失敗はqueuedを維持し、同じ送信IDで照合する。async省略時は旧利用側との互換の同期応答。最終承認（action=approve-final）は画面セッション（同一Origin・CSRF）か運用代行を許したPC別トークンから送る。id（発言ID）、approvalId、head、statement（発言原文）、Issue詳細のpendingFinalApprovals.fingerprintをapprovalFingerprintに指定し、現在の計画・範囲とSHAを照合して記録する。トークンのstatementは利用者のチャットの承認の発言（見せた質問文と記号の回答。issue-desk-issue-control Skillの最終承認手順）で、8文字以上・定型語だけでなく、approvalId（英数字・_・-の続きでない完全な語）とheadの40桁を含まなければ400（別の承認・別のheadへの流用を防ぐ）。トークンはinstructionAt（利用者がチャットで答えた日時）も必須で、欠ける・形式違い・未来・7日より前は400。記録には発言・指示の日時（instructionAt）・via（screen/token）・送信元PC（pc）を残す。同じidの同じ承認・発言・経路の送り直しは、記録後にheadが進んでいても記録を重ねず200（approvalFingerprintは照合しない）。一時キー・代行未許可のトークンは403。トークンはretry/reply/priority/stop/resume/approve-permissions/approve-deletions/approve-final/record-checkだけ。runはトークンで403。削除の承認（action=approve-deletions）: 画面はsha、運用代行トークンはheadとstatement（利用者の発言そのまま）とinstructionAt（指示の日時。必須）を送り、監査記録に指示の日時を残す。対象が保留のdeletionApproval.headと違えば409。権限変更の承認（action=approve-permissions）: 入力はhead（承認する対象の40桁のコミット。Issue詳細のpermissionApproval.head）とstatement（利用者の承認発言。空・8文字未満・「承認します」などの定型語だけは400）。表示はIssue画面の「権限の変更を承認してマージ」で、actionsにapprove_permissionsがあるとき（permissionApprovalで完全な対象を照合できた権限保留）だけ出る。認証は、画面は有効なセッション・同一Origin・CSRF、トークンは運用の代行を許したPC別トークンだけで、instructionAt（指示の日時）が必須（送信元PC名・発言・指示の日時を監査記録に残す）。一時キー・代行未許可のトークンは403で、AuthorizationとX-Desk-Keyなどを混在させても画面の認証へは回らない。headが現在の保留対象と違う・照合不能・権限保留でない状態は409（画面を読み込み直して対象を確認する。入力を変えて送り直せる）。監査コメントの投稿が完了していない記録は503（retryable=same-request。同じidと内容で再送すると続きから投稿し、二重に記録しない）。成功するとジョブを実行待ちに戻し、実装世代・実装回数を増やさず実装AIも起動せず、承認したコミットのまま固定テストと独立レビューから再開する。承認はそのコミットと完全な権限ファイル集合だけに効き、変われば再び保留になる。他の保留理由（削除など）は残る。priority=highはreason必須。同じidで照合。応答のretryable/safeToChangeに従い再送。実際の可否はIssueのactionsで確認。fromBaseはretryだけに指定でき、画像と併用不可。トークンの返信に操作コマンドを入れない。再実装がimplementationRunLimit（既定4回、初回含む）に達したら409で実装の回数の上限（N回）に達しました。原因を確かめてから受付画面で判断してくださいと断り、要対応へ一度だけ記録する。画面セッションの人の再試行は上限を超えて通し、トークン・一時キー・自動は承認なしでは断る。期限付きのimplementation-limit-retry許可を使う場合は、運用代行トークンからimplementationLimitRetry=trueを指定する。実装回数の上限判定に達したfailedのretry（retestを含む）か、DB上heldかつholdReason=review_heldのreplyの修正指示に限り、原因と直し方を含むtextを必要とし、fromBase・autoRetest・画像・overLimitStatementとは併用できない。プロジェクト・許可の期限・取消をジョブ更新と同じトランザクションで確認し、待機中の期限切れも拒否する。1依頼につき許可の更新・再発行をまたいで累計2回までとし、許可ID・許可登録時の利用者発言の引用・text・通過回数をoverLimitApprovalsに記録する。retestと併用でき、上限未満では許可を消費しない。上限を超えて再検証を開始する場合はその再試行で1回を消費する。従来の個別承認overLimitStatementも指定可能で、利用者がチャットで指示した日時instructionAtを必須とし（欠ける・形式違い・未来・7日より前は400、overLimitStatementの無い指定も400）、overLimitApprovalsに記録する。その発言は8文字以上・定型語だけ不可・対象の共通番号かGitea番号を数字列として含む必要がある。同じ発言（NFKC・空白除去・大文字小文字の正規化）は再利用不可。画面・一時キーからの指定、fromBase・autoRetest・画像との併用は400、使用済みや状態違いは409で変更前に断る。上限未満は承認を消費せず記録しない。指示なしの再レビュー・公開再開は通す。累計使用量が未知の場合、運用代行トークンのretryに空白以外のtext（理由）があれば量の未知判定を通し、job_eventsのcontrolのunknownUsageRetryにtext・未知の判定文reason・by・atを保存する。理由なし・一時キー・自動経路は断る。実装回数の上限と既知の量の超過は従来どおり判定する。',
+              'description': 'async=trueかつaction=replyでは返信を永続化して202（accepted=true・id=送信ID・project・number・status=queued/done/failed）を返す。投稿と実装の再開はバックグラウンドで行い、GET /api/comment?id=<送信ID>でdoneかつresultを確認する。同ID・同本文・同じ送り手の再送は同じ結果を返し、異なる本文や送り手は409。トークンの失効と運用代行を実行前に再確認する。queuedは再起動時と1分周期で再開する。確定した未送信の拒否はfailedとerror/errorCodeから確認する。投稿済みまたは結果不明の失敗はqueuedを維持し、同じ送信IDで照合する。async省略時は旧利用側との互換の同期応答。最終承認（action=approve-final）は画面セッション（同一Origin・CSRF）か運用代行を許したPC別トークンから送る。id（発言ID）、approvalId、head、statement（発言原文）、Issue詳細のpendingFinalApprovals.fingerprintをapprovalFingerprintに指定し、現在の計画・範囲とSHAを照合して記録する。トークンのstatementは利用者のチャットの承認の発言（見せた質問文と記号の回答。issue-desk-issue-control Skillの最終承認手順）で、8文字以上・定型語だけでなく、approvalId（英数字・_・-の続きでない完全な語）とheadの40桁を含まなければ400（別の承認・別のheadへの流用を防ぐ）。トークンはinstructionAt（利用者がチャットで答えた日時）も必須で、欠ける・形式違い・未来・7日より前は400。記録には発言・指示の日時（instructionAt）・via（screen/token）・送信元PC（pc）を残す。同じidの同じ承認・発言・経路の送り直しは、記録後にheadが進んでいても記録を重ねず200（approvalFingerprintは照合しない）。一時キー・代行未許可のトークンは403。トークンはretry/reply/priority/stop/resume/approve-permissions/approve-deletions/approve-final/record-checkだけ。runはトークンで403。削除の承認（action=approve-deletions）: 画面はsha、運用代行トークンはheadとstatement（利用者の発言そのまま）とinstructionAt（指示の日時。必須）を送り、監査記録に指示の日時を残す。対象が保留のdeletionApproval.headと違えば409。権限変更の承認（action=approve-permissions）: 入力はhead（承認する対象の40桁のコミット。Issue詳細のpermissionApproval.head）とstatement（利用者の承認発言。空・8文字未満・「承認します」などの定型語だけは400）。表示はIssue画面の「権限の変更を承認してマージ」で、actionsにapprove_permissionsがあるとき（permissionApprovalで完全な対象を照合できた権限保留）だけ出る。認証は、画面は有効なセッション・同一Origin・CSRF、トークンは運用の代行を許したPC別トークンだけで、instructionAt（指示の日時）が必須（送信元PC名・発言・指示の日時を監査記録に残す）。一時キー・代行未許可のトークンは403で、AuthorizationとX-Desk-Keyなどを混在させても画面の認証へは回らない。headが現在の保留対象と違う・照合不能・権限保留でない状態は409（画面を読み込み直して対象を確認する。入力を変えて送り直せる）。監査コメントの投稿が完了していない記録は503（retryable=same-request。同じidと内容で再送すると続きから投稿し、二重に記録しない）。成功するとジョブを実行待ちに戻し、実装世代・実装回数を増やさず実装AIも起動せず、承認したコミットのまま固定テストと独立レビューから再開する。承認はそのコミットと完全な権限ファイル集合だけに効き、変われば再び保留になる。他の保留理由（削除など）は残る。priority=highはreason必須。同じidで照合。応答のretryable/safeToChangeに従い再送。実際の可否はIssueのactionsで確認。fromBaseはretryだけに指定でき、画像と併用不可。トークンの返信に操作コマンドを入れない。再実装がimplementationRunLimit（既定4回、初回含む）に達したら409で実装の回数の上限（N回）に達しました。原因を確かめてから受付画面で判断してくださいと断り、要対応へ一度だけ記録する。画面セッションの人の再試行は上限を超えて通し、トークン・一時キー・自動は承認なしでは断る。期限付きのimplementation-limit-retry許可を使う場合は、運用代行トークンからimplementationLimitRetry=trueを指定する。実装回数または既知の使用量の上限を超えたfailedのretry・reply（retestを含む）、使用量上限で止まったheldのretry・reply、またはDB上heldかつholdReason=review_heldのreplyの修正指示に使え、原因と直し方を含むtextを必要とし、fromBase・autoRetest・画像・overLimitStatementとは併用できない。プロジェクト・許可の期限・取消をジョブ更新と同じトランザクションで確認し、待機中の期限切れも拒否する。1依頼につき許可の更新・再発行をまたいで累計2回までとし、許可ID・許可登録時の利用者発言の引用・text・通過回数をoverLimitApprovalsに記録し、使用量超過時はkind（usageまたはrun_and_usage）・usageLimit・usageReasonも記録する。retestと併用でき、上限未満では許可を消費しない。上限を超えて再検証を開始する場合はその再試行で1回を消費する。従来の個別承認overLimitStatementも指定可能で、利用者がチャットで指示した日時instructionAtを必須とし（欠ける・形式違い・未来・7日より前は400、overLimitStatementの無い指定も400）、overLimitApprovalsに記録する。その発言は8文字以上・定型語だけ不可・対象の共通番号かGitea番号を数字列として含む必要がある。同じ発言（NFKC・空白除去・大文字小文字の正規化）は再利用不可。画面・一時キーからの指定、fromBase・autoRetest・画像との併用は400、使用済みや状態違いは409で変更前に断る。上限未満は承認を消費せず記録しない。指示なしの再レビュー・公開再開は通す。累計使用量が未知の場合、運用代行トークンのretryに空白以外のtext（理由）があれば量の未知判定を通し、job_eventsのcontrolのunknownUsageRetryにtext・未知の判定文reason・by・atを保存する。理由なし・一時キー・自動経路は断る。実装回数と既知の使用量の超過を判定する。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -819,7 +819,7 @@
             {
               'operationId': 'post_api_hosts_host_hostd_command',
               'summary': 'hostdへ指示(install・rollback・pin・follow)を発行する',
-              'description': '受付と同じPC上のスクリプトも、有効な許可(hostd-repairの<PC名>:retry-failed-image)がある場合だけinstallを発行できる(許可が無い・install以外は403)。installは同じ版の失敗の記録を消し、hostdが次の周期で再試行できるようにする。受付画面の利用者と運用の代行を許したPC別トークンだけ(hostd専用トークン・一時キー・許していないPC別トークンは発行できない)。本文は{id(32桁小文字16進),kind,tag?,ttlSeconds?(60〜86400、既定3600)}。install・pinのtagは発行履歴に登録済みの版(sha12と任意の-python)だけで、未登録・形違いは400で保存しない。rollbackのtagはprevious(既定)かlast-good、followにtagは付けない。1台につき有効な未実行の指示は1件で、別のidは409。同じidの同じ内容は冪等(created=false)、内容が違えば409。PCの行が無ければ404。保存はhosts.hostd_healthのcommands項目(issue-desk-worker/docs/client-hostd-commands.md)。',
+              'description': '受付と同じPC上のスクリプトも、有効な許可(hostd-repairの<PC名>:retry-failed-image)がある場合だけinstallを発行できる(許可が無い・install以外は403)。installは同じ版の失敗の記録を消し、hostdが次の周期で再試行できるようにする。受付画面の利用者と運用の代行を許したPC別トークンだけ(hostd専用トークン・一時キー・許していないPC別トークンは発行できない)。本文は{id(32桁小文字16進),kind,tag?,ttlSeconds?(60〜86400、既定3600)}。install・pinのtagは発行履歴に登録済みの版(sha12と任意の-python)だけで、未登録・形違いは400で保存しない。rollbackのtagはprevious(既定)かlast-good、followにtagは付けない。1台につき有効な未実行の指示は1件で、別のidは409。同じidの同じ内容は冪等(created=false)、内容が違えば409。PCの行が無ければ404。保存はhosts.hostd_healthのcommands項目。',
               'x-issue-desk-delegate': true,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'pcToken': [] }],
               'responses':

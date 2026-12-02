@@ -47,6 +47,16 @@ var diagnosticLabels = map[string]string{
 	"execution":          "実行の失敗",
 }
 
+// startupFailureLabels は標準エラーから抽出した固定の原因分類の表示名。
+var startupFailureLabels = map[string]string{
+	"arguments":     "Codexの起動引数が不正",
+	"configuration": "Codexの設定の読み込みまたは初期化に失敗",
+	"stdin":         "Codexが標準入力を読み取れなかった",
+	"schema":        "Codexが回答スキーマを読み込めなかった",
+	"runtime":       "Codexの実行環境の準備に失敗",
+	"session":       "Codexの会話を開始または再開できなかった",
+}
+
 // holdReasons は保留の理由（reason）の表示名。
 var holdReasons = map[string]string{
 	"record_failed": "使用量の記録を保存できなかった",
@@ -72,6 +82,9 @@ func holdDetail(hold Record) string {
 			detail += "・診断ID " + id
 		}
 		detail += "）。"
+	}
+	if cause := startupFailureLabels[fleet.Text(diagnostic["startupFailure"])]; cause != "" {
+		detail += "起動時の診断: " + cause + "。"
 	}
 	if reason := holdReasons[fleet.Text(hold["reason"])]; reason != "" {
 		detail += "確定できない理由: " + reason + "。"

@@ -62,8 +62,19 @@ func TestPinnedContractArtifacts(t *testing.T) {
 	}
 	var spec struct {
 		Paths map[string]json.RawMessage `json:"paths"`
+		Desk  struct {
+			Defaults struct {
+				Limits struct {
+					ChatText     int `json:"chatText"`
+					Conversation int `json:"conversation"`
+				} `json:"limits"`
+			} `json:"defaults"`
+		} `json:"x-issue-desk-contract"`
 	}
 	read("openapi.json", &spec)
+	if spec.Desk.Defaults.Limits.ChatText != ChatTextLimit || spec.Desk.Defaults.Limits.Conversation != ConversationLimit {
+		t.Fatalf("consultation limits disagree with OpenAPI: %+v", spec.Desk.Defaults.Limits)
+	}
 	for _, required := range []string{"/api/v1/jobs/next", "/api/v1/jobs/{id}/lease", "/api/session", "/api/issues"} {
 		if _, ok := spec.Paths[required]; !ok {
 			t.Errorf("missing route contract: %s", required)

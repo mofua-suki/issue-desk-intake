@@ -2,7 +2,7 @@
 chat_sources() {
  git -C "$1" sparse-checkout set --no-cone --stdin <<'PATTERNS' || return 1
 /chat-deploy.json
-/chat-instructions.md
+/deploy/versions.json
 /skills/
 /scripts/
 !/scripts/verify.sh
@@ -10,6 +10,7 @@ chat_sources() {
 /shared/src/
 /deploy/clients/remote-control/
 /deploy/nas/update-skills.sh
+/deploy/nas/update-skills-record.sh
 /deploy/nas/update-skills-instructions.sh
 /deploy/nas/update-remote-control.sh
 /deploy/nas/update-remote-control-guard.sh

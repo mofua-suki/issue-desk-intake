@@ -263,11 +263,7 @@ func (s *Service) checkCloseAllowed(ctx context.Context, repo string, n int64, p
 	if e != nil {
 		return nil, e
 	}
-	config, e := s.configuration()
-	if e != nil {
-		return nil, e
-	}
-	if detail["host"] != fleet.Text(config["workerId"]) && !p.Delegated && detail["state"] != "closed" {
+	if (fleet.Text(detail["host"]) == "" || fleet.Text(detail["host"]) != p.Name) && !p.Delegated && detail["state"] != "closed" {
 		return nil, fail(403, "別のPCの依頼を閉じるには運用代行の許可が必要です。")
 	}
 	if reason := s.closeBlocker(ctx, detail); reason != "" && detail["state"] != "closed" {

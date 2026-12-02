@@ -415,7 +415,7 @@
     "/api/ssh-tickets/{id}/issue": {
       "post": {
         "operationId": "sshTicketsIssue",
-        "description": "signer.token と同名のPC別トークン専用。現在のhost登録と操作を確認し、command操作では保存済みcommandの妥当性も確認する。方針承認は発券時にも読み取り専用登録が必要。承認記録あり・承認からTTL未満・未発券だけ発券。期限切れはexpired。承認の無い申請は発券しない。",
+        "description": "signer.token と同名のPC別トークン専用。現在のhost登録と操作を確認し、command操作では保存済みcommandの妥当性も確認する。方針承認は発券時にも読み取り専用登録が必要。付与による承認は発券時にも対象に一致する有効なhost-ssh付与が必要。承認記録あり・承認からTTL未満・未発券だけ発券。期限切れはexpired。承認の無い申請は発券しない。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -479,7 +479,7 @@
             "description": "申請が見つからない。"
           },
           "409": {
-            "description": "承認記録なし、再発券、期限切れ、現在の方針で対象を許可していない。"
+            "description": "承認記録なし、再発券、期限切れ、現在の方針で対象を許可していない、または承認の根拠となる付与が無効・不一致。"
           },
           "503": {
             "description": "方針が無い・不正、共有DBが使えない。"
@@ -659,7 +659,7 @@
       },
       "post": {
         "operationId": "permissionGrantsRegister",
-        "description": "利用者の発言を根拠に許可の付与を登録する。evidence（引用1〜2000文字・登録の7日以内の発言時刻）が必須。期限は ttlSeconds 60〜86400（既定3600）、恒久（permanent）は nas-claude-rule だけ。同じidの同じ内容は200で冪等、違えば409。有効な付与は10件まで、同じ種類と対象は1件。",
+        "description": "利用者の発言を根拠に許可の付与を登録する。evidence（引用1〜2000文字・登録の7日以内の発言時刻）が必須。implementation-limit-retry で有効な委任の記録（evidence.delegationId、種別一致・対象一致・未取消・委任のstatedAt以降）を参謀のPC別トークン（運用の代行は不要）か運用の代行を許したPC別トークンが添えたときだけ7日の制限を省く（未来の発言時刻は不可、画面・一時キーはdelegationId指定不可で400）。期限は ttlSeconds 60〜86400（既定3600）、恒久（permanent）は nas-claude-rule だけ。同じidの同じ内容は200で冪等（ただしdelegationId付きで委任が取消済みなら409）、違えば409。有効な付与は10件まで、同じ種類と対象は1件。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -706,16 +706,16 @@
             }
           },
           "400": {
-            "description": "根拠なし・形違い、一覧外の種類や対象、未知の項目、範囲外のTTL、許さない恒久。何も保存しない。"
+            "description": "根拠なし・形違い、一覧外の種類や対象、未知の項目、範囲外のTTL、許さない恒久、対象外の種別や画面・一時キーからの delegationId 指定。何も保存しない。"
           },
           "401": {
             "description": "未認証。"
           },
           "403": {
-            "description": "運用の代行を許していないPC別トークン、CSRFまたはOrigin不正。"
+            "description": "運用の代行を許していないPC別トークン（delegationIdなしの参謀トークンを含む）、CSRFまたはOrigin不正。"
           },
           "409": {
-            "description": "同じidで内容が違う、有効な付与が10件、同じ種類と対象が有効。"
+            "description": "同じidで内容が違う、委任の記録が無効（存在しない・取消済み・種別または対象不一致・許可の発言時刻が委任の発言時刻より前。同じidの再送でも取消済みなら409）、有効な付与が10件、同じ種類と対象が有効。"
           },
           "503": {
             "description": "共有DBが使えない。"
@@ -876,6 +876,216 @@
           },
           "409": {
             "description": "取り消し済み・期限切れ、または対象が現在の方針で許可されていない。"
+          },
+          "503": {
+            "description": "共有DBが使えない。"
+          }
+        }
+      }
+    },
+    "/api/strategist-delegations": {
+      "get": {
+        "operationId": "strategistDelegationsList",
+        "description": "参謀の委任の記録の一覧。status=active（既定。取り消し済みを除く）かallで絞り込む。projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。画面・一時キー・hostd・代行なしの他のPC別トークンは403。",
+        "x-issue-desk-delegate": true,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "all"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "委任の記録の一覧。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "delegations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StrategistDelegation"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "絞り込みの指定不正。"
+          },
+          "401": {
+            "description": "未認証。"
+          },
+          "403": {
+            "description": "参謀以外の代行なしPC別トークン、画面、一時キー、hostd。"
+          },
+          "503": {
+            "description": "共有DBが使えない。"
+          }
+        }
+      },
+      "post": {
+        "operationId": "strategistDelegationsRegister",
+        "description": "利用者の発言を根拠に撤回できる恒久の委任の記録を登録する。kindは implementation-limit-retry のみ、projectsは [\"*\"] または owner/repo の配列、evidence（引用1〜2000文字・未来でない発言時刻。古さの制限なし）が必須。同じidの同じ内容は200で冪等、違えば409、新規は201で監査（admin_audit）に残す。認証は参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。",
+        "x-issue-desk-delegate": true,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategistDelegationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "同じidで同じ内容の再送。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategistDelegation"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "登録した委任の記録。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategistDelegation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力不正、未知の項目、未来の発言時刻。"
+          },
+          "401": {
+            "description": "未認証。"
+          },
+          "403": {
+            "description": "参謀以外の代行なしPC別トークン、画面、一時キー、hostd。"
+          },
+          "409": {
+            "description": "同じidで内容が違う委任の記録が既にある。"
+          },
+          "503": {
+            "description": "共有DBが使えない。"
+          }
+        }
+      }
+    },
+    "/api/strategist-delegations/{id}": {
+      "get": {
+        "operationId": "strategistDelegationsDetail",
+        "description": "参謀の委任の記録1件（取り消し済みも読める。statusで区別）。認証は参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。",
+        "x-issue-desk-delegate": true,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "委任の記録。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategistDelegation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未認証。"
+          },
+          "403": {
+            "description": "参謀以外の代行なしPC別トークン、画面、一時キー、hostd。"
+          },
+          "404": {
+            "description": "見つからない。"
+          },
+          "503": {
+            "description": "共有DBが使えない。"
+          }
+        }
+      }
+    },
+    "/api/strategist-delegations/{id}/revoke": {
+      "post": {
+        "operationId": "strategistDelegationsRevoke",
+        "description": "参謀の委任の記録を取り消す。同じトランザクションで、その委任を根拠にした有効な許可の付与（permission_grants）も取り消す。取り消し済みは変えず200（冪等）。変えたときは監査（admin_audit）に委任IDと連鎖で取り消した許可IDを残す。認証は参謀のPC別トークン（運用の代行は不要）と運用の代行を許したPC別トークンだけ。",
+        "x-issue-desk-delegate": true,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "取り消し後の委任の記録。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrategistDelegation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未認証。"
+          },
+          "403": {
+            "description": "参謀以外の代行なしPC別トークン、画面、一時キー、hostd。"
+          },
+          "404": {
+            "description": "見つからない。"
           },
           "503": {
             "description": "共有DBが使えない。"
@@ -1210,7 +1420,7 @@
       "get": {
         "operationId": "get_api_v1_settings",
         "summary": "運用設定の版と値を読む",
-        "description": "sinceが現在の版なら{version,unchanged:true}。違えば{version,settings}（期限内の設定）。server/internal/fleet/settings.go の Settings を参照。",
+        "description": "sinceが現在の版なら{version,unchanged:true}。違えば{version,settings}（期限内の設定。受付の内部状態である依頼の追跡の記録 issue-tracking:*・incident-deadline・job-recovery・incident-causes は含めず、版にも数えない）。server/internal/fleet/settings.go の Settings を参照。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -2250,6 +2460,13 @@
                               ]
                             }
                           },
+                          "intakeHoldVersion": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "実行先ごとの保留を区別するWorkerの対応版（2）。未報告はnull（従来どおり全理由をホスト全体保留として扱う）。"
+                          },
                           "repositories": {
                             "type": [
                               "array",
@@ -2693,6 +2910,7 @@
                                         "codex_unavailable",
                                         "environment_hold",
                                         "usage_limit",
+                                        "auth_unavailable",
                                         "color_standby",
                                         "scan_not_ready"
                                       ]
@@ -2942,7 +3160,7 @@
       "post": {
         "operationId": "post_api_v1_notices",
         "summary": "変化または運用の合図を送る",
-        "description": "desk-checkout-lockはPC別トークン（運用代行不要）の観測報告。observedAtはUTC観測時刻（受付の60秒後以内）、blockedSinceはロックのmtime（observedAt以前）または不在時null。余分な項目・形違いは400。同じPCの最新観測だけを保存し、過去の報告は無視、同時刻の別状態は409。ops_watchに停止件数1・最終観測時の保持秒数・終了確認と退避後のホスト復旧手順を出し、新しい不在報告だけで消す。応答は{kind:desk-checkout-lock}。ロックの解除や権限の変更は行わない。boot-checkはPC別トークン（運用代行不要）でNASの起動後の点検の失敗を送る。signatureは16進8〜64桁、itemsは1〜30件（各対象名は英数字・_・.・@・:・-の1〜80文字）。同じPC・種類boot-check・小文字化したsignatureは同じIDを返して重ねない。余分な項目・形違い・改行・範囲外は400、保存上限1000件は409で保存しない。保存失敗時は既存行を変えない。ops-watch-noticesに保存し要対応にops_watchとして出す。rc-updateはPC別トークンで送れ、PCごとに最後の1件だけを残し、報告の途絶・無効は要対応に出す。stage-watchのevent=start・heartbeat・result・verifiedは固定形式の運用記録。idは送信ID、operationIdは運用ID（UUID）。同じPC・送信ID・本文は再送しても同じ確認応答{id,operationId}を返す。記録が無ければ同じIDで作成する。別内容・保持PC・対象変更は409、設定外repo・未来60秒超・固定形式違反は400。この段階では受信・保存・再送照合までを提供し、期限・heartbeatの周期照合と対処・画面表示は後続で接続する。結果・終了コード0・通知送達から成功確認を補わない。verifiedはprocess以外の実観測でlastSuccessAt=atが必要。観測経路はイベントごとの事実で運用の識別情報に含めず、processで開始した同じ運用IDへissue-statusまたはentry-healthのverifiedを記録できる。同じ送信IDの観測経路変更は409。 stage-watch（段取りの終了コード・出力の枚数・遅れの異常）もPC別トークン（運用代行不要）で送れ、同じPC・名前・種類・開始時刻は同じIDで重ねず、運用の見張りのお知らせに出す（余分な項目・形違いは400、1000件上限は409）。remote-controlはPC別トークン（運用代行不要）で送れ、同じPC・signatureは同じIDで重ねない。余分な項目・改行は400。通常の合図はissuesを重複除去。ops-watchだけ運用代行の許可が必要。同じIDの別内容は409。ops-watchは任意のcause（200文字以内）とtargets（対象Issueの{repo,number}、最大50件）を受け、同じcauseの確認待ちの通知があれば新しい行を作らずtargetsを合併して既存のIDを返す。format-versionはPC別トークンで送れ、同じrepo・tool・固定版（並べ替え済み）・導入版のお知らせが残っている間は重ねない。本文は版の値だけを厳密に検査し受付が文面を組み立てる。app-healthはPC別トークンで送れ、受付の設定にあるrepoの健康の報告（固定の分類・回数・報告側の時刻・周期）だけを受ける。固定項目以外・範囲外・設定に無いrepo・改行は400で状態を変えず、同じat・categoryの再送は数えない。同じ異常の分類が2回続くか報告が周期の3倍途絶えるとPushで知らせる。相談・Issueは自動起票せず、通知の既処理状態を保持して重ねない（詳細はissue-desk-worker/docs/app-health.md）。",
+        "description": "desk-checkout-lockはPC別トークン（運用代行不要）の観測報告。observedAtはUTC観測時刻（受付の60秒後以内）、blockedSinceはロックのmtime（observedAt以前）または不在時null。余分な項目・形違いは400。同じPCの最新観測だけを保存し、過去の報告は無視、同時刻の別状態は409。ops_watchに停止件数1・最終観測時の保持秒数・終了確認と退避後のホスト復旧手順を出し、新しい不在報告だけで消す。応答は{kind:desk-checkout-lock}。ロックの解除や権限の変更は行わない。boot-checkはPC別トークン（運用代行不要）でNASの起動後の点検の失敗を送る。signatureは16進8〜64桁、itemsは1〜30件（各対象名は英数字・_・.・@・:・-の1〜80文字）。同じPC・種類boot-check・小文字化したsignatureは同じIDを返して重ねない。余分な項目・形違い・改行・範囲外は400、保存上限1000件は409で保存しない。保存失敗時は既存行を変えない。ops-watch-noticesに保存し要対応にops_watchとして出す。rc-updateはPC別トークンで送れ、PCごとに最後の1件だけを残し、報告の途絶・無効は要対応に出す。stage-watchのevent=start・heartbeat・result・verifiedは固定形式の運用記録。idは送信ID、operationIdは運用ID（UUID）。同じPC・送信ID・本文は再送しても同じ確認応答{id,operationId}を返す。記録が無ければ同じIDで作成する。別内容・保持PC・対象変更は409、設定外repo・未来60秒超・固定形式違反は400。この段階では受信・保存・再送照合までを提供し、期限・heartbeatの周期照合と対処・画面表示は後続で接続する。結果・終了コード0・通知送達から成功確認を補わない。verifiedはprocess以外の実観測でlastSuccessAt=atが必要。観測経路はイベントごとの事実で運用の識別情報に含めず、processで開始した同じ運用IDへissue-statusまたはentry-healthのverifiedを記録できる。同じ送信IDの観測経路変更は409。 stage-watch（段取りの終了コード・出力の枚数・遅れの異常）もPC別トークン（運用代行不要）で送れ、同じPC・名前・種類・開始時刻は同じIDで重ねず、運用の見張りのお知らせに出す（余分な項目・形違いは400、1000件上限は409）。remote-controlはPC別トークン（運用代行不要）で送れ、同じPC・signatureは同じIDで重ねない。余分な項目・改行は400。通常の合図はissuesを重複除去。ops-watchだけ運用代行の許可が必要。同じIDの別内容は409。ops-watchは任意のcause（200文字以内）とtargets（対象Issueの{repo,number}、最大50件）を受け、同じcauseの確認待ちの通知があれば新しい行を作らずtargetsを合併して既存のIDを返す。format-versionはPC別トークンで送れ、同じrepo・tool・固定版（並べ替え済み）・導入版のお知らせが残っている間は重ねない。本文は版の値だけを厳密に検査し受付が文面を組み立てる。app-healthはPC別トークンで送れ、受付の設定にあるrepoの健康の報告（固定の分類・回数・報告側の時刻・周期）だけを受ける。固定項目以外・範囲外・設定に無いrepo・改行は400で状態を変えず、同じat・categoryの再送は数えない。同じ異常の分類が2回続くか報告が周期の3倍途絶えるとPushで知らせる。相談・Issueは自動起票せず、通知の既処理状態を保持して重ねない。",
         "x-issue-desk-delegate": "kind=ops-watch",
         "security": [
           {
@@ -3545,7 +3763,7 @@
       "get": {
         "operationId": "get_api_v1_hosts_host_desired_image",
         "summary": "望むclientイメージを読む",
-        "description": "自分のPCだけ。desiredはflavorごとにhost別releaseを優先し、次にglobal releaseを選ぶDB行またはnull。配布元は既存のdesired.host（対象PCまたは*）で分かり、hosts表示のimage.desired.source（hostまたはglobal）に対応する。host別releaseにはglobal rolloutの保留・失敗を適用しない。globalは保存済みcanary判定に従い、検証PC以外はpreviousで保留し、passedで解禁、failedではpreviousを返す。判定の更新は定期保守処理で行い、この読取では更新しない。commandは受付が発行した未実行の版の指示({id,kind,tag,issuedAt,expiresAt,by}。有効期限切れは渡さずnull)、pinは固定中の印({tag,id,since,by}。固定中のPCは望む版へ追従しない)で、どちらもなければnull(issue-desk-worker/docs/client-hostd-commands.md)。kindは現在版から望む版までの最強分類align/soon/lazy。currentRevisionは導入済みsha40またはtag（任意）。deploy-nextのjobは{id,repo,commit}またはnull、未報告のrunningを再返却。image-resultのtagはsha12と任意の接尾辞、digestはsha256:64桁。失敗タグは成功の再報告で解除しない。",
+        "description": "自分のPCだけ。desiredはflavorごとにhost別releaseを優先し、次にglobal releaseを選ぶDB行またはnull。配布元は既存のdesired.host（対象PCまたは*）で分かり、hosts表示のimage.desired.source（hostまたはglobal）に対応する。host別releaseにはglobal rolloutの保留・失敗を適用しない。globalは保存済みcanary判定に従い、検証PC以外はpreviousで保留し、passedで解禁、failedではpreviousを返す。判定の更新は定期保守処理で行い、この読取では更新しない。commandは受付が発行した未実行の版の指示({id,kind,tag,issuedAt,expiresAt,by}。有効期限切れは渡さずnull)、pinは固定中の印({tag,id,since,by}。固定中のPCは望む版へ追従しない)で、どちらもなければnull。kindは現在版から望む版までの最強分類align/soon/lazy。currentRevisionは導入済みsha40またはtag（任意）。deploy-nextのjobは{id,repo,commit}またはnull、未報告のrunningを再返却。image-resultのtagはsha12と任意の接尾辞、digestはsha256:64桁。失敗タグは成功の再報告で解除しない。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -3822,7 +4040,7 @@
       "post": {
         "operationId": "post_api_v1_hosts_host_hostd_health",
         "summary": "hostdの周期・指示の結果を送る",
-        "description": "自分のPCだけ。専用idh_認証（他PCは403、無効・失効は401）。cycleだけ、またはcommandResultだけを送る。commandResultは受付が発行した版の指示(desired-imageのcommand)の結果(id・ok・固定の理由語reason・時刻atの4項目だけ)で、未実行の指示のidに対応するものだけを受け付けて指示を完了にし、同じidの同じ内容は冪等、違う内容や未発行のidは400。okのpinは固定の印を置き、okのfollowは外す。他の項目は消さない(issue-desk-worker/docs/client-hostd-commands.md)。未知項目・reportedAt指定は400。同一UPDATEで原子的に保存。行がなければsaved=false。保存・再読込失敗は内部例外を含まない503。",
+        "description": "自分のPCだけ。専用idh_認証（他PCは403、無効・失効は401）。cycleだけ、またはcommandResultだけを送る。commandResultは受付が発行した版の指示(desired-imageのcommand)の結果(id・ok・固定の理由語reason・時刻atの4項目だけ)で、未実行の指示のidに対応するものだけを受け付けて指示を完了にし、同じidの同じ内容は冪等、違う内容や未発行のidは400。okのpinは固定の印を置き、okのfollowは外す。他の項目は消さない。未知項目・reportedAt指定は400。同一UPDATEで原子的に保存。行がなければsaved=false。保存・再読込失敗は内部例外を含まない503。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -5129,7 +5347,7 @@
       "put": {
         "operationId": "put_api_v1_hosts_host",
         "summary": "自分のheartbeatを送る",
-        "description": "hostは送り手と同じ。全項目省略可。busy/readyの既定false、他はnull。loadはcpuPercent/freeMemoryMB/freeDiskMB/gpuPercent/usedVramMB/freeVramMB/loadAverage1mの0以上の有限数と、logicalCpuCountの1以上の安全な整数。欠測は項目省略、全欠測はnull。旧6項目のみ・load省略・nullも受け付ける。不正値・未知キーは400で保存しない。MBは1024²バイト。capabilities 4096文字、checks 16384文字のJSON。capabilities.workerTokenKindは実際に読み込んだアカウントのdedicated判定によるworker/legacy。分類不明の旧版は省略し、トークン値・パス・ログイン名は追加送信しない。cliVersionsは{cli,current,expected,at}配列。",
+        "description": "hostは送り手と同じ。全項目省略可。busy/readyの既定false、他はnull。loadはcpuPercent/freeMemoryMB/freeDiskMB/gpuPercent/usedVramMB/freeVramMB/loadAverage1mの0以上の有限数と、logicalCpuCountの1以上の安全な整数。欠測は項目省略、全欠測はnull。旧6項目のみ・load省略・nullも受け付ける。不正値・未知キーは400で保存しない。MBは1024²バイト。capabilities 4096文字、checks 16384文字のJSON。capabilities.workerTokenKindは実際に読み込んだアカウントのdedicated判定によるworker/legacy。分類不明の旧版は省略し、トークン値・パス・ログイン名は追加送信しない。capabilities.intakeHoldVersionが2の新鮮なheartbeatでは、intakeHold.reasonsのうちusage_limit・auth_unavailable（codex/claude/antigravity）を実行先別の保留として扱い、それ以外と旧Workerはホスト全体の保留として扱う。cliVersionsはcodex・claude・antigravityの{cli,current,expected,at}配列。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -5349,6 +5567,35 @@
                                   ]
                                 }
                               }
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "kind",
+                                "since",
+                                "detail",
+                                "provider"
+                              ],
+                              "properties": {
+                                "kind": {
+                                  "const": "auth_unavailable"
+                                },
+                                "since": {
+                                  "type": "string",
+                                  "format": "date-time",
+                                  "maxLength": 40
+                                },
+                                "detail": {
+                                  "type": "string",
+                                  "maxLength": 200
+                                },
+                                "provider": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 50
+                                }
+                              }
                             }
                           ]
                         }
@@ -5494,7 +5741,7 @@
           }
         ],
         "summary": "仕事を1件受け取る",
-        "description": "hostは送り手と同じ。lease={epoch,expiresAt}。停止印・ready・依存・範囲・PCの枠を受付が判定。unknown_host・drain・not_readyの後でdispatch.loadLimitとdispatch.leaseMinutesによる過負荷を判定し、新規配布を見送る（内部結果job=null・reason=load、HTTP応答は本文なしの204）。判定は/api/hostsのoverloadedと共通。非超過標本などで回復後は次の配布要求から通常判定へ戻り、既存ジョブは変更しない。x-issue-desk-contractが受付の版と違えば409 CONTRACT_MISMATCH（ヘッダーの欠落では断らない）。実行中のlease・報告は継続。",
+        "description": "hostは送り手と同じ。lease={epoch,expiresAt}。保存済みの実装先がある仕事はheartbeatのcapabilities.providersに含まれるPCへ配布する。providers省略は旧Worker互換として許可し、空配列・不正な値・不一致は見送る。providerDisable.antigravityが有効な間はantigravityの仕事を見送る（dispatch_skipのreasonはprovider）。実装先が未設定の仕事は従来どおり配布する。停止印・ready・依存・範囲・PCの枠を受付が判定。unknown_host・drain・not_readyの後でdispatch.loadLimitとdispatch.leaseMinutesによる過負荷を判定し、新規配布を見送る（内部結果job=null・reason=load、HTTP応答は本文なしの204）。判定は/api/hostsのoverloadedと共通。非超過標本などで回復後は次の配布要求から通常判定へ戻り、既存ジョブは変更しない。x-issue-desk-contractが受付の版と違えば409 CONTRACT_MISMATCH（ヘッダーの欠落では断らない）。実行中のlease・報告は継続。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -5942,6 +6189,11 @@
                   },
                   "headSha": {
                     "type": "string"
+                  },
+                  "diffOwnHead": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$",
+                    "description": "取り込みだけのマージを読み替えた後のhead。同じ報告に値のあるdiffFingerprintとheadShaが必要。指紋の束縛にownHeadとして保存する。"
                   },
                   "diffFingerprint": {
                     "type": [
@@ -6993,7 +7245,7 @@
       "post": {
         "operationId": "post_api_v1_requests",
         "summary": "監視へのPR作成・マージ・クローズ依頼",
-        "description": "同じIDの同じ依頼は200、新規は201、別内容は409。pr_createはbranch/title/body、またはbranchなしのtitle/body/patch/base/patchSha256。パッチはUTF-8で200,000 bytes以内、空・NUL・GIT binary patch不可。baseは40桁SHA、patchSha256はUTF-8のSHA256一致が必要（不備400）。repositoriesがある構成で許可外のパッチ依頼は403、未設定は従来どおり受理。pr_createのapproval・instructionAtは事前承認（PR番号が決まる前の利用者の承認）で、merge_manualのapprovalRequestにその作成依頼のIDを指定すると、受付が照合して承認をマージ依頼へ写す。approvalDelegatedは送り手の値を捨て、運用代行を許したトークンの承認（pr_create・merge_manual）にだけ受付が付ける。pr_close は受付が閉じられなかったPRを監視へ依頼する（payload: number=PR番号、issue=閉じたIssue番号）。native_test は実装担当がそのrepoのnativeTestHostにだけ依頼する。payloadはhost・head・base・treeの4項目（各SHAは40桁）。test-onlyのPCは実装/PR操作を引き取れず、自分のtestRepositoriesにある自分宛てのnative_testだけを引き取る。full_test は受付内部だけが登録し、ホームの監視が空の payload でmainの全テストを実行する。",
+        "description": "同じIDの同じ依頼は200、新規は201、別内容は409。pr_createはbranch/title/body、またはbranchなしのtitle/body/patch/base/patchSha256。パッチはUTF-8で200,000 bytes以内、空・NUL・GIT binary patch不可。baseは40桁SHA、patchSha256はUTF-8のSHA256一致が必要（不備400）。repositoriesがある構成で許可外のパッチ依頼は403、未設定は従来どおり受理。pr_createのapproval・instructionAtは事前承認（PR番号が決まる前の利用者の承認）で、merge_manualのapprovalRequestにその作成依頼のIDを指定すると、受付が照合して承認をマージ依頼へ写す。approvalDelegatedは送り手の値を捨て、運用代行を許したトークンの承認（pr_create・merge_manual）にだけ受付が付ける。pr_close は監視へPRのクローズを依頼する。payloadのnumberは必須の正の安全整数、issueは省略可能で指定時は閉じたIssueの正の安全整数（null不可）。issue省略時の例は {\"number\": 123}。対象は同一リポジトリの未マージの空でないchat/枝のPR。依頼IDでGET /api/v1/requests/{id}を読み、doneとresult.statusを確認する。closedはクローズ完了、already_closedは既にクローズ済み、refused/failedは拒否・失敗であり、queued/claimedは未完了。native_test は実装担当がそのrepoのnativeTestHostにだけ依頼する。payloadはhost・head・base・treeの4項目（各SHAは40桁）。test-onlyのPCは実装/PR操作を引き取れず、自分のtestRepositoriesにある自分宛てのnative_testだけを引き取る。full_test は受付内部だけが登録し、ホームの監視が空の payload でmainの全テストを実行する。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -7182,17 +7434,18 @@
                         "properties": {
                           "number": {
                             "type": "integer",
-                            "minimum": 1
+                            "minimum": 1,
+                            "maximum": 9007199254740991
                           },
                           "issue": {
                             "type": "integer",
-                            "minimum": 1
+                            "minimum": 1,
+                            "maximum": 9007199254740991
                           }
                         },
                         "additionalProperties": false,
                         "required": [
-                          "number",
-                          "issue"
+                          "number"
                         ]
                       }
                     ]
@@ -7355,7 +7608,7 @@
       "post": {
         "operationId": "post_api_v1_requests_id_result",
         "summary": "監視への依頼をresult",
-        "description": "native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/skipped/refused/failed。",
+        "description": "native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/already_closed/skipped/refused/failed。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -7427,6 +7680,9 @@
                         "enum": [
                           "created",
                           "merged",
+                          "closed",
+                          "already_closed",
+                          "skipped",
                           "refused",
                           "failed",
                           "passed",
@@ -7455,7 +7711,7 @@
       "post": {
         "operationId": "post_api_v1_requests_id_release",
         "summary": "監視への依頼をrelease",
-        "description": "native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/skipped/refused/failed。",
+        "description": "native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/already_closed/skipped/refused/failed。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -7518,7 +7774,7 @@
       "post": {
         "operationId": "post_api_v1_requests_id_cancel",
         "summary": "監視への依頼をcancel",
-        "description": "native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/skipped/refused/failed。",
+        "description": "native_testの結果はstatus=passed/failed/unrunnable/interrupted、head・base・tree（依頼と一致する40桁SHA）、message（3000文字以内）が必須。送り手と対象PC以外の参照・操作、担当変更後の結果、確定済み結果の変更は拒否する。担当変更後も引取済み要求のreleaseと未引取要求のcancelは可能。result/releaseは引き取った監視だけ。cancelは送り手がqueuedだけ取消。result.statusはpr_createならcreated/refused/failed、merge_manualならmerged/refused/failed、full_testならpassed/failed/unrunnable/interrupted、pr_closeならclosed/already_closed/skipped/refused/failed。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -7582,7 +7838,7 @@
       "post": {
         "operationId": "post_api_issues",
         "summary": "受付AIの相談を始め起票を依頼",
-        "description": "調査専用Issueと自動監視由来の新規起票は禁止。保存済みの該当相談も再開・確定を拒否し、読取時はfilingRefusalに理由を返す。履歴は削除しない。不正なdespitePendingは永続受領前に400で拒否し、受領記録・下書き・AIを作らない。認証・対象権限・最低限の入力検査後、本文・送り手・指定値・再開状態を既存SQLiteへ永続保存して202を返す。保存失敗は成功にしない。外部照合と受付AIは応答後に既存の送り手/プロジェクト単位の直列化で開始する。providerはcodex/claudeを明示する。receiptIdとrequestIdは入力idと同じで、従来の応答idも予定の下書きIDを保つ。draftIdは初回発言の保存前はnull、保存後は下書きID。同じ送り手・同じID・同じ本文と指定値の再送は同じ受領。別内容へのID流用は409で外部処理を開始しない。他所有者の対応は公開しない。GET /api/drafts/{id}で受付IDを読むと、receiptStateでaccepted/processing/waiting/completed/rejected/failed/unknownを区別できる。受付済みは起票成功ではない。受領後のpending_similar_draft等はGETのerror/errorCodeに理由と既存相談への案内を保存する。この拒否では受付AIを呼ばず下書きも作らない。despitePendingによる別依頼の開始は新しい送信IDで一致するdraftと理由を指定する。候補は所有者別に見える範囲のduplicateHintsへ渡し、候補があっても一律に409で拒否せず、題名だけで停止しない。notDuplicateは照合の省略ではなく互換記録用。保存済み受領は起動時復旧で初回発言を照合して再開し、通常回答・hold確定・投稿結果不明の既存保証を保つ。",
+        "description": "調査専用Issueと自動監視由来の新規起票は禁止。保存済みの該当相談も再開・確定を拒否し、読取時はfilingRefusalに理由を返す。履歴は削除しない。不正なdespitePendingは永続受領前に400で拒否し、受領記録・下書き・AIを作らない。認証・対象権限・最低限の入力検査後、本文・送り手・指定値・再開状態を既存SQLiteへ永続保存して202を返す。保存失敗は成功にしない。外部照合と受付AIは応答後に既存の送り手/プロジェクト単位の直列化で開始する。providerはcodex/claude/antigravityを指定できる。receiptIdとrequestIdは入力idと同じで、従来の応答idも予定の下書きIDを保つ。draftIdは初回発言の保存前はnull、保存後は下書きID。同じ送り手・同じID・同じ本文と指定値の再送は同じ受領。別内容へのID流用は409で外部処理を開始しない。他所有者の対応は公開しない。GET /api/drafts/{id}で受付IDを読むと、receiptStateでaccepted/processing/waiting/completed/rejected/failed/unknownを区別できる。受付済みは起票成功ではない。受領後のpending_similar_draft等はGETのerror/errorCodeに理由と既存相談への案内を保存する。この拒否では受付AIを呼ばず下書きも作らない。despitePendingによる別依頼の開始は新しい送信IDで一致するdraftと理由を指定する。候補は所有者別に見える範囲のduplicateHintsへ渡し、候補があっても一律に409で拒否せず、題名だけで停止しない。notDuplicateは照合の省略ではなく互換記録用。保存済み受領は起動時復旧で初回発言を照合して再開し、通常回答・hold確定・投稿結果不明の既存保証を保つ。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -7656,7 +7912,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex",
                     "description": "相談元のAI。実装のproviderとは独立して保存する。"
@@ -7665,7 +7922,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ]
                   },
                   "text": {
@@ -7829,7 +8087,7 @@
       "get": {
         "operationId": "get_api_issues",
         "summary": "Issue一覧",
-        "description": "server/internal/issueapi/read.go の row が作る行。画面のみ後続案を確認、トークン/一時キーは読取。保留・失敗・停止ジョブは未了承認をpendingFinalApprovals（id・headSha・scope・reason・fingerprint・target・operation・condition）、計画の読取不能をfinalApprovalsUnavailableとして返す。具体的な質問、実装回数・使用量の上限判断、削除・権限ファイルの承認待ちと現在のレビューのuserJudgmentsはrequiresUser=trueを返す。質問の記録が欠けた保留は未確認と表示し、自動操作を拒否する。判断根拠や自動再開条件のない保留は停止中に分類する。詳細のsummary表示でも保持する。これらは表示用であり操作の認可には使わない。配列では欠けた行を示せないため、候補のリポジトリを1つでも読めなければ一覧全体を503にし、理由に読めなかったリポジトリを書く（読めた候補だけの一覧はGET /api/issues/searchのunreadProjects・incompleteで取る）。scope=activeは画面の対応中の範囲（GET /api/list?tabs=activeと同じ絞り込み）のIssueだけを返す。開いたIssueはすべて残す。閉じたIssueは、表示状態がrunning・publishing・scope_waiting・releasing・deployingのもの、継続待ちのもの、受入条件の確認が未了のもの、同じ範囲に残る相談（引き継ぎと分割の子を除く）が起票結果・調査Issueとして記録したものとその相談から起票したもの、処理中のクローズ依頼の対象だけを残す。残した行の内容は全件と同じ。省略時は全件を返し、active以外の値は400。scope=activeでも候補のリポジトリを1つでも読めなければ503。",
+        "description": "server/internal/issueapi/read.go の row が作る行。ジョブのある行はgenerationに現在の世代を返し、ジョブがなければ省略する。画面のみ後続案を確認、トークン/一時キーは読取。保留・失敗・停止ジョブは未了承認をpendingFinalApprovals（id・headSha・scope・reason・fingerprint・target・operation・condition）、計画の読取不能をfinalApprovalsUnavailableとして返す。具体的な質問、実装回数・使用量の上限判断、削除・権限ファイルの承認待ちと現在のレビューのuserJudgmentsはrequiresUser=trueを返す。質問の記録が欠けた保留は未確認と表示し、自動操作を拒否する。判断根拠や自動再開条件のない保留は停止中に分類する。詳細のsummary表示でも保持する。これらは表示用であり操作の認可には使わない。配列では欠けた行を示せないため、候補のリポジトリを1つでも読めなければ一覧全体を503にし、理由に読めなかったリポジトリを書く（読めた候補だけの一覧はGET /api/issues/searchのunreadProjects・incompleteで取る）。scope=activeは画面の対応中の範囲（GET /api/list?tabs=activeと同じ絞り込み）のIssueだけを返す。開いたIssueはすべて残す。閉じたIssueは、表示状態がrunning・publishing・scope_waiting・releasing・deployingのもの、継続待ちのもの、受入条件の確認が未了のもの、同じ範囲に残る相談（引き継ぎと分割の子を除く）が起票結果・調査Issueとして記録したものとその相談から起票したもの、処理中のクローズ依頼の対象だけを残す。残した行の内容は全件と同じ。省略時は全件を返し、active以外の値は400。scope=activeでも候補のリポジトリを1つでも読めなければ503。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -8559,7 +8817,7 @@
       "post": {
         "operationId": "post_api_drafts",
         "summary": "画面の相談を作成",
-        "description": "保管済みの起票先は409 repository_archivedで拒否する。保管状態を照会できないときは作成を続ける。",
+        "description": "保管済みの起票先は409 repository_archivedで拒否する。Giteaに存在しない起票先は409 repository_not_foundで拒否する。404以外の照会失敗は作成を続ける。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -8629,7 +8887,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex",
                     "description": "相談元のAI。実装のproviderとは独立して保存する。"
@@ -8839,7 +9098,7 @@
       "post": {
         "operationId": "post_api_drafts_id_chat",
         "summary": "相談のchat",
-        "description": "外部照合が必要な画面/一時キーの初回発言は、検査後に本文・送り手・指定値・再開状態を永続受領してから202を返す。受付IDは別に発行し、idは従来の下書きID、requestIdは送信id（未指定ならmessageId）、draftIdはこの発言保存前はnull。保存失敗時は成功を返さない。同じ送信IDの別内容・指定値は409（code=send_id_conflict）。受付IDもGET /api/drafts/{id}で読める。受領後に既存処理へ渡し、後続回答・retryは従来の同期保存を保つ。相談の呼び出し上限で停止中（consultationBudget.stopped）は返信・retry・同じ送信IDの再送とも409で断り、発言を追加しない。利用者が受付画面の要対応から続行を選ぶか、チャットでの利用者の承認の発言を添えて運用代行のトークンで続行を送る（POST /api/attention/consultation-budget/{draftId}/continue）。chatは同じid/messageIdで照合。通常のトークンは自分の相談だけ。他人のchatは運用代行が必要。finishは運用代行を許したトークンだけ。トークンでは編集・priorityは403。proxy-undoは運用代行を許したトークンが利用者の承認の発言（statement）と指示の日時（instructionAt）を添えたときだけ受け付け、proxyUndosに発言・日時・経路・送信元PCを記録する。状態の可否はactionsで確かめる。受付画面・一時キーの経路では、利用者の発言がまだ無い下書きへの最初の発言（retryでない）に限り、受付AIを呼ぶ前に同じプロジェクトの開いている依頼・相談中の下書き・TODOを比較する。停止候補と弱い手がかりをduplicateHintsとして相談の文脈へ渡し、候補があっても409で拒否せず、発言と受付AIのターンを開始する。運用の代行を許していない場合は所有者別に見える範囲の候補だけを渡す。notDuplicateは候補確認を省略せず、互換記録用として理由を同じ下書きへ記録する（前後の空白を除き1〜500文字。空白だけ・500文字超・文字列以外は400）。2件目以降の発言・retry・トークン接続のchatでは候補確認をしない。 expectedRevisionは任意の0以上の安全整数。不正値は400。新しい回答の保存時に現在のrevisionと異なれば409で会話・質問の再読を求める。同一id/messageId・本文・画像の再送は版照合より先に照合し重複保存しない。retryは版照合しない。省略した旧クライアントは従来どおり受理する。",
+        "description": "外部照合が必要な画面/一時キーの初回発言は、検査後に本文・送り手・指定値・再開状態を永続受領してから202を返す。受付IDは別に発行し、idは従来の下書きID、requestIdは送信id（未指定ならmessageId）、draftIdはこの発言保存前はnull。保存失敗時は成功を返さない。同じ送信IDの別内容・指定値は409（code=send_id_conflict）。受付IDもGET /api/drafts/{id}で読める。受領後に既存処理へ渡し、後続回答・retryは従来の同期保存を保つ。相談の呼び出し上限で停止中（consultationBudget.stopped）は返信・retry・同じ送信IDの再送とも409で断り、発言を追加しない。利用者が受付画面の要対応から続行を選ぶか、チャットでの利用者の承認の発言を添えて運用代行のトークンで続行を送る（POST /api/attention/consultation-budget/{draftId}/continue）。chatは同じid/messageIdで照合。通常のトークンは自分の相談だけ。他人のchatは運用代行が必要。finishは運用代行を許したトークンだけ。トークンでは編集・priorityは403。proxy-undoは運用代行を許したトークンが利用者の承認の発言（statement）と指示の日時（instructionAt）を添えたときだけ受け付け、proxyUndosに発言・日時・経路・送信元PCを記録する。状態の可否はactionsで確かめる。受付画面・一時キーの経路では、利用者の発言がまだ無い下書きへの最初の発言（retryでない）に限り、受付AIを呼ぶ前に同じプロジェクトの開いている依頼・相談中の下書き・TODOを比較する。停止候補と弱い手がかりをduplicateHintsとして相談の文脈へ渡し、候補があっても409で拒否せず、発言と受付AIのターンを開始する。運用の代行を許していない場合は所有者別に見える範囲の候補だけを渡す。notDuplicateは候補確認を省略せず、互換記録用として理由を同じ下書きへ記録する（前後の空白を除き1〜500文字。空白だけ・500文字超・文字列以外は400）。2件目以降の発言・retry・トークン接続のchatでは候補確認をしない。 expectedRevisionは任意の0以上の安全整数。不正値は400。新しい回答の保存時に現在のrevisionと異なれば409で会話・質問の再読を求める。同一id/messageId・本文・画像・readEvidenceの再送は版照合より先に照合し重複保存しない。readEvidenceは通常返信に指定でき、同じプロジェクトの固定版との照合後に配信する。retryへの指定は400。retryは版照合しない。省略した旧クライアントは従来どおり受理する。",
         "x-issue-desk-delegate": "他の所有者",
         "security": [
           {
@@ -8935,6 +9194,93 @@
                     "minimum": 0,
                     "maximum": 9007199254740991,
                     "description": "回答時に読んだ会話・質問の版。画面からの組の変更または除外例外への了承では必須。"
+                  },
+                  "readEvidence": {
+                    "type": "object",
+                    "description": "起票側が読んだ範囲と出典付き事実。JSON全体は65536 bytes以下。再送時は同じ値が必要。",
+                    "required": [
+                      "version",
+                      "documents",
+                      "facts"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "enum": [
+                          1
+                        ]
+                      },
+                      "documents": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "project",
+                            "path",
+                            "revision",
+                            "start",
+                            "end",
+                            "text"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "project": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "path": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "revision": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{40}$"
+                            },
+                            "start": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "end": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        }
+                      },
+                      "facts": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "statement",
+                            "documents"
+                          ],
+                          "properties": {
+                            "statement": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "documents": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
                   },
                   "retry": {
                     "type": "boolean"
@@ -9045,7 +9391,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex",
                     "description": "相談元のAI。実装のproviderとは独立して保存する。"
@@ -9459,7 +9806,7 @@
         ],
         "responses": {
           "200": {
-            "description": "recordsはdraft・project・title（空ならnull）・operation（discard/todo）・at・createdAt・via（screen/key/token/intake/unknown）・tokenName・reason・parentを持つ。usedはrows（その下書きの操作時刻以前の受付使用量行数）・weighted（usageWeightsによる既知の合計、既知が無ければnull）・missing（重み付きの量が不明の行数）。使用量DBが読めなくても200で各usedはnull、応答全体のreasonに秘密を伏せた理由を返す。正常時の応答全体のreasonはnull。",
+            "description": "recordsはdraft・project・title（空ならnull）・operation（discard/todo）・at・createdAt・via（screen/key/token/intake/unknown）・tokenName・reason・parentを持つ。parentは分割子の親相談IDで、記録がない場合はnull。usedはrows（その下書きの操作時刻以前の受付使用量行数）・weighted（usageWeightsによる既知の合計、既知が無ければnull）・missing（重み付きの量が不明の行数）。使用量DBが読めなくても200で各usedはnull、応答全体のreasonに秘密を伏せた理由を返す。正常時の応答全体のreasonはnull。",
             "content": {
               "application/json": {
                 "schema": {
@@ -9991,7 +10338,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex"
                   },
@@ -9999,7 +10347,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ]
                   }
                 },
@@ -10120,7 +10469,7 @@
       "get": {
         "operationId": "get_api_todos_id",
         "summary": "TODO詳細",
-        "description": "処理と状態による可否は参照先の実装を正本とする。",
+        "description": "TODOから同じIDの閲覧可能な相談へ移行済みの場合は409でcode=todo_startedを返す。移行を確認できない同IDの相談との衝突は409でcode=REQUEST_REJECTED。どちらも見つからないIDには404を返す。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -10179,7 +10528,7 @@
       "post": {
         "operationId": "post_api_todos_id_save",
         "summary": "TODOのsave",
-        "description": "saveは同じ送信IDで照合、revisionが違えば409。トークンは自分のTODOを保存でき、代行許可があれば所有者を問わない。画像は既存のものを引き継ぐ。一時キーもimages省略時は既存を維持。",
+        "description": "同じ送信IDと保存内容（実行先を含む）の再送は保存済みのTODOを返す。同じ送信IDで保存内容が違うか、再送以外でrevisionが違えば409。トークンは自分のTODOを保存でき、代行許可があれば所有者を問わない。画像は既存のものを引き継ぐ。一時キーもimages省略時は既存を維持。",
         "x-issue-desk-delegate": "他の所有者",
         "security": [
           {
@@ -10268,7 +10617,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex"
                   },
@@ -10276,9 +10626,10 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
-                    "description": "相談を始めるときの実行先。省略時は保存済みの実行先を維持。スクリプトは渡せない（変更は受付画面のTODOタブ）。"
+                    "description": "相談を始めるときの実装先。省略時とPCトークンでの保存時は保存済みの実装先を維持する。"
                   },
                   "check": {
                     "type": [
@@ -10332,7 +10683,7 @@
       "post": {
         "operationId": "post_api_todos_id_start",
         "summary": "TODOのstart",
-        "description": "TODOを同じIDの下書きへ永続保存して202を返す。重複照合とAIは非同期。同一ID再送は既存の相談を返す。下書きのtopicCheck.stateはpending（照合待ち）、complete（取得範囲の照合完了）、incomplete（上限・時間切れ・失敗）。incompleteは重複なしを意味しない。GET /api/drafts/{id}で確認できる。revisionが違えば409。保管済みの起票先は409 repository_archivedで拒否し、保管状態を照会できない場合は開始を続ける。",
+        "description": "TODOを同じIDの下書きへ永続保存して202を返す。重複照合とAIは非同期。再送時は同じIDでこのTODOから開始済みの相談を202で返す。同じIDに別の相談があれば409 REQUEST_REJECTED、TODOも相談もなければ404。下書きのtopicCheck.stateはpending（照合待ち）、complete（取得範囲の照合完了）、incomplete（上限・時間切れ・失敗）。incompleteは重複なしを意味しない。GET /api/drafts/{id}で確認できる。revisionが違えば409。保管済みの起票先は409 repository_archivedで拒否する。Giteaに存在しない起票先は409 repository_not_foundで拒否する。404以外の照会失敗は開始を続ける。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -10412,14 +10763,16 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ]
                   },
                   "consultationProvider": {
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex"
                   },
@@ -10993,7 +11346,7 @@
       "post": {
         "operationId": "post_api_comment",
         "summary": "Issueに返信・再試行・優先度・停止・再開・権限変更の承認",
-        "description": "async=trueかつaction=replyでは返信を永続化して202（accepted=true・id=送信ID・project・number・status=queued/done/failed）を返す。投稿と実装の再開はバックグラウンドで行い、GET /api/comment?id=<送信ID>でdoneかつresultを確認する。同ID・同本文・同じ送り手の再送は同じ結果を返し、異なる本文や送り手は409。トークンの失効と運用代行を実行前に再確認する。queuedは再起動時と1分周期で再開する。確定した未送信の拒否はfailedとerror/errorCodeから確認する。投稿済みまたは結果不明の失敗はqueuedを維持し、同じ送信IDで照合する。async省略時は旧利用側との互換の同期応答。最終承認（action=approve-final）は画面セッション（同一Origin・CSRF）か運用代行を許したPC別トークンから送る。id（発言ID）、approvalId、head、statement（発言原文）、Issue詳細のpendingFinalApprovals.fingerprintをapprovalFingerprintに指定し、現在の計画・範囲とSHAを照合して記録する。トークンのstatementは利用者のチャットの承認の発言（見せた質問文と記号の回答。issue-desk-issue-control Skillの最終承認手順）で、8文字以上・定型語だけでなく、approvalId（英数字・_・-の続きでない完全な語）とheadの40桁を含まなければ400（別の承認・別のheadへの流用を防ぐ）。トークンはinstructionAt（利用者がチャットで答えた日時）も必須で、欠ける・形式違い・未来・7日より前は400。記録には発言・指示の日時（instructionAt）・via（screen/token）・送信元PC（pc）を残す。同じidの同じ承認・発言・経路の送り直しは、記録後にheadが進んでいても記録を重ねず200（approvalFingerprintは照合しない）。一時キー・代行未許可のトークンは403。トークンはretry/reply/priority/stop/resume/approve-permissions/approve-deletions/approve-final/record-checkだけ。runはトークンで403。削除の承認（action=approve-deletions）: 画面はsha、運用代行トークンはheadとstatement（利用者の発言そのまま）とinstructionAt（指示の日時。必須）を送り、監査記録に指示の日時を残す。対象が保留のdeletionApproval.headと違えば409。権限変更の承認（action=approve-permissions）: 入力はhead（承認する対象の40桁のコミット。Issue詳細のpermissionApproval.head）とstatement（利用者の承認発言。空・8文字未満・「承認します」などの定型語だけは400）。表示はIssue画面の「権限の変更を承認してマージ」で、actionsにapprove_permissionsがあるとき（permissionApprovalで完全な対象を照合できた権限保留）だけ出る。認証は、画面は有効なセッション・同一Origin・CSRF、トークンは運用の代行を許したPC別トークンだけで、instructionAt（指示の日時）が必須（送信元PC名・発言・指示の日時を監査記録に残す）。一時キー・代行未許可のトークンは403で、AuthorizationとX-Desk-Keyなどを混在させても画面の認証へは回らない。headが現在の保留対象と違う・照合不能・権限保留でない状態は409（画面を読み込み直して対象を確認する。入力を変えて送り直せる）。監査コメントの投稿が完了していない記録は503（retryable=same-request。同じidと内容で再送すると続きから投稿し、二重に記録しない）。成功するとジョブを実行待ちに戻し、実装世代・実装回数を増やさず実装AIも起動せず、承認したコミットのまま固定テストと独立レビューから再開する。承認はそのコミットと完全な権限ファイル集合だけに効き、変われば再び保留になる。他の保留理由（削除など）は残る。priority=highはreason必須。同じidで照合。応答のretryable/safeToChangeに従い再送。実際の可否はIssueのactionsで確認。fromBaseはretryだけに指定でき、画像と併用不可。トークンの返信に操作コマンドを入れない。再実装がimplementationRunLimit（既定4回、初回含む）に達したら409で実装の回数の上限（N回）に達しました。原因を確かめてから受付画面で判断してくださいと断り、要対応へ一度だけ記録する。画面セッションの人の再試行は上限を超えて通し、トークン・一時キー・自動は承認なしでは断る。期限付きのimplementation-limit-retry許可を使う場合は、運用代行トークンからimplementationLimitRetry=trueを指定する。実装回数の上限判定に達したfailedのretry（retestを含む）か、DB上heldかつholdReason=review_heldのreplyの修正指示に限り、原因と直し方を含むtextを必要とし、fromBase・autoRetest・画像・overLimitStatementとは併用できない。プロジェクト・許可の期限・取消をジョブ更新と同じトランザクションで確認し、待機中の期限切れも拒否する。1依頼につき許可の更新・再発行をまたいで累計2回までとし、許可ID・許可登録時の利用者発言の引用・text・通過回数をoverLimitApprovalsに記録する。retestと併用でき、上限未満では許可を消費しない。上限を超えて再検証を開始する場合はその再試行で1回を消費する。従来の個別承認overLimitStatementも指定可能で、利用者がチャットで指示した日時instructionAtを必須とし（欠ける・形式違い・未来・7日より前は400、overLimitStatementの無い指定も400）、overLimitApprovalsに記録する。その発言は8文字以上・定型語だけ不可・対象の共通番号かGitea番号を数字列として含む必要がある。同じ発言（NFKC・空白除去・大文字小文字の正規化）は再利用不可。画面・一時キーからの指定、fromBase・autoRetest・画像との併用は400、使用済みや状態違いは409で変更前に断る。上限未満は承認を消費せず記録しない。指示なしの再レビュー・公開再開は通す。累計使用量が未知の場合、運用代行トークンのretryに空白以外のtext（理由）があれば量の未知判定を通し、job_eventsのcontrolのunknownUsageRetryにtext・未知の判定文reason・by・atを保存する。理由なし・一時キー・自動経路は断る。実装回数の上限と既知の量の超過は従来どおり判定する。",
+        "description": "async=trueかつaction=replyでは返信を永続化して202（accepted=true・id=送信ID・project・number・status=queued/done/failed）を返す。投稿と実装の再開はバックグラウンドで行い、GET /api/comment?id=<送信ID>でdoneかつresultを確認する。同ID・同本文・同じ送り手の再送は同じ結果を返し、異なる本文や送り手は409。トークンの失効と運用代行を実行前に再確認する。queuedは再起動時と1分周期で再開する。確定した未送信の拒否はfailedとerror/errorCodeから確認する。投稿済みまたは結果不明の失敗はqueuedを維持し、同じ送信IDで照合する。async省略時は旧利用側との互換の同期応答。最終承認（action=approve-final）は画面セッション（同一Origin・CSRF）か運用代行を許したPC別トークンから送る。id（発言ID）、approvalId、head、statement（発言原文）、Issue詳細のpendingFinalApprovals.fingerprintをapprovalFingerprintに指定し、現在の計画・範囲とSHAを照合して記録する。トークンのstatementは利用者のチャットの承認の発言（見せた質問文と記号の回答。issue-desk-issue-control Skillの最終承認手順）で、8文字以上・定型語だけでなく、approvalId（英数字・_・-の続きでない完全な語）とheadの40桁を含まなければ400（別の承認・別のheadへの流用を防ぐ）。トークンはinstructionAt（利用者がチャットで答えた日時）も必須で、欠ける・形式違い・未来・7日より前は400。記録には発言・指示の日時（instructionAt）・via（screen/token）・送信元PC（pc）を残す。同じidの同じ承認・発言・経路の送り直しは、記録後にheadが進んでいても記録を重ねず200（approvalFingerprintは照合しない）。一時キー・代行未許可のトークンは403。トークンはretry/reply/priority/stop/resume/approve-permissions/approve-deletions/approve-final/record-checkだけ。runはトークンで403。削除の承認（action=approve-deletions）: 画面はsha、運用代行トークンはheadとstatement（利用者の発言そのまま）とinstructionAt（指示の日時。必須）を送り、監査記録に指示の日時を残す。対象が保留のdeletionApproval.headと違えば409。権限変更の承認（action=approve-permissions）: 入力はhead（承認する対象の40桁のコミット。Issue詳細のpermissionApproval.head）とstatement（利用者の承認発言。空・8文字未満・「承認します」などの定型語だけは400）。表示はIssue画面の「権限の変更を承認してマージ」で、actionsにapprove_permissionsがあるとき（permissionApprovalで完全な対象を照合できた権限保留）だけ出る。認証は、画面は有効なセッション・同一Origin・CSRF、トークンは運用の代行を許したPC別トークンだけで、instructionAt（指示の日時）が必須（送信元PC名・発言・指示の日時を監査記録に残す）。一時キー・代行未許可のトークンは403で、AuthorizationとX-Desk-Keyなどを混在させても画面の認証へは回らない。headが現在の保留対象と違う・照合不能・権限保留でない状態は409（画面を読み込み直して対象を確認する。入力を変えて送り直せる）。監査コメントの投稿が完了していない記録は503（retryable=same-request。同じidと内容で再送すると続きから投稿し、二重に記録しない）。成功するとジョブを実行待ちに戻し、実装世代・実装回数を増やさず実装AIも起動せず、承認したコミットのまま固定テストと独立レビューから再開する。承認はそのコミットと完全な権限ファイル集合だけに効き、変われば再び保留になる。他の保留理由（削除など）は残る。priority=highはreason必須。同じidで照合。応答のretryable/safeToChangeに従い再送。実際の可否はIssueのactionsで確認。fromBaseはretryだけに指定でき、画像と併用不可。トークンの返信に操作コマンドを入れない。再実装がimplementationRunLimit（既定4回、初回含む）に達したら409で実装の回数の上限（N回）に達しました。原因を確かめてから受付画面で判断してくださいと断り、要対応へ一度だけ記録する。画面セッションの人の再試行は上限を超えて通し、トークン・一時キー・自動は承認なしでは断る。期限付きのimplementation-limit-retry許可を使う場合は、運用代行トークンからimplementationLimitRetry=trueを指定する。実装回数または既知の使用量の上限を超えたfailedのretry・reply（retestを含む）、使用量上限で止まったheldのretry・reply、またはDB上heldかつholdReason=review_heldのreplyの修正指示に使え、原因と直し方を含むtextを必要とし、fromBase・autoRetest・画像・overLimitStatementとは併用できない。プロジェクト・許可の期限・取消をジョブ更新と同じトランザクションで確認し、待機中の期限切れも拒否する。1依頼につき許可の更新・再発行をまたいで累計2回までとし、許可ID・許可登録時の利用者発言の引用・text・通過回数をoverLimitApprovalsに記録し、使用量超過時はkind（usageまたはrun_and_usage）・usageLimit・usageReasonも記録する。retestと併用でき、上限未満では許可を消費しない。上限を超えて再検証を開始する場合はその再試行で1回を消費する。従来の個別承認overLimitStatementも指定可能で、利用者がチャットで指示した日時instructionAtを必須とし（欠ける・形式違い・未来・7日より前は400、overLimitStatementの無い指定も400）、overLimitApprovalsに記録する。その発言は8文字以上・定型語だけ不可・対象の共通番号かGitea番号を数字列として含む必要がある。同じ発言（NFKC・空白除去・大文字小文字の正規化）は再利用不可。画面・一時キーからの指定、fromBase・autoRetest・画像との併用は400、使用済みや状態違いは409で変更前に断る。上限未満は承認を消費せず記録しない。指示なしの再レビュー・公開再開は通す。累計使用量が未知の場合、運用代行トークンのretryに空白以外のtext（理由）があれば量の未知判定を通し、job_eventsのcontrolのunknownUsageRetryにtext・未知の判定文reason・by・atを保存する。理由なし・一時キー・自動経路は断る。実装回数と既知の使用量の超過を判定する。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -11565,7 +11918,7 @@
       "post": {
         "operationId": "post_api_hosts_host_hostd_command",
         "summary": "hostdへ指示(install・rollback・pin・follow)を発行する",
-        "description": "受付と同じPC上のスクリプトも、有効な許可(hostd-repairの<PC名>:retry-failed-image)がある場合だけinstallを発行できる(許可が無い・install以外は403)。installは同じ版の失敗の記録を消し、hostdが次の周期で再試行できるようにする。受付画面の利用者と運用の代行を許したPC別トークンだけ(hostd専用トークン・一時キー・許していないPC別トークンは発行できない)。本文は{id(32桁小文字16進),kind,tag?,ttlSeconds?(60〜86400、既定3600)}。install・pinのtagは発行履歴に登録済みの版(sha12と任意の-python)だけで、未登録・形違いは400で保存しない。rollbackのtagはprevious(既定)かlast-good、followにtagは付けない。1台につき有効な未実行の指示は1件で、別のidは409。同じidの同じ内容は冪等(created=false)、内容が違えば409。PCの行が無ければ404。保存はhosts.hostd_healthのcommands項目(issue-desk-worker/docs/client-hostd-commands.md)。",
+        "description": "受付と同じPC上のスクリプトも、有効な許可(hostd-repairの<PC名>:retry-failed-image)がある場合だけinstallを発行できる(許可が無い・install以外は403)。installは同じ版の失敗の記録を消し、hostdが次の周期で再試行できるようにする。受付画面の利用者と運用の代行を許したPC別トークンだけ(hostd専用トークン・一時キー・許していないPC別トークンは発行できない)。本文は{id(32桁小文字16進),kind,tag?,ttlSeconds?(60〜86400、既定3600)}。install・pinのtagは発行履歴に登録済みの版(sha12と任意の-python)だけで、未登録・形違いは400で保存しない。rollbackのtagはprevious(既定)かlast-good、followにtagは付けない。1台につき有効な未実行の指示は1件で、別のidは409。同じidの同じ内容は冪等(created=false)、内容が違えば409。PCの行が無ければ404。保存はhosts.hostd_healthのcommands項目。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -11751,7 +12104,7 @@
       "post": {
         "operationId": "continue_consultation_budget",
         "summary": "停止した相談の上限を足して続行する",
-        "description": "Screen+CSRF, or a delegated PC token with statement (the chat approval by the user naming this consultation; issue-desk-issue-control Skillの相談続行手順). Local key and non-delegated PC:403; delegated PC without a meaningful statement or a valid instructionAt:400. The continuation records via (screen/chat), pc, statement and instructionAt. actions.continue_budget: stopped draft, idle, no child handoff; persist +20 calls/+3000000 weighted, resume. Stopped chat/retry refused. Successful operationId replay: before state check, current draft, no addition. Refetch on failure. See issue-desk-worker/docs/intake-input-budget.md#continuing-by-the-user-and-stats.",
+        "description": "Screen+CSRF, or a delegated PC token with statement (the chat approval by the user naming this consultation; issue-desk-issue-control Skillの相談続行手順). Local key and non-delegated PC:403; delegated PC without a meaningful statement or a valid instructionAt:400. The continuation records via (screen/chat), pc, statement and instructionAt. actions.continue_budget: stopped draft, idle, no child handoff; persist +20 calls/+3000000 weighted, resume. Stopped chat/retry refused. Successful operationId replay: before state check, current draft, no addition. Refetch on failure.",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -11907,7 +12260,7 @@
       "post": {
         "operationId": "post_api_provider_disables_step",
         "summary": "実行先の期限付き無効を設定",
-        "description": "User instruction only; codex/claude. Default24h/max7d. Both disabled or unready alternative:400; save failure:503.",
+        "description": "User instruction only; codex/claude/antigravity. Default24h/max7d. Both codex and claude disabled or unready alternative:400; save failure:503.",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -11976,7 +12329,8 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "antigravity"
               ]
             }
           },
@@ -12017,7 +12371,7 @@
       "post": {
         "operationId": "post_api_provider_disables_step_cancel",
         "summary": "実行先の期限付き無効を取り消す",
-        "description": "User instruction only; codex/claude. No disable:cancelled=false; save failure:503.",
+        "description": "User instruction only; codex/claude/antigravity. No disable:cancelled=false; save failure:503.",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -12086,7 +12440,8 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "antigravity"
               ]
             }
           },
@@ -12352,8 +12707,8 @@
       "get": {
         "operationId": "get_api_stats_overview",
         "summary": "運用の概要",
-        "description": "JST today/7/30 days inclusive. Shared-DB aggregates only, no rows/bodies. Unreadable DB: aggregates=null, unavailable reason. PC tokens including delegation:403. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。",
-        "x-issue-desk-delegate": false,
+        "description": "JST today/7/30 days inclusive. Aggregates from the shared database and consultation records, without individual records or bodies. A failure reading the shared database or consultation records returns HTTP 503. If no consultation reader is configured, unavailable includes a reason. Usage rows that cannot be decoded within the selected period and project are excluded, and unavailable reports their count. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。",
+        "x-issue-desk-delegate": true,
         "security": [
           {
             "screenSession": []
@@ -12390,7 +12745,7 @@
         ],
         "responses": {
           "200": {
-            "description": "range/project/fromDate/toDate/implementations/implementationTiers/durations/tokens/models/consultTiers/roundTrips/daily(incl.tokens)/unavailable. Missing:null. See issue-desk-worker/docs/ops-overview.md.",
+            "description": "range/project/fromDate/toDate/implementations/implementationTiers/durations/tokens/models/consultTiers/roundTrips/daily(incl.tokens)/unavailable. Missing:null.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12408,6 +12763,15 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
           }
         }
       }
@@ -12416,8 +12780,8 @@
       "get": {
         "operationId": "get_api_stats_rework",
         "summary": "手戻りの内訳・実装終了理由・実装回数（共有DB）",
-        "description": "Default summary omits breakdown.issues, breakdown.followups.groups[].issues and implementation.issues. details=true includes them. READ ONLY usage_rows/jobs/job_events; no runner.log/state. Merge-at JST inclusive from/to, default14/max92d. PC:delegation not required. Unreadable:200/unavailable, breakdown/implementation=null. Numbers/IDs only. Definitions: issue-desk-worker/docs/intake-api-stats.md#rework-breakdown-and-provider-comparison-get-apistatsrework and its implementation section. implementation.runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.reasons and days[].reasons count runs per end reason: success, fixed-test, checks, timeout, question, prerequisite, guard, usage-limit, review-hold, stopped, lease-expired, unknown. lease-expired requires a matching lease expiration without a known outcome. Clients show 0 for stopped or lease-expired when omitted by an older intake. Other missing keys stay missing. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。",
-        "x-issue-desk-delegate": false,
+        "description": "Default summary omits breakdown.issues, breakdown.followups.groups[].issues and implementation.issues. details=true includes them. Read-only aggregation of usage_rows, jobs and job_events. JST from/to accept YYYY-MM-DD or YYYY-MM-DDTHH:MM; date ends include the day and minute ends are exclusive. Defaults cover 14 calendar days, with a 92-day maximum. Response from/to are UTC ISO timestamps for the actual period, including when the database is unavailable. breakdown uses the merge date and implementation uses the time of the final usage row for each run. If the shared database cannot be read, the response is HTTP 200 with a reason in unavailable and null breakdown and implementation. Entry failures such as an unreadable server configuration can return HTTP 503. Numbers and IDs only. implementation.runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.reasons and days[].reasons count runs per end reason: success, fixed-test, checks, timeout, question, prerequisite, guard, usage-limit, review-hold, stopped, lease-expired, unknown. lease-expired requires a matching lease expiration without a known outcome. Clients show 0 for stopped or lease-expired when omitted by an older intake. Other missing keys stay missing. 集計の内訳は対象期間・データと欠測状態に依存し、内訳全体の固定型は定義しない。",
+        "x-issue-desk-delegate": true,
         "security": [
           {
             "screenSession": []
@@ -12442,7 +12806,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "JST YYYY-MM-DD; default:13 days before end.",
+            "description": "JST YYYY-MM-DD or YYYY-MM-DDTHH:MM; default: start of the calendar day 13 days before end.",
             "schema": {
               "type": "string"
             }
@@ -12450,7 +12814,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "JST YYYY-MM-DD inclusive; default:today.",
+            "description": "JST YYYY-MM-DD inclusive or YYYY-MM-DDTHH:MM exclusive; default:today inclusive.",
             "schema": {
               "type": "string"
             }
@@ -12466,7 +12830,7 @@
         ],
         "responses": {
           "200": {
-            "description": "fromDate/toDate/project/unavailable/breakdown: issue-desk-worker/docs/intake-api-stats.md.",
+            "description": "from/to (UTC ISO), fromDate/toDate/project/unavailable/breakdown/implementation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12484,6 +12848,15 @@
           },
           "403": {
             "$ref": "#/components/responses/Error403"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
           }
         }
       }
@@ -12492,8 +12865,8 @@
       "get": {
         "operationId": "get_api_stats",
         "summary": "稼働実績",
-        "description": "Default summary omits usage.before/after drafts, sessions, repairs, contextReadPaths, contextReadPathsOmitted, issues and omittedIssues; tiers and followups rows and omitted; implementation.before/after issues; inputBudget.before/after records. details=true includes them. tables retains its table selection semantics. Read-only: issue-desk-worker/docs/intake-api-stats.md, Period Parameters onward. Missing!=0; unreadable:200/reasons, others continue; invalid period/project:400. JST date/minute bounds: all4 or default7+7days, <=92d/period. tiers keeps implementation/implementationDecision. implementation.before/after runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.before/after reasons and days[].reasons use the same end reasons as /api/stats/rework, including stopped (absent from older intake responses: show 0; other missing keys stay missing). implementationTiers/runner.log steps: use /api/stats/overview.",
-        "x-issue-desk-delegate": false,
+        "description": "Default summary omits usage.before/after drafts, sessions, repairs, contextReadPaths, contextReadPathsOmitted, issues and omittedIssues; tiers and followups rows and omitted; implementation.before/after issues; inputBudget.before/after records. details=true includes them. tables retains its table selection semantics. Read-only. If the database read needed for the base work summary fails, the response is HTTP 503. A failed selected table calculation returns null for that table and a reason in unavailable within an HTTP 200 response, with other results preserved. filingCheck reports any missing period as null in before or after and gives the reason in reasons. Missing!=0; invalid period/project:400. JST date/minute bounds: from and to together select after with the preceding equal duration as before; do not mix with comparison parameters. Alternatively specify all four comparison bounds, or omit all for default 7+7 days. Each period is at most 92 days; date end includes the day and minute end is exclusive. tiers keeps implementation/implementationDecision. implementation.before/after runs and days[].runs count completed runs, excluding runs in progress on an active lease; unknownDetails.inProgress is always 0. implementation.before/after reasons and days[].reasons use the same end reasons as /api/stats/rework, including stopped and lease-expired. In daily comparisons, clients show 0 for stopped or lease-expired when omitted by an older intake. Other missing keys stay missing. implementationTiers and stage durations are available from /api/stats/overview.",
+        "x-issue-desk-delegate": true,
         "security": [
           {
             "screenSession": []
@@ -12507,7 +12880,7 @@
         ],
         "responses": {
           "200": {
-            "description": "usage.before/after.intakeTiming groups saved intake rows by step, provider, model, effort, tier and diagnosticKind; count and elapsedMs/firstOutputMs median, p90 and missing are included in summary. Missing dimensions and quantiles with no known values are null. See docs/ai-call-diagnostics.md. fixedTestUsage: issue-desk-worker/docs/parallel-implementation.md#fixed-test-deadline-usage-all-pcs (unreadable:200, reason, before/after=null; no samples:null). byStepProvider: issue-desk-worker/docs/intake-api-stats.md#ai-usage-across-all-pcs-and-usage-limits; intakeCache: issue-desk-worker/docs/ai-usage-aggregation.md#intake-ai-cache; toolErrors: issue-desk-worker/docs/ai-usage-detail.md#detail-statistics.",
+            "description": "usage.before/after.intakeTiming groups saved intake rows by step, provider, model, effort, tier and diagnosticKind; count and elapsedMs/firstOutputMs median, p90 and missing are included in summary. Missing dimensions and quantiles with no known values are null. See docs/ai-call-diagnostics.md. fixedTestUsage groups saved fixed test measurements by host, repository and scope. A read failure leaves the table null and adds a reason to unavailable. A readable period with no measurements has count=0 and an empty rows array.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12598,6 +12971,38 @@
                                 ],
                                 "minimum": 0
                               },
+                              "period": {
+                                "type": "object",
+                                "required": [
+                                  "total",
+                                  "blocked",
+                                  "warned"
+                                ],
+                                "properties": {
+                                  "total": {
+                                    "type": [
+                                      "integer",
+                                      "null"
+                                    ],
+                                    "minimum": 0
+                                  },
+                                  "blocked": {
+                                    "type": [
+                                      "integer",
+                                      "null"
+                                    ],
+                                    "minimum": 0
+                                  },
+                                  "warned": {
+                                    "type": [
+                                      "integer",
+                                      "null"
+                                    ],
+                                    "minimum": 0
+                                  }
+                                },
+                                "description": "明示期間内の発動数。集計対象外は各値がnull。"
+                              },
                               "lastFiredAt": {
                                 "type": [
                                   "string",
@@ -12621,6 +13026,24 @@
                             }
                           }
                         },
+                        "period": {
+                          "type": "object",
+                          "required": [
+                            "from",
+                            "to"
+                          ],
+                          "properties": {
+                            "from": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "to": {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          },
+                          "description": "明示したafter期間。開始を含み終了を含まないUTC時刻。"
+                        },
                         "unknownCheckIds": {
                           "type": "array",
                           "items": {
@@ -12634,8 +13057,11 @@
                       "$ref": "#/components/schemas/SizeEstimateStats"
                     },
                     "inputBudget": {
-                      "type": "object",
-                      "description": "tables=inputBudget, included by default; inspection-at periods/project. store.query id/project/inputBudget only; safe numbers/IDs, no bodies/credentials/images/absolute paths. No timer/usage change. Details: issue-desk-worker/docs/intake-api-stats.md#input-limit-observations-inputbudget.",
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "tables=inputBudget, included by default; inspection-at periods/project. store.query id/project/inputBudget only; safe numbers/IDs, no bodies/credentials/images/absolute paths. No timer/usage change.",
                       "properties": {
                         "project": {
                           "type": "string"
@@ -12671,7 +13097,7 @@
                         "object",
                         "null"
                       ],
-                      "description": "Local; period/project-independent; disabled:null; restart clears. Up to 5 completed observation-time 1-min buckets, including late reports. observed=false excluded from averages; delay average uses delay-observed buckets only (missing:null). >=3 observed minutes, >1000ms delay or >30 parses/min or >10000 parse-ms/min: intake-store-list-load. Clear after 10 consecutive below-threshold minutes; missing resets timer. See issue-desk-worker/docs/operations-stall.md#watching-full-store-parses.",
+                      "description": "Currently null.",
                       "properties": {
                         "minutes": {
                           "type": "array",
@@ -12734,7 +13160,10 @@
                       }
                     },
                     "fixedTestUsage": {
-                      "type": "object",
+                      "type": [
+                        "object",
+                        "null"
+                      ],
                       "additionalProperties": true
                     },
                     "implementation": {
@@ -13009,7 +13438,10 @@
                       }
                     },
                     "usage": {
-                      "type": "object",
+                      "type": [
+                        "object",
+                        "null"
+                      ],
                       "additionalProperties": true,
                       "properties": {
                         "before": {
@@ -13042,6 +13474,9 @@
           },
           "502": {
             "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
           }
         },
         "parameters": [
@@ -13057,6 +13492,22 @@
           {
             "name": "project",
             "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "After start in JST, YYYY-MM-DD or YYYY-MM-DDTHH:MM; requires to.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "After end in JST, YYYY-MM-DD or YYYY-MM-DDTHH:MM; requires from.",
             "schema": {
               "type": "string"
             }
@@ -13095,7 +13546,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Comma-separated tables incl.inputBudget and stopChecks; omitted:all; empty/unknown:400."
+            "description": "Comma-separated table names: stopChecks, inputBudget, implementation, tiers, usage, usageLimits, fixedTestUsage, rework, reviewNotes, followups, usageReview, priorityReview, antigravity, scope, sizeEstimates, workTypes, testSelection, stalls, inventory, issueBody, waits, throughput, filingCheck, consultationBudget, giteaReads. Omitted: all tables, which can take tens of seconds; select only the tables you need. Empty/unknown: 400 (the message lists the valid names). For waits, before and after include startWaitAfterRequeue: completed waits from requeue to the next lease, attributed to the lease time, with count, medianMs, p90Ms and byRepo. startWait remains the first wait."
           }
         ]
       }
@@ -13104,7 +13555,7 @@
       "get": {
         "operationId": "get_api_stalls_alerts",
         "summary": "要対応: stalls",
-        "description": "Per-kind rows, unfixed types. intake_ai_failure: issue-desk-worker/docs/operations-stall.md#intake-ai-execution-failures. prerequisite_missing: held/holdReason, artifacts(artifact/repo/issue), reason/startedAt/updatedAt; reason includes missing artifact, connected producer, comparison/completion consultation and next operation; startedAt is the first persisted completion-check time, falling back to job updatedAt before any check. Completion records (job detail prerequisiteResolution, keyed by artifact hash) carry artifact, startedAt, state, reason, searchId/contextKey/checks when checked, searchIds for visited comparison batches (searchId is the pending or last batch), consultationId when consulting, issue(project/number) when connected/filed, and evidence when a producer is selected. Empty resolution is absent before reconciliation; Issue creation/closure never releases the hold. outside implementation count, no auto-investigation/retry; retry after resolution. intake_ai_long_running: liveAiCalls actual CLI elapsedMs > 1,800,000, even null usage; clears next read after completion. Exclusions/fields/safety/no side effects: issue-desk-worker/docs/ai-usage.md#long-running-intake-calls. Same screen/key/delegated-PC access.",
+        "description": "Per-kind rows, unfixed types. intake_ai_failure: one row per step/provider/model range with an intake AI failure incident (title names the step; detail has provider/model and explanation). prerequisite_missing: held/holdReason, artifacts(artifact/repo/issue), reason/startedAt/updatedAt; reason includes missing artifact, connected producer, comparison/completion consultation and next operation; startedAt is the first persisted completion-check time, falling back to job updatedAt before any check. Completion records (job detail prerequisiteResolution, keyed by artifact hash) carry artifact, startedAt, state, reason, searchId/contextKey/checks when checked, searchIds for visited comparison batches (searchId is the pending or last batch), consultationId when consulting, issue(project/number) when connected/filed, and evidence when a producer is selected. Empty resolution is absent before reconciliation; Issue creation/closure never releases the hold. outside implementation count, no auto-investigation/retry; retry after resolution. intake_ai_long_running: liveAiCalls actual CLI elapsedMs > 1,800,000, even null usage; clears next read after completion. Same screen/key/delegated-PC access.",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -13482,7 +13933,7 @@
         "operationId": "get_api_attention_alerts",
         "summary": "要対応: attention",
         "x-filter-semantics": "Include groups are AND; exclusions take precedence. Missing project or kind does not match includes. Empty, whitespace-padded, control-character and unknown parameters are invalid.",
-        "description": "When a timing stage fails, error responses carry Server-Timing for stages reached, including the failed stage; failures before timing begins may have no timing metrics. Per-kind rows; no fixed full types. Rows include monitoring records, not only user decisions. job_recovery preserves optional requiresUser (true=user decision, false=monitoring, absent=legacy unknown), recoveryState and causeKey. handoff=true records a failed reply/repair validation or changed decision premise separately from the original Judge requiresUser; these notify records are cause-level handoffs even when requiresUser=false. Rejected/unknown sends or abandoned recovery are cause-level handoffs; unknown kinds remain monitoring records. Classification never authorizes an operation. dependency_stall: one row per predecessor with state, desk, title and waiting successors in reason; unknown start is explicitly marked, otherwise startedAt is the earliest qualifying wait. acceptance_transfer/state=dependency_waiting: key/project/number/title/kindName/stateLabel/reason/startedAt/updatedAt. reason lists artifacts/source/destination-or-unfiled-proposal/consultation and normal resolution; startedAt is the first artifact wait time, updatedAt is the job state update time (not necessarily the wait time). Count these rows and use startedAt for wait duration. GET only reads; screen or operations-token consultation chat/submit resolves evidence/filing, required PR merges release dispatch; retry/resume alone never releases. issue-desk-worker/docs/request-dependencies.md#transferred-acceptance-artifacts. consultation_stop/state=stopped: explicit stops remaining stalled for at least 24h; key/project/draftId/title/stateLabel/startedAt/updatedAt/reason/elapsedMinutes, handoff=true and requiresUser=false. reason includes stop reason, actor, timestamp and elapsed time. Missing/invalid stop timestamps never escalate; reply/resume/finish/discard hides the row. No automatic resume; timeout stalls do not escalate. consultation_budget/state=waiting: key/project/draftId/title/stateLabel/startedAt/updatedAt/reason; reason=ID/calls/amount/limits/last questions-reply/continuation needed. issue-desk-worker/docs/intake-input-budget.md#stopping-at-the-budget. heavy_rework: issue-desk-worker/docs/intake-api.md#attention-automation-get-apiattentionalerts. incident: issue-desk-worker/docs/incident-deadline.md#states-and-operations. unfiled_proposal: configured repo, unfinished proposal except notified/discarded or scan_excluded/rejected rejection, posted >1h/<=7d. Dedupe repo/source/proposal ID, or comment ID for malformed records without proposal ID: oldest posting/latest check; ineligible clears; proposalStatus=latest state, checkedAt=latest check/null; no body. Details: docs/followup-proposals.md#recording-exclusions-and-attention-items. split_scope_held: parentSplit draft with splitScopeHeld=true; release hides. draftId opens consultation, detail advises normal proposal; startedAt=updatedAt or createdAt, updatedAt=draft update, count=1. ops_watch/stageWatch=true (monitorObservation/successObservation/lastSuccessAt): issue-desk-worker/docs/incident-deadline.md#stage-watch-operation-records.",
+        "description": "When a timing stage fails, error responses carry Server-Timing for stages reached, including the failed stage; failures before timing begins may have no timing metrics. Per-kind rows; no fixed full types. Rows include monitoring records, not only user decisions. job_recovery preserves optional requiresUser (true=user decision, false=monitoring, absent=legacy unknown), recoveryState and causeKey. handoff=true records a failed reply/repair validation or changed decision premise separately from the original Judge requiresUser; these notify records are cause-level handoffs even when requiresUser=false. Rejected/unknown sends or abandoned recovery are cause-level handoffs; unknown kinds remain monitoring records. Classification never authorizes an operation. dependency_stall: one row per predecessor with state, desk, title and waiting successors in reason; unknown start is explicitly marked, otherwise startedAt is the earliest qualifying wait. acceptance_transfer/state=dependency_waiting: key/project/number/title/kindName/stateLabel/reason/startedAt/updatedAt. reason lists artifacts/source/destination-or-unfiled-proposal/consultation and normal resolution; startedAt is the first artifact wait time, updatedAt is the job state update time (not necessarily the wait time). Count these rows and use startedAt for wait duration. GET only reads; screen or operations-token consultation chat/submit resolves evidence/filing, required PR merges release dispatch; retry/resume alone never releases. consultation_stop/state=stopped: explicit stops remaining stalled for at least 24h; key/project/draftId/title/stateLabel/startedAt/updatedAt/reason/elapsedMinutes, handoff=true and requiresUser=false. reason includes stop reason, actor, timestamp and elapsed time. Missing/invalid stop timestamps never escalate; reply/resume/finish/discard hides the row. No automatic resume; timeout stalls do not escalate. consultation_budget/state=waiting: key/project/draftId/title/stateLabel/startedAt/updatedAt/reason; reason=ID/calls/amount/limits/last questions-reply/continuation needed. heavy_rework: rework rate of heavy-tier merges over the last 14 days above the 50% threshold, with at least 3 judgeable merges and no unavailable stats; kept for 5 minutes, so it clears up to 5 minutes after the rate drops. incident: incident records with kindName, stateLabel and target project/number. unfiled_proposal: configured repo, unfinished proposal except notified/discarded or scan_excluded/rejected rejection, posted >1h/<=7d. Dedupe repo/source/proposal ID, or comment ID for malformed records without proposal ID: oldest posting/latest check; ineligible clears; proposalStatus=latest state, checkedAt=latest check/null; no body. Details: docs/followup-proposals.md#recording-exclusions-and-attention-items. split_scope_held: parentSplit draft with splitScopeHeld=true; release hides. draftId opens consultation, detail advises normal proposal; startedAt=updatedAt or createdAt, updatedAt=draft update, count=1. ops_watch/stageWatch=true (monitorObservation/successObservation/lastSuccessAt).",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -14823,7 +15274,7 @@
       "get": {
         "operationId": "get_api_meta",
         "summary": "画面のプロジェクト・実行先の情報",
-        "description": "処理と状態による可否は参照先の実装を正本とする。 受付と設定のメタ情報は実行環境に依存するため、固定応答型は定義しない。",
+        "description": "Antigravityの実装可否はproviders内のbyProject[リポジトリ名]のready（true、false、確認不能はnull）とreasonで返す。旧利用側向けの全体のreadyとreasonは保持する。担当表やPCの状態を読めない場合はbyProjectを省く。 受付と設定のメタ情報は実行環境に依存するため、固定応答型は定義しない。 受付用Antigravityを設定したときは相談先の識別子・表示名・利用可否をconsultationAntigravityに返す。",
         "x-issue-desk-delegate": false,
         "security": [
           {
@@ -14913,7 +15364,7 @@
       "get": {
         "operationId": "get_api_list",
         "summary": "画面の依頼一覧（全体・差分）",
-        "description": "画面のCookieセッションとNASのローカル一時キーで読める（未認証は401）。view=countsは運用代行を許したPC別トークンでも読め、それ以外の一覧取得ではPC別トークンは403。view=countsは画面の要対応・実行中・待機中・停止中の表示行数をcounts.attention・counts.running・counts.waiting・counts.stoppedに返す。counts.followupsは未完了の後続相談・Issue・クローズ確認の表示行数。相談・確認自身が終了したら履歴へ移して数えず、対象Issueが終了していても未処理の確認は残す。Issueのstatus=completedでも受入確認の未了・読取不能が残れば数え、status=closedは履歴へ移す。着手が遅れた割り込みIssueは4分類へ入るため数えない。checkedAtは取得時刻、scopeはactive。partial=trueは補助入力の欠測による暫定値で、unavailableに不足経路を返す（件数と無関係なhostsは含めない）。基礎一覧の取得失敗はエラーであり0件にしない。要対応は利用者の具体的な質問・承認待ち、実行中は実行元の処理所有を確認した仕事、待機中は条件と自動再開経路のある仕事、停止中は自動再開の予定がないか実行の根拠を確認できない仕事。優先順は要対応・停止中・実行中・待機中。保存済みの親子リンクから実在する子を持つ親相談を判定し、状態によらず一覧の表示と件数から除外して独立した子作業を数える。子がまだ作られていない分割案は独立した相談として保持する。親子判定用の軽量行はparentSplit・parentConsultationと、保存済み子リンクの存在を示すhasChildrenを返す。同じ仕事の補助通知はその仕事に紐付ける。view=workはcountsに加えて4分類のgroupsと親相談のfamiliesを返す。workは画面のCookieセッションとNASローカル一時キーで読め、PCトークンでは403。view=workのgroups内の各行のworkはstate・reason・nextActor・nextAction、待機中ではwaitCondition・resumeByを返す。executionActive・executionScheduledは実行元の読取時点の根拠で、操作の認可には使わない。view=countsまたはworkではTODO・カーソル保持・一覧本文の返却を省き、sinceは併用不可。一覧用の軽量データだけを返し、本文・会話・資料・収集画像の中身・資格情報は含めない。sinceが無ければ全体（full=true。rowsはIssue・相談・TODO・クローズ依頼の行、auxは要対応4種類、hostsはPC負荷、cursorは次の差分の基準点）。sinceにカーソルを渡すと、基準点からのadded・updated・removedと、変わった要対応（aux）・PC負荷（hosts）だけを返す。変更が無ければadded・updated・removedは空でauxは{}、hostsは含めない。取得時刻（hostsのcheckedAt）だけでは変更としない。許可されないプロジェクトの保存済みの相談・TODO・クローズ依頼は全体・差分の応答にも基準点にも含めない（プロジェクト未定の相談は含める）。基準点はプロセス内だけに有効期間5分・最大64件・軽量データの累計16MiB（UTF-8のバイト数）で保持し、期限切れ・未知・再起動前・表現や許可範囲が異なるカーソルはreset=trueの全体応答に戻す。保持できないときはcursor=nullの全体応答で、画面は次もsinceなしで取る。unavailableは今回読めなかった補助データの名前で、空や削除として扱わず表示済みの内容を残す。unreadProjectsは今回読めなかった候補のリポジトリ（読めた候補の行は返す）。そのリポジトリのIssue行は差分でremovedにせず基準点に前回の内容のまま残し、全体応答のrowsには含めない（画面は表示済みの行を読取失敗の目印付きで残し、読めるようになったら全体照合する）。view=counts・workではpartial=trueとunreadProjectsを返し、件数に読めなかったリポジトリの行を含まない。tabs=activeではTODOを読まず、他の行と補助情報を返す。tabs省略は全範囲。範囲の異なるカーソルはreset=trueの全体応答に戻す。sinceの形式不正、tabsのactive以外の値、重複指定、未知のクエリは400。",
+        "description": "画面のCookieセッションとNASのローカル一時キーで読める（未認証は401）。view=countsは運用代行を許したPC別トークンでも読め、それ以外の一覧取得ではPC別トークンは403。view=countsは画面の要対応・実行中・待機中・停止中の表示行数をcounts.attention・counts.running・counts.waiting・counts.stoppedに返す。counts.followupsは未完了の後続相談・Issue・クローズ確認の表示行数。相談・確認自身が終了したら履歴へ移して数えず、対象Issueが終了していても未処理の確認は残す。Issueのstatus=completedでも受入確認の未了・読取不能が残れば数え、status=closedは履歴へ移す。着手が遅れた割り込みIssueは4分類へ入るため数えない。checkedAtは取得時刻、scopeはactive。partial=trueは補助入力の欠測による暫定値で、unavailableに不足経路を返す（件数と無関係なhostsは含めない）。基礎一覧の取得失敗はエラーであり0件にしない。要対応は利用者の具体的な質問・承認待ち、実行中は実行元の処理所有を確認した仕事、待機中は条件と自動再開経路のある仕事、停止中は自動再開の予定がないか実行の根拠を確認できない仕事。優先順は要対応・停止中・実行中・待機中。保存済みの親子リンクから実在する子を持つ親相談を判定し、状態によらず一覧の表示と件数から除外して独立した子作業を数える。子がまだ作られていない分割案は独立した相談として保持する。親子判定用の軽量行はparentSplit・parentConsultationと、保存済み子リンクの存在を示すhasChildrenを返す。同じ仕事の補助通知はその仕事に紐付ける。view=workはcountsに加えて4分類のgroupsと親相談のfamiliesを返す。workは画面のCookieセッションとNASローカル一時キーで読め、PCトークンでは403。view=workのgroups内の各行のworkはstate・reason・nextActor・nextAction、待機中ではwaitCondition・resumeByを返す。停止Issueに対応する保存記録が読めた場合は担当と行動を保存値から返し、recheckAtに再確認期限を返す。記録の読取失敗はattentionAlertsの欠測とする。executionActive・executionScheduledは実行元の読取時点の根拠で、操作の認可には使わない。view=countsまたはworkではTODO・カーソル保持・一覧本文の返却を省き、sinceは併用不可。一覧用の軽量データだけを返し、本文・会話・資料・収集画像の中身・資格情報は含めない。sinceが無ければ全体（full=true。rowsはIssue・相談・TODO・クローズ依頼の行、auxは要対応4種類、hostsはPC負荷、cursorは次の差分の基準点）。sinceにカーソルを渡すと、基準点からのadded・updated・removedと、変わった要対応（aux）・PC負荷（hosts）だけを返す。変更が無ければadded・updated・removedは空でauxは{}、hostsは含めない。取得時刻（hostsのcheckedAt）だけでは変更としない。許可されないプロジェクトの保存済みの相談・TODO・クローズ依頼は全体・差分の応答にも基準点にも含めない（プロジェクト未定の相談は含める）。基準点はプロセス内だけに有効期間5分・最大64件・軽量データの累計16MiB（UTF-8のバイト数）で保持し、期限切れ・未知・再起動前・表現や許可範囲が異なるカーソルはreset=trueの全体応答に戻す。保持できないときはcursor=nullの全体応答で、画面は次もsinceなしで取る。unavailableは今回読めなかった補助データの名前で、空や削除として扱わず表示済みの内容を残す。unreadProjectsは今回読めなかった候補のリポジトリ（読めた候補の行は返す）。そのリポジトリのIssue行は差分でremovedにせず基準点に前回の内容のまま残し、全体応答のrowsには含めない（画面は表示済みの行を読取失敗の目印付きで残し、読めるようになったら全体照合する）。view=counts・workではpartial=trueとunreadProjectsを返し、件数に読めなかったリポジトリの行を含まない。tabs=activeではTODOを読まず、他の行と補助情報を返す。tabs省略は全範囲。範囲の異なるカーソルはreset=trueの全体応答に戻す。sinceの形式不正、tabsのactive以外の値、重複指定、未知のクエリは400。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -15034,7 +15485,7 @@
                         },
                         "aux": {
                           "type": "object",
-                          "description": "要対応4種類。reviewsの判定とattentionAlertsのheavy_reworkは計算結果をプロセス内に最大5分保持して返すため、新しい使用量・マージの反映は最大5分遅れる。見直しの回の内容・重み・集計期間・対象リポジトリが変われば保持中でも計算し直し、確認済みにした回は次の応答から消える。",
+                          "description": "要対応4種類。attentionAlertsのstopped_work_recordは一覧に表示できるIssueの保存済み担当・行動・期限であり通知行には数えない。reviewsの判定とattentionAlertsのheavy_reworkは計算結果をプロセス内に最大5分保持して返すため、新しい使用量・マージの反映は最大5分遅れる。見直しの回の内容・重み・集計期間・対象リポジトリが変われば保持中でも計算し直し、確認済みにした回は次の応答から消える。",
                           "properties": {
                             "reviews": {
                               "type": "array",
@@ -15304,6 +15755,10 @@
                                     },
                                     "nextAction": {
                                       "type": "string"
+                                    },
+                                    "recheckAt": {
+                                      "type": "string",
+                                      "format": "date-time"
                                     },
                                     "waitCondition": {
                                       "type": "string"
@@ -16166,6 +16621,179 @@
         }
       }
     },
+    "/api/failure-patterns": {
+      "get": {
+        "operationId": "failurePatternList",
+        "description": "失敗パターンをID順に取得する。運用の代行を許したPC別トークンのみ。",
+        "x-issue-desk-delegate": true,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 100
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "絞り込んだ記録と件数。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "limit",
+                    "hasMore"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "入力が不正。"
+          },
+          "401": {
+            "description": "認証が無効。"
+          },
+          "403": {
+            "description": "運用代行の許可が無い。"
+          }
+        }
+      },
+      "post": {
+        "operationId": "failurePatternAdd",
+        "description": "同一IDの再送は既存の記録を返す。日時とPCはサーバーが記録する。運用の代行を許したPC別トークンのみ。",
+        "x-issue-desk-delegate": true,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "kind",
+                  "what",
+                  "cause",
+                  "next",
+                  "evidence"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,99}$"
+                  },
+                  "project": {
+                    "type": "string",
+                    "description": "任意のowner/repo。省略時は空文字。"
+                  },
+                  "what": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000
+                  },
+                  "cause": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000
+                  },
+                  "next": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000
+                  },
+                  "evidence": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "recordと新規作成かを示すcreated。"
+          },
+          "400": {
+            "description": "入力が不正。"
+          },
+          "401": {
+            "description": "認証が無効。"
+          },
+          "403": {
+            "description": "運用代行の許可が無い。"
+          }
+        }
+      }
+    },
     "/api/session": {
       "get": {
         "operationId": "get_api_session",
@@ -16399,11 +17027,14 @@
       "get": {
         "operationId": "get_api_tokens",
         "summary": "PCトークンの許可の一覧",
-        "description": "平文もハッシュも返さない。",
+        "description": "平文もハッシュも返さない。画面セッションと、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）が読める。ほかのPC別トークン・hostd・一時キーは403。",
         "x-issue-desk-delegate": false,
         "security": [
           {
             "screenSession": []
+          },
+          {
+            "pcToken": []
           }
         ],
         "responses": {
@@ -16440,18 +17071,101 @@
             "$ref": "#/components/responses/Error502"
           }
         }
+      },
+      "post": {
+        "operationId": "post_api_tokens",
+        "summary": "PCトークンを発行する",
+        "description": "projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）だけが送れる（画面・ほかのトークン・一時キーは403。ほかの経路の発行は管理CLI）。nameは小文字英字か数字で始まる1〜31文字（小文字英字・数字・ハイフン）で、参謀の予約の接頭辞「<参謀の名前>-」で始まらなければ403（Worker などほかのPCの名前でなりすまさないため。管理CLIはこの接頭辞の名前を断る）。同じ名前の有効なトークンがあれば409。トークンの値（token）はこの201の応答にだけ入り、受付はハッシュだけを保存する。運用の代行は付かない（/api/tokens/{id}/delegate で付ける）。監査に token:issue・送り手・対象 <id>:<name> を残し、参謀が発行したかの照合に使う。応答を受け取れなかったときは、一覧で名前を確かめてから取り消して発行し直す。",
+        "x-issue-desk-delegate": false,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "発行したトークン。tokenは今回だけ返す値。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "name",
+                    "token"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "token": {
+                      "type": "string",
+                      "description": "PCトークンの値（idk_ で始まる）。この応答にだけ入る。"
+                    },
+                    "delegate": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "「<参謀の名前>-」で始まる名前。",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,30}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
       }
     },
     "/api/tokens/{id}/delegate": {
       "post": {
         "operationId": "post_api_tokens_id_delegate",
         "summary": "運用代行の許可を付け外す",
-        "description": "処理と状態による可否は参照先の実装を正本とする。",
+        "description": "画面セッション（CSRF）と、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）が送れる。参謀が付け外しできるのは、参謀が発行したトークン（監査の参謀からの token:issue で確かめる）と、自分のトークンへの付与だけで、ほかのトークンは403。参謀は自分のトークンの運用の代行を外せない（409）。変わったときだけ監査に token:delegate・送り手・対象 <id>:<name> を残す。ほかのPC別トークン・hostd・一時キーは403。",
         "x-issue-desk-delegate": false,
         "security": [
           {
             "screenSession": [],
             "csrfToken": []
+          },
+          {
+            "pcToken": []
           }
         ],
         "responses": {
@@ -16497,11 +17211,11 @@
           {
             "name": "Origin",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             },
-            "description": "受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。"
+            "description": "受付の同一Origin。画面のブラウザーは必須。PC別トークンでは送らなくてよい。"
           }
         ],
         "requestBody": {
@@ -16519,6 +17233,72 @@
                 "required": [
                   "delegate"
                 ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tokens/{id}/revoke": {
+      "post": {
+        "operationId": "post_api_tokens_id_revoke",
+        "summary": "PCトークンを取り消す",
+        "description": "projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行は不要）だけが送れる（画面・ほかのトークン・一時キーは403。ほかの経路の失効は管理CLI）。運用の代行の許可も一緒に消す。取り消せるのは参謀が発行したトークン（監査の参謀からの token:issue で確かめる）だけで、ほかのトークン（Workerのものなど）は403。参謀は自分のトークンを取り消せない（409）。無いトークンは404。監査に token:revoke・送り手・対象 <id>:<name> を残す。参謀のトークンは管理CLIで失効させても受付の次の起動で発行し直されるので、止めるには projectCreation.strategyOfficer を外す。",
+        "x-issue-desk-delegate": false,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "取り消したトークンのidとname。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
               }
             }
           }
@@ -17230,8 +18010,8 @@
     "/api/projects": {
       "get": {
         "operationId": "get_api_projects",
-        "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談の保存レコードを返し、その内容は相談の進行状態で変わるため、今回は固定応答型を定義しない。",
+        "summary": "新しいプロジェクトの相談・同意・作成・登録",
+        "description": "projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。POST /api/projects/register で受け付けた登録専用の記録（mode=register）も一覧に含まれる。作成系・登録系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票・既存リポジトリの登録）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、登録専用APIは server/internal/projects/register.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談および登録の保存レコードを返し、その内容は進行状態で変わるため、今回は固定応答型を定義しない。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -17276,12 +18056,11 @@
       "post": {
         "operationId": "post_api_projects",
         "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
+        "description": "projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
         "x-issue-desk-delegate": false,
         "security": [
           {
-            "screenSession": [],
-            "csrfToken": []
+            "pcToken": []
           }
         ],
         "responses": {
@@ -17315,17 +18094,6 @@
             "$ref": "#/components/responses/Error502"
           }
         },
-        "parameters": [
-          {
-            "name": "Origin",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。"
-          }
-        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -17351,7 +18119,8 @@
                     "type": "string",
                     "enum": [
                       "codex",
-                      "claude"
+                      "claude",
+                      "antigravity"
                     ],
                     "default": "codex"
                   }
@@ -17363,11 +18132,132 @@
         }
       }
     },
+    "/api/projects/register": {
+      "post": {
+        "operationId": "post_api_projects_register",
+        "summary": "既存リポジトリを担当表・配置へ登録する",
+        "description": "参謀が Gitea に作成済みのリポジトリ（owner/name）を、相談・同意・リポジトリ作成を通らずに担当表（assignments.json）・fleet.json・NAS登録一覧（NAS配置時）およびローカル設定へ登録する（server/internal/projects/register.go）。projectCreation.strategyOfficer で指名した参謀のPC別トークンだけが送れる（運用の代行・利用者の発言は不要）。画面セッション・ほかのPC別トークン（運用の代行付きを含む）・hostd・一時キーは403、指名が無ければすべての送り手を403。projectCreation.owner が未設定なら404（server/internal/projects/http.go）。管理用接続や登録先設定が利用できないときは503。Gitea API でリポジトリの存在を確認し、無ければ404、確認できなければ502。既に登録完了済みまたは実行中（または別内容で進行中）のリポジトリは重複として409で断る。受理時は202で登録レコード（mode=register、status=registering）を返し、既存の Preflight・Publish・Registered で非同期に登録を進める。担当表PRがマージされたこと（NAS配置ではさらに担当表へのNAS反映）を確かめてからローカル設定へ反映して registered にし、マージ前やNAS反映前は registering のまま creation.waiting に待ち理由（マージ待ち・NAS反映待ち）を示す。待機中の registering 記録は作成と同じ周期復旧（server/internal/projects/recovery_loop.go の1分ごとの Recover）で続きが進むほか、待機中の記録や途中まで反映して registration_failed・registration_blocked になった記録（ローカル設定反映後の失敗を含む）へ参謀が同じ内容で再送したときも重複の409にせず同じ記録を使って反映済みの段を飛ばして続きから再開する（途中まで進んだ記録や待機中の記録への別内容の再送は409）。進み具合と結果（registering・registered・registration_failed・registration_blocked）は GET /api/projects と GET /api/projects/{id} で参謀のトークンから読める。",
+        "x-issue-desk-delegate": false,
+        "security": [
+          {
+            "pcToken": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "既存リポジトリの登録を受理した記録。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "repository",
+                  "placement",
+                  "description",
+                  "testCommand",
+                  "autoMerge",
+                  "autoDeploy"
+                ],
+                "properties": {
+                  "repository": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+                    "description": "Gitea に既にあるリポジトリ（owner/name）。"
+                  },
+                  "placement": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,30}$",
+                    "description": "配置先・実装担当のPC名（assignments.json と fleet.json の hosts のキー）。"
+                  },
+                  "displayName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "pattern": "\\S",
+                    "description": "表示名（空白のみ不可、前後の空白を除き100 UTF-16コード単位以内。省略・null 時は repository の / より後ろを使う）。"
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "リポジトリの説明（4000 UTF-16コード単位以内。最初の非空行200文字までを登録項目へ使う）。"
+                  },
+                  "testCommand": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "固定テストのコマンド配列。"
+                  },
+                  "setupCommand": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "テスト環境準備コマンドの配列（省略・null 可。NAS配置では指定不可）。"
+                  },
+                  "autoMerge": {
+                    "type": "boolean",
+                    "description": "自動マージの有効・無効。"
+                  },
+                  "autoDeploy": {
+                    "type": "boolean",
+                    "description": "自動デプロイの有効・無効（NAS配置では false のみ）。"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{id}": {
       "get": {
         "operationId": "get_api_projects_id",
-        "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談の保存レコードを返し、その内容は相談の進行状態で変わるため、今回は固定応答型を定義しない。",
+        "summary": "新しいプロジェクトの相談・同意・作成・登録",
+        "description": "projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。POST /api/projects/register で受け付けた登録専用の記録（mode=register）の進み具合と結果もこの経路で読める。作成系・登録系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票・既存リポジトリの登録）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、登録専用APIは server/internal/projects/register.go、状態別の表示項目は server/internal/projects/presentation.go を参照。 プロジェクト作成相談および登録の保存レコードを返し、その内容は進行状態で変わるため、今回は固定応答型を定義しない。",
         "x-issue-desk-delegate": true,
         "security": [
           {
@@ -17424,12 +18314,11 @@
       "post": {
         "operationId": "post_api_projects_id_chat",
         "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
+        "description": "projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
         "x-issue-desk-delegate": false,
         "security": [
           {
-            "screenSession": [],
-            "csrfToken": []
+            "pcToken": []
           }
         ],
         "responses": {
@@ -17471,15 +18360,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "Origin",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。"
           }
         ],
         "requestBody": {
@@ -17499,13 +18379,9 @@
       "post": {
         "operationId": "post_api_projects_id_approve",
         "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "定義の確定した相談のリポジトリの作成に同意する。fingerprintは表示・読取した定義の指紋で、相談で定義が変わっていれば409。画面セッション（CSRF）か、運用の代行を許したPC別トークン（issue-desk-issue-control Skillのプロジェクト作成同意手順）が送れる。トークンでは利用者がチャットで対象を特定して承認した発言statement（8〜2000文字、空・定型語だけは400）と、利用者がチャットで指示した日時instructionAt（UTCオフセット付きISO 8601（秒まで。例 2026-11-11T11:58:00+09:00）、未来でなく7日以内）が必須で、approvalにvia=chat・送信元PC名pc・statement・instructionAtを記録する。画面ではstatementを使わずvia=screenを記録する。AIの判断・時間切れでは送らない。一時キーと未許可トークンは403。projectCreation設定がなければ404。",
-        "x-issue-desk-delegate": true,
+        "description": "定義の確定した相談のリポジトリの作成に同意する。fingerprintは表示・読取した定義の指紋で、相談で定義が変わっていれば409。projectCreation.strategyOfficer で指名した参謀のPC別トークンだけが送れる。参謀は issue-desk の上位なので運用の代行・利用者の発言は求めず（statement・instructionAtなどfingerprint以外の項目は400）、approvalにvia=strategy-officer・送信元PC名pcを記録する。画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。projectCreation設定がなければ404。",
+        "x-issue-desk-delegate": false,
         "security": [
-          {
-            "screenSession": [],
-            "csrfToken": []
-          },
           {
             "pcToken": []
           }
@@ -17549,15 +18425,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "Origin",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            },
-            "description": "受付の同一Origin。画面のブラウザーは必須。PC別トークンでは送らなくてよい。"
           }
         ],
         "requestBody": {
@@ -17573,16 +18440,6 @@
                   "fingerprint": {
                     "type": "string",
                     "description": "同意する定義の指紋。"
-                  },
-                  "statement": {
-                    "type": "string",
-                    "minLength": 8,
-                    "maxLength": 2000,
-                    "description": "PC別トークンでは必須。利用者がチャットで対象を特定して承認した発言そのまま。"
-                  },
-                  "instructionAt": {
-                    "type": "string",
-                    "description": "PC別トークンでは必須。利用者がチャットで承認した日時（UTCオフセット付きISO 8601（秒まで。例 2026-11-11T11:58:00+09:00）、未来でなく7日以内）。"
                   }
                 },
                 "additionalProperties": false
@@ -17596,12 +18453,11 @@
       "post": {
         "operationId": "post_api_projects_id_create",
         "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
+        "description": "projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
         "x-issue-desk-delegate": false,
         "security": [
           {
-            "screenSession": [],
-            "csrfToken": []
+            "pcToken": []
           }
         ],
         "responses": {
@@ -17643,15 +18499,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "Origin",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。"
           }
         ],
         "requestBody": {
@@ -17671,12 +18518,11 @@
       "post": {
         "operationId": "post_api_projects_id_file",
         "summary": "新しいプロジェクトの相談・同意・作成",
-        "description": "projectCreation設定がなければ404。相談の会話・新規作成・作成の再開・分割案の起票は画面セッションだけ。読取（GET）と作成への同意（POST approve）は運用の代行を許したPC別トークンも使える（一時キーと未許可トークンは403）。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
+        "description": "projectCreation設定がなければ404。読取（GET）は画面セッションと運用の代行を許したPC別トークン、projectCreation.strategyOfficer で指名した参謀のPC別トークン（運用の代行なしでも可）が使える（一時キーとほかの未許可トークンは403）。作成系の操作（相談の開始・会話・作成への同意・作成の再開・分割案の起票）は、projectCreation.strategyOfficer で指名した参謀のPC別トークンからだけ受け付け（運用の代行は不要）、画面セッション・ほかのPC別トークン（運用の代行付きを含む）・一時キーは理由を示して403。指名が無ければすべての送り手を403。各操作の応答は server/internal/projects/http.go、状態別の表示項目は server/internal/projects/presentation.go を参照。",
         "x-issue-desk-delegate": false,
         "security": [
           {
-            "screenSession": [],
-            "csrfToken": []
+            "pcToken": []
           }
         ],
         "responses": {
@@ -17718,15 +18564,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "Origin",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "受付の同一Origin。画面のブラウザーまたはローカルスクリプトが送る。"
           }
         ],
         "requestBody": {
@@ -19005,7 +19842,7 @@
           "complete",
           "reasons"
         ],
-        "description": "認証後putHostStatus到達分のみの受付プロセス内計測。認証前拒否、hostd、ローカル生存ファイル、定期refresh、配布は除外。追加DBクエリ・書込み・タイマー・毎回ログはない。最大128PC、1分180バケット/PC（現在分と前179分）。GET時も期限切れを除外し、再起動で消失。本文・資格情報・SQL引数・例外本文は保持しない。CPU消費、物理I/O、通信量、送信側処理とネットワーク所要時間は未計測。画面・CLI既定テキストは変更しない。比較手順と固定例はissue-desk-worker/docs/intake-api-hosts.md。",
+        "description": "認証後putHostStatus到達分のみの受付プロセス内計測。認証前拒否、hostd、ローカル生存ファイル、定期refresh、配布は除外。追加DBクエリ・書込み・タイマー・毎回ログはない。最大128PC、1分180バケット/PC（現在分と前179分）。GET時も期限切れを除外し、再起動で消失。本文・資格情報・SQL引数・例外本文は保持しない。CPU消費、物理I/O、通信量、送信側処理とネットワーク所要時間は未計測。画面・CLI既定テキストは変更しない。",
         "properties": {
           "available": {
             "type": "boolean",
@@ -19516,13 +20353,16 @@
         }
       },
       "ConsultationBudgetStats": {
-        "type": "object",
+        "type": [
+          "object",
+          "null"
+        ],
         "required": [
           "before",
           "after",
           "reason"
         ],
-        "description": "下書きの停止・続行履歴を操作時刻で前後の期間ごとに集計。project指定で絞る。読取失敗は両期間nullと理由を返し、他の表は継続。",
+        "description": "下書きの停止・続行履歴を操作時刻で前後の期間ごとに集計。project指定で絞る。読取失敗時はconsultationBudgetがnullとなり、応答全体のunavailableに理由が入る。",
         "properties": {
           "before": {
             "oneOf": [
@@ -19675,7 +20515,7 @@
             ],
             "maxLength": 80,
             "pattern": "^[A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)*(?![\\s\\S])",
-            "description": "draft_formatだけの欄名。配列の添字・値・本文は含めない。それ以外はnull。"
+            "description": "draft_formatは直した欄名（配列の添字・値・本文は含めない）。execution_planは直しを求めた検査の符号で、planInvalid（計画の形式）・planMissing（計画なし）・acceptanceCoverage（受入条件の網羅）・splitChildren（分割案との対応）・fixedTestMissing（変更範囲があるのに固定テストなし）・suiteClass（固定テストの種別）・inputNotDelivered（必要資料の未配信）・capability（実行先の能力）のどれか。旧行とほかの種類はnull。"
           },
           "rows": {
             "type": "integer",
@@ -20267,7 +21107,12 @@
               "statedAt": {
                 "type": "string",
                 "format": "date-time",
-                "description": "タイムゾーン付き。未来でなく、登録の7日以内。"
+                "description": "タイムゾーン付き。未来は不可。通常は登録の7日以内（implementation-limit-retry で有効な delegationId を添えたときだけ7日の制限なし）。"
+              },
+              "delegationId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$",
+                "description": "任意。implementation-limit-retry のときだけ指定でき、有効な参謀の委任の記録のIDを参照する。"
               }
             }
           }
@@ -20337,6 +21182,10 @@
               "statedAt": {
                 "type": "string",
                 "format": "date-time"
+              },
+              "delegationId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
               }
             }
           },
@@ -20367,6 +21216,126 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "StrategistDelegationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "projects",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "implementation-limit-retry"
+            ]
+          },
+          "projects": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            },
+            "description": "[\"*\"] または owner/repo の配列。"
+          },
+          "evidence": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "quote",
+              "statedAt"
+            ],
+            "properties": {
+              "quote": {
+                "type": "string",
+                "description": "利用者の発言の引用。前後の空白を除いて1〜2000文字。"
+              },
+              "statedAt": {
+                "type": "string",
+                "format": "date-time",
+                "description": "タイムゾーン付き。未来は不可、古さの制限なし。"
+              }
+            }
+          }
+        }
+      },
+      "StrategistDelegation": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "projects",
+          "status",
+          "evidence",
+          "createdBy",
+          "createdAt",
+          "revokedAt",
+          "revokedBy"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "implementation-limit-retry"
+            ]
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "revoked"
+            ]
+          },
+          "evidence": {
+            "type": "object",
+            "properties": {
+              "quote": {
+                "type": "string"
+              },
+              "statedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "token:<PC名>。"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "revokedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -20762,6 +21731,44 @@
             "items": {
               "type": "object",
               "additionalProperties": true
+            }
+          },
+          "questionState": {
+            "type": "array",
+            "readOnly": true,
+            "description": "独立した質問の解決状態。省略は旧形式。reasonは質問時の理由、解決済みのmessageIdとanswerは回答の出典。",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "question",
+                "reasons",
+                "resolved"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "question": {
+                  "type": "string"
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                },
+                "resolved": {
+                  "type": "boolean"
+                },
+                "messageId": {
+                  "type": "string"
+                },
+                "answer": {
+                  "type": "string"
+                }
+              }
             }
           },
           "repositoryStops": {
@@ -21444,8 +22451,11 @@
         }
       },
       "SizeEstimateStats": {
-        "type": "object",
-        "description": "起票日時で前後期間とprojectを絞る見込みと実際の比較。更新前の応答ではsizeEstimates自体が省略される。欠測を0にしない。実際は最後の独立レビュー。見込み0は倍率と2倍以上から除外し、過小見込みは行数が実際>riskLinesかつ見込み<=riskLines、ファイル数が実際>=riskFilesかつ見込み<riskFilesで数える。DB読取不能はunavailableとnullを返す。",
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "起票日時で前後期間とprojectを絞る見込みと実際の比較。更新前の応答ではsizeEstimates自体が省略される。欠測を0にしない。実際は最後の独立レビュー。見込み0は倍率と2倍以上から除外し、過小見込みは行数が実際>riskLinesかつ見込み<=riskLines、ファイル数が実際>=riskFilesかつ見込み<riskFilesで数える。DB読取不能時はsizeEstimatesがnullとなり、応答全体のunavailableに理由が入る。",
         "properties": {
           "project": {
             "type": [

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import {
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   existsSync,
   chmodSync,
   symlinkSync,
+  cpSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -1043,7 +1045,7 @@ function failureReasonFixtures(
         replacements: [
           { path: 'file.txt', from: 'unique-from-1', to: 'unique-to-1' },
         ],
-        reason: '置換元がありません: published/replaced.txt',
+        reason: '置換元と3方向マージが衝突: published/replaced.txt',
       },
       {
         paths: ['link.txt'],
@@ -1140,4 +1142,909 @@ test('登録方式の失敗理由: 機密を出さない', () => {
     const output = String(result.stdout) + String(result.stderr);
     for (const secret of secrets) assert.equal(output.includes(secret), false);
   });
+});
+
+function mergeFixture(
+  input: string,
+  from: string,
+  to: string,
+  reject: string[] = [],
+) {
+  const root = mkdtempSync(join(tmpdir(), 'public-merge-test-'));
+  const source = join(root, 'source');
+  mkdirSync(source);
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  writeFileSync(join(source, 'file.txt'), input);
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  const definition = {
+    paths: ['file.txt'],
+    replacements: [{ path: 'file.txt', from, to }],
+    reject,
+  };
+  const policy = join(root, 'policy.json');
+  writeFileSync(policy, JSON.stringify({ intake: definition }));
+  const output = join(root, 'output');
+  const build = () =>
+    spawnSync(
+      'sh',
+      [
+        resolve('scripts/build-public-source.sh'),
+        '--target',
+        'intake',
+        '--repo',
+        source,
+        '--ref',
+        'HEAD',
+        '--policy',
+        policy,
+        '--output',
+        output,
+      ],
+      { encoding: 'utf8' },
+    );
+  return { root, source, definition, output, build, git };
+}
+
+const mergeBase =
+  'first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\neleventh\ntwelfth\n';
+const mergePublic =
+  'PUBLIC\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\neleventh\ntwelfth\n';
+
+test('置換元の全文が変わっても変更を取り込む', () => {
+  const f = mergeFixture(
+    'first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\nCHANGED\ntwelfth\nADDED\n',
+    mergeBase,
+    mergePublic,
+  );
+  try {
+    const result = f.build();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(f.output, 'file.txt'), 'utf8'),
+      'PUBLIC\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\nCHANGED\ntwelfth\nADDED\n',
+    );
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('置換元と3方向マージが衝突', () => {
+  const f = mergeFixture(
+    'CHANGED\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\neleventh\ntwelfth\n',
+    mergeBase,
+    mergePublic,
+  );
+  try {
+    const result = f.build();
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /公開ソース生成失敗: 置換元と3方向マージが衝突: file\.txt/,
+    );
+    assert.equal(existsSync(f.output), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('取り込んだ行の禁止語', () => {
+  const f = mergeFixture(
+    'first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\nCHANGED\ntwelfth\nforbidden-value\n',
+    mergeBase,
+    mergePublic,
+    ['forbidden-value'],
+  );
+  try {
+    const result = f.build();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /公開前検査に失敗: file\.txt/);
+    assert.equal(existsSync(f.output), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('3方向マージ衝突の理由が届く', () => {
+  const f = mergeFixture(
+    'CHANGED\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nninth\ntenth\neleventh\ntwelfth\n',
+    mergeBase,
+    mergePublic,
+    ['forbidden-value'],
+  );
+  try {
+    const bin = join(f.root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'docker'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const registry = join(f.root, 'registry.json');
+    const jobs = join(f.root, 'jobs.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        intake: {
+          source: {
+            ...f.definition,
+            repo: f.source,
+            ci: 'intake',
+            verify: 'intake',
+            image: 'example@sha256:' + 'a'.repeat(64),
+          },
+          ref: 'HEAD',
+          publicRepo: f.source,
+          publicRef: 'HEAD',
+        },
+      }),
+    );
+    writeFileSync(
+      jobs,
+      JSON.stringify({ intake: { entry: 'public-source', registry } }),
+    );
+    const result = spawnSync(
+      'sh',
+      [
+        resolve('scripts/run-public-source-jobs.sh'),
+        '--prepare',
+        '--registry',
+        jobs,
+        '--output',
+        f.output,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: bin + ':' + process.env.PATH },
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.equal(
+      result.stdout,
+      'intake: 失敗（置換元と3方向マージが衝突: file.txt）\n',
+    );
+    for (const secret of [
+      'forbidden-value',
+      mergeBase,
+      mergePublic,
+      registry,
+      jobs,
+      f.source,
+      f.root,
+    ])
+      assert.equal((result.stdout + result.stderr).includes(secret), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+function autoFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'public-auto-'));
+  const source = join(root, 'source'),
+    destination = join(root, 'destination'),
+    bin = join(root, 'bin');
+  for (const dir of [source, destination, bin]) mkdirSync(dir);
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+  for (const dir of [source, destination]) {
+    git(dir, 'init', '-q');
+    git(dir, 'config', 'user.name', 'Test');
+    git(dir, 'config', 'user.email', 'test@example.invalid');
+    writeFileSync(
+      join(dir, 'file.txt'),
+      dir === source ? 'source\n' : 'public\n',
+    );
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-qm', 'fixture');
+  }
+  writeFileSync(
+    join(bin, 'docker'),
+    `#!${process.execPath}\nconst fs=require('node:fs'),cp=require('node:child_process'),a=process.argv; if(a.includes('inspect')) process.stdout.write('null'); else if(a.includes('format')) { const root=a.find(x=>x.startsWith('type=bind,source=')).split(',')[1].slice(7), file=a[a.length-1]; process.stdout.write(file==='format-write' ? '{}' : fs.readFileSync(root+'/'+file)); }\n`,
+    { mode: 0o755 },
+  );
+  const sourceDef = {
+    repo: source,
+    paths: ['file.txt'],
+    replacements: [],
+    reject: [] as string[],
+    ci: 'intake',
+    verify: 'intake',
+    image: 'example@sha256:' + 'a'.repeat(64),
+    exclude: [] as string[],
+    terms: undefined as { from: string; to: string }[] | undefined,
+  };
+  const registry = join(root, 'registry.json');
+  const commit = () => {
+    git(source, 'add', '-f', '.');
+    git(source, 'commit', '-qm', 'update');
+  };
+  const build = (output: string) => {
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        one: { ...sourceDef, sha: git(source, 'rev-parse', 'HEAD') },
+      }),
+    );
+    return spawnSync(
+      'sh',
+      [
+        resolve('scripts/build-public-source.sh'),
+        '--target',
+        'one',
+        '--registry',
+        registry,
+        '--output',
+        output,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: bin + ':' + process.env.PATH },
+      },
+    );
+  };
+  const publish = (output: string) => {
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        one: {
+          source: sourceDef,
+          ref: 'HEAD',
+          publicRepo: destination,
+          publicRef: 'HEAD',
+        },
+      }),
+    );
+    return spawnSync(
+      'sh',
+      [
+        resolve('scripts/publish-public-source.sh'),
+        '--target',
+        'one',
+        '--registry',
+        registry,
+        '--output',
+        output,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: bin + ':' + process.env.PATH },
+      },
+    );
+  };
+  return { root, source, destination, sourceDef, git, commit, build, publish };
+}
+
+test('収録パスに無い通常ファイルの自動収録', () => {
+  const f = autoFixture();
+  try {
+    for (const name of [
+      'new-one.txt',
+      'new-two.txt',
+      '.env',
+      'id_rsa',
+      'runtime/x.txt',
+      'excluded/x.txt',
+    ]) {
+      mkdirSync(join(f.source, name, '..'), { recursive: true });
+      writeFileSync(join(f.source, name), 'content\n');
+    }
+    f.sourceDef.exclude = ['excluded/'];
+    f.commit();
+    const output = join(f.root, 'output'),
+      result = f.publish(output);
+    assert.equal(result.status, 0, result.stderr);
+    for (const name of ['new-one.txt', 'new-two.txt'])
+      assert.equal(existsSync(join(output, name)), true);
+    for (const name of ['.env', 'id_rsa', 'runtime/x.txt', 'excluded/x.txt'])
+      assert.equal(existsSync(join(output, name)), false);
+    assert.equal(JSON.parse(result.stdout).autoAddedCount, 2);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('自動収録ファイルの禁止語', () => {
+  const f = autoFixture();
+  try {
+    writeFileSync(join(f.source, 'new.txt'), 'reject');
+    f.sourceDef.reject = ['reject'];
+    f.commit();
+    const output = join(f.root, 'output'),
+      result = f.build(output);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /公開ソース生成失敗: 公開前検査に失敗/);
+    assert.equal(existsSync(output), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('消えた収録パスと通常ファイルでない収録パス', () => {
+  const f = autoFixture();
+  try {
+    f.sourceDef.paths.push('gone.txt');
+    const output = join(f.root, 'output'),
+      result = f.build(output);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(join(output, 'gone.txt')), false);
+    symlinkSync('file.txt', join(f.source, 'link.txt'));
+    f.commit();
+    f.sourceDef.paths.push('link.txt');
+    const link = f.build(join(f.root, 'link-output'));
+    assert.equal(link.status, 1);
+    assert.match(link.stderr, /指定パスが通常ファイルではありません/);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('自動収録の証拠', () => {
+  const f = autoFixture();
+  try {
+    writeFileSync(join(f.source, 'new-evidence.txt'), 'new\n');
+    f.commit();
+    const prepared = f.publish(join(f.root, 'prepared'));
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const check = (result: typeof prepared, status: string, count: number) => {
+      assert.equal(result.status, 0, result.stderr);
+      const data = JSON.parse(result.stdout);
+      assert.equal(data.status, status);
+      assert.equal(Number.isInteger(data.autoAddedCount), true);
+      assert.equal(data.autoAddedCount, count);
+      assert.equal(result.stdout.includes('new-evidence.txt'), false);
+      return data;
+    };
+    const data = check(prepared, 'prepared', 1);
+    f.git(f.destination, 'reset', '--hard', data.commit);
+    check(f.publish(join(f.root, 'same')), 'no-diff', 1);
+    f.sourceDef.paths.push('new-evidence.txt');
+    check(f.publish(join(f.root, 'none')), 'no-diff', 0);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('対応表で全ファイルを生成し元の複数の変更に追従する', () => {
+  const f = autoFixture();
+  try {
+    f.sourceDef.paths = [];
+    f.sourceDef.terms = [
+      { from: 'private', to: 'public' },
+      { from: 'private-long', to: 'long' },
+    ];
+    f.sourceDef.exclude = ['excluded/'];
+    for (const name of [
+      'extra.txt',
+      '.env',
+      'id_rsa',
+      'runtime/x',
+      'excluded/x',
+    ]) {
+      mkdirSync(join(f.source, name, '..'), { recursive: true });
+      writeFileSync(join(f.source, name), 'private-long private\n');
+    }
+    for (const [i, value] of [
+      'private-long private\nold\n',
+      'private-long changed\nadded\n',
+      'private final\n',
+    ].entries()) {
+      writeFileSync(join(f.source, 'file.txt'), value);
+      f.commit();
+      const output = join(f.root, 'terms-' + i);
+      const result = f.publish(output);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).status, 'prepared');
+      assert.equal(
+        readFileSync(join(output, 'file.txt'), 'utf8'),
+        value
+          .replaceAll('private-long', 'long')
+          .replaceAll('private', 'public'),
+      );
+      assert.equal(
+        readFileSync(join(output, 'extra.txt'), 'utf8'),
+        'long public\n',
+      );
+      for (const name of ['.env', 'id_rsa', 'runtime/x', 'excluded/x'])
+        assert.equal(existsSync(join(output, name)), false);
+    }
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('対応表で worker runtime を自動収録し禁止パスを除外する', () => {
+  const f = autoFixture();
+  try {
+    f.sourceDef.paths = [];
+    f.sourceDef.terms = [{ from: 'privateword', to: 'publicword' }];
+    f.sourceDef.ci = 'worker';
+    f.sourceDef.verify = 'worker';
+    for (const name of [
+      'internal/runtime/x.go',
+      'internal/runtime/testdata/x.json',
+      'internal/runtime/credentials.go',
+      'runtime/x.txt',
+    ]) {
+      mkdirSync(join(f.source, name, '..'), { recursive: true });
+      writeFileSync(join(f.source, name), 'privateword\n');
+    }
+    f.commit();
+    const output = join(f.root, 'worker-output');
+    const worker = f.publish(output);
+    assert.equal(worker.status, 0, worker.stderr);
+    assert.equal(JSON.parse(worker.stdout).autoAddedCount, 3);
+    for (const name of [
+      'internal/runtime/x.go',
+      'internal/runtime/testdata/x.json',
+    ])
+      assert.equal(readFileSync(join(output, name), 'utf8'), 'publicword\n');
+    assert.equal(
+      existsSync(join(output, 'internal/runtime/credentials.go')),
+      false,
+    );
+    f.sourceDef.ci = 'intake';
+    f.sourceDef.verify = 'intake';
+    const intakeOutput = join(f.root, 'intake-output');
+    const intake = f.publish(intakeOutput);
+    assert.equal(intake.status, 0, intake.stderr);
+    assert.equal(existsSync(join(intakeOutput, 'runtime/x.txt')), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('対応表の検査は残った禁止語を漏らさず拒否する', () => {
+  const f = autoFixture();
+  try {
+    f.sourceDef.paths = [];
+    f.sourceDef.terms = [{ from: 'privateword', to: 'public' }];
+    f.sourceDef.reject = ['forbiddenword'];
+    for (const [i, value] of [
+      Buffer.from('forbiddenword'),
+      Buffer.concat([Buffer.from([255]), Buffer.from('privateword')]),
+    ].entries()) {
+      writeFileSync(join(f.source, 'file.txt'), value);
+      f.commit();
+      const output = join(f.root, 'bad-' + i),
+        result = f.publish(output);
+      assert.notEqual(result.status, 0);
+      assert.equal(existsSync(output), false);
+      for (const secret of ['privateword', 'forbiddenword'])
+        assert.equal((result.stdout + result.stderr).includes(secret), false);
+    }
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('対応表のrunnerの公開版から固定ハッシュを更新する', () => {
+  const f = autoFixture();
+  try {
+    f.sourceDef.paths = [];
+    f.sourceDef.terms = [{ from: 'privateword', to: 'public' }];
+    const runner = 'deploy/nas-host/install-github-actions-runner.sh';
+    mkdirSync(join(f.source, 'deploy/nas-host'), { recursive: true });
+    writeFileSync(join(f.source, runner), 'privateword\n');
+    for (const [i, hashes] of [
+      ['a'.repeat(64)],
+      [],
+      ['a'.repeat(64), 'b'.repeat(64)],
+    ].entries()) {
+      writeFileSync(
+        join(f.source, 'host-ssh.json'),
+        JSON.stringify({
+          operations: {
+            other: 'a'.repeat(64),
+            another: 'c'.repeat(64),
+            'install-github-actions-runner': hashes.join(' '),
+          },
+        }),
+      );
+      f.commit();
+      const output = join(f.root, 'hash-' + i),
+        result = f.publish(output);
+      if (i === 0) {
+        assert.equal(result.status, 0, result.stderr);
+        const hash = createHash('sha256')
+          .update(readFileSync(join(output, runner)))
+          .digest('hex');
+        const operations = JSON.parse(
+          readFileSync(join(output, 'host-ssh.json'), 'utf8'),
+        ).operations;
+        assert.equal(operations['install-github-actions-runner'], hash);
+        assert.equal(operations.other, 'a'.repeat(64));
+        assert.equal(operations.another, 'c'.repeat(64));
+      } else {
+        assert.notEqual(result.status, 0);
+        assert.equal(existsSync(output), false);
+      }
+    }
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+function formatFixture(inject = false, workerOnly = false) {
+  const f = autoFixture();
+  const log = join(f.root, 'format.log');
+  for (const file of [
+    'scripts/check-ts-quality.ts',
+    'client/scripts/source.ts',
+    'client/scripts/app-parts.json',
+    'client/package.json',
+  ]) {
+    mkdirSync(join(f.source, file, '..'), { recursive: true });
+    cpSync(resolve(file), join(f.source, file));
+  }
+  cpSync(resolve('client/src/ui'), join(f.source, 'client/src/ui'), {
+    recursive: true,
+  });
+  const dependencies = resolve('client/node_modules');
+  writeFileSync(
+    join(f.root, 'bin/docker'),
+    `#!${process.execPath}
+const fs=require('node:fs'), cp=require('node:child_process'), path=require('node:path'), a=process.argv;
+if(a.includes('inspect')) process.stdout.write('null');
+else if(a.includes('format')) {
+  const root=a.find(x=>x.startsWith('type=bind,source=')).split(',')[1].slice(7), file=a.at(-1);
+  fs.appendFileSync(${JSON.stringify(log)}, file+'\\n');
+  if(file.endsWith('.go')) {const r=cp.spawnSync('gofmt',[root+'/'+file]); if(r.status!==0) process.exit(1); process.stdout.write(r.stdout);}
+  else {
+    if(${workerOnly}) process.exit(1);
+    fs.symlinkSync(${JSON.stringify(dependencies)},root+'/client/node_modules');
+    const before={}; function walk(d){for(const e of fs.readdirSync(root+'/'+d,{withFileTypes:true})){const f=path.join(d,e.name);if(f==='client/node_modules')continue;if(e.isDirectory())walk(f);else before[f]=fs.readFileSync(root+'/'+f);}} walk('');
+    const r=cp.spawnSync(process.execPath,['scripts/check-ts-quality.ts','format-write'],{cwd:root,encoding:'utf8'});
+    const out={}; for(const [f,bytes] of Object.entries(before)){const after=fs.readFileSync(root+'/'+f);if(!bytes.equals(after))out[f]=after.toString('base64');fs.writeFileSync(root+'/'+f,bytes);}
+    fs.unlinkSync(root+'/client/node_modules'); if(r.status!==0) {process.stderr.write(r.stderr || ''); process.exit(1);}
+    if(${inject}) out['changed.ts']=Buffer.from('forbiddenword').toString('base64');
+    process.stdout.write(JSON.stringify(out));
+  }
+}
+`,
+    { mode: 0o755 },
+  );
+  f.sourceDef.terms = [{ from: 'privateword', to: 'publicword'.repeat(12) }];
+  return { ...f, log };
+}
+
+test('置き換えで長くなったTSは整形済みになる', () => {
+  const f = formatFixture();
+  try {
+    writeFileSync(
+      join(f.source, 'long.ts'),
+      "export const value = call('privateword', 'another argument');\n",
+    );
+    f.commit();
+    const output = join(f.root, 'output'),
+      result = f.publish(output);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, 'prepared');
+    assert.equal(
+      spawnSync(resolve('client/node_modules/.bin/prettier'), [
+        '--check',
+        '--single-quote',
+        join(output, 'long.ts'),
+      ]).status,
+      0,
+    );
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('置き換えで変わった大きなJSONは整形で失敗しない', () => {
+  const f = formatFixture();
+  try {
+    writeFileSync(
+      join(f.source, 'large.json'),
+      JSON.stringify({ value: 'privateword'.repeat(3000) }),
+    );
+    f.commit();
+    const result = f.publish(join(f.root, 'output'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, 'prepared');
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('生成物として外れたファイルは整形しない', () => {
+  const f = formatFixture();
+  try {
+    mkdirSync(join(f.source, 'scripts/lib'), { recursive: true });
+    writeFileSync(
+      join(f.source, 'scripts/lib/desk-contract.generated.ts'),
+      'export const x="privateword";\n',
+    );
+    f.commit();
+    const output = join(f.root, 'output');
+    const result = f.publish(output);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      readFileSync(join(output, 'scripts/lib/desk-contract.generated.ts')),
+      Buffer.from('export const x="' + 'publicword'.repeat(12) + '";\n'),
+    );
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('整形後も検査する', () => {
+  const f = formatFixture(true);
+  try {
+    f.sourceDef.reject = ['forbiddenword'];
+    writeFileSync(
+      join(f.source, 'changed.ts'),
+      "export const x = 'privateword';\n",
+    );
+    f.commit();
+    const output = join(f.root, 'output'),
+      result = f.build(output);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /公開前検査に失敗/);
+    assert.equal(existsSync(output), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('整形失敗の理由', () => {
+  const f = formatFixture();
+  try {
+    writeFileSync(join(f.source, 'aaa.json'), '{"value":"privateword"}\n');
+    writeFileSync(join(f.source, 'broken.ts'), 'const x = privateword;\n');
+    f.sourceDef.terms = [{ from: 'privateword', to: '"unterminated' }];
+    f.commit();
+    const registry = join(f.root, 'registry.json'),
+      jobs = join(f.root, 'jobs.json');
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        intake: {
+          source: f.sourceDef,
+          ref: 'HEAD',
+          publicRepo: f.destination,
+          publicRef: 'HEAD',
+        },
+      }),
+    );
+    writeFileSync(
+      jobs,
+      JSON.stringify({ intake: { entry: 'public-source', registry } }),
+    );
+    const result = spawnSync(
+      'sh',
+      [
+        resolve('scripts/run-public-source-jobs.sh'),
+        '--prepare',
+        '--registry',
+        jobs,
+        '--output',
+        join(f.root, 'output'),
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: join(f.root, 'bin') + ':' + process.env.PATH,
+        },
+      },
+    );
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, 'intake: 失敗（整形に失敗: broken.ts）\n');
+    for (const secret of ['aaa.json', 'privateword', 'unterminated', f.root])
+      assert.equal((result.stdout + result.stderr).includes(secret), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('整形の失敗箇所を特定できない場合は推測しない', () => {
+  const f = formatFixture(false, true);
+  try {
+    writeFileSync(join(f.source, 'changed.json'), '{"value":"privateword"}\n');
+    f.commit();
+    const result = f.build(join(f.root, 'output'));
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stderr, /changed\.json|privateword/);
+    assert.equal(result.stderr.includes(f.root), false);
+    assert.equal(existsSync(join(f.root, 'output')), false);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('Worker方式ではGo以外を整形せず置換後の候補を準備する', () => {
+  const f = formatFixture(false, true);
+  try {
+    f.sourceDef.ci = 'worker';
+    f.sourceDef.verify = 'worker';
+    writeFileSync(join(f.source, 'changed.md'), 'privateword   text\n');
+    f.commit();
+    const output = join(f.root, 'output');
+    const result = f.publish(output);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).status, 'prepared');
+    assert.equal(
+      readFileSync(join(output, 'changed.md'), 'utf8'),
+      'publicword'.repeat(12) + '   text\n',
+    );
+    assert.equal(
+      existsSync(f.log)
+        ? readFileSync(f.log, 'utf8')
+            .split('\n')
+            .filter((file) => file === 'changed.md').length
+        : 0,
+      0,
+    );
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('Goの整形', () => {
+  const f = formatFixture();
+  try {
+    f.sourceDef.ci = 'worker';
+    f.sourceDef.verify = 'worker';
+    f.sourceDef.terms = [{ from: 'privateword', to: 'publicword' }];
+    writeFileSync(
+      join(f.source, 'changed.go'),
+      'package main\nvar privateword=1\n',
+    );
+    f.commit();
+    const output = join(f.root, 'output'),
+      result = f.publish(output);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      execFileSync('gofmt', ['-l', join(output, 'changed.go')], {
+        encoding: 'utf8',
+      }),
+      '',
+    );
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+function stageFailureFixture(stage: string, diagnostic = 'formatter failed') {
+  const f = autoFixture();
+  const log = join(f.root, 'command.json');
+  const file = stage === 'gofmt' ? 'changed.go' : 'changed.ts';
+  writeFileSync(join(f.source, file), 'privateword\n');
+  f.sourceDef.terms = [{ from: 'privateword', to: 'publicword' }];
+  f.commit();
+  writeFileSync(
+    join(f.root, 'bin/docker'),
+    `#!${process.execPath}
+const fs=require('node:fs'), a=process.argv;
+if(a.includes('inspect')) process.stdout.write('null');
+else if(a.includes('format')) {
+ fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify(a));
+ process.stderr.write(${JSON.stringify('PUBLIC_SOURCE_STAGE:' + stage + '\n' + diagnostic + '\n')});
+ process.exit(1);
+}
+`,
+    { mode: 0o755 },
+  );
+  const registry = join(f.root, 'registry.json'),
+    jobs = join(f.root, 'jobs.json');
+  let runNumber = 0;
+  const run = () => {
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        intake: {
+          source: f.sourceDef,
+          ref: 'HEAD',
+          publicRepo: f.destination,
+          publicRef: 'HEAD',
+        },
+      }),
+    );
+    writeFileSync(
+      jobs,
+      JSON.stringify({ intake: { entry: 'public-source', registry } }),
+    );
+    return spawnSync(
+      'sh',
+      [
+        resolve('scripts/run-public-source-jobs.sh'),
+        '--prepare',
+        '--registry',
+        jobs,
+        '--output',
+        join(f.root, 'output-' + runNumber++),
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: join(f.root, 'bin') + ':' + process.env.PATH,
+        },
+      },
+    );
+  };
+  return { ...f, log, run };
+}
+
+test('整形コンテナはインストール前にキャッシュを準備する', () => {
+  const f = stageFailureFixture('install');
+  try {
+    assert.equal(f.run().status, 1);
+    const args: string[] = JSON.parse(readFileSync(f.log, 'utf8'));
+    const command = args[args.indexOf('-c') + 1];
+    const copy = command.indexOf(
+      'cp -a /opt/public-deps/cache /tmp/pnpm-cache',
+    );
+    const chmod = command.indexOf('chmod -R u+rwX /tmp/pnpm /tmp/pnpm-cache');
+    const cache = command.indexOf('export XDG_CACHE_HOME=/tmp/pnpm-cache');
+    const install = command.indexOf('pnpm --dir /tmp/src/client install');
+    assert.ok(copy >= 0 && copy < chmod && chmod < cache && cache < install);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('整形の各段の失敗を準備結果に表示する', () => {
+  for (const stage of ['install', 'format-write', 'collect', 'gofmt']) {
+    const f = stageFailureFixture(stage);
+    try {
+      const result = f.run();
+      assert.equal(result.status, 1);
+      assert.match(
+        result.stdout,
+        new RegExp(
+          `intake: 失敗（整形に失敗\\[${stage}\\]: .*｜formatter failed）`,
+        ),
+      );
+    } finally {
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('整形失敗の出力末尾の秘匿', () => {
+  const values = [
+    'fragment-secret',
+    'glpat-' + 'abcdefghijklmnopqrstuv',
+    'reject-secret',
+    'terms-secret',
+    'replacement-secret',
+    'alpha\tbeta',
+  ];
+  const f = stageFailureFixture('install', values.join(' '));
+  try {
+    f.sourceDef.reject = [values[2], 'first\r' + values[0], values[5]];
+    f.sourceDef.terms = [
+      { from: 'privateword', to: 'publicword' },
+      { from: values[3], to: 'otherword' },
+    ];
+    f.sourceDef.paths = ['file.txt'];
+    f.sourceDef.replacements = [
+      { path: 'file.txt', from: 'source', to: values[4] },
+    ];
+    for (const diagnostic of [...values, f.root]) {
+      writeFileSync(
+        join(f.root, 'bin/docker'),
+        `#!${process.execPath}\nif(process.argv.includes('inspect')) process.stdout.write('null'); else { process.stderr.write(${JSON.stringify('PUBLIC_SOURCE_STAGE:install\n' + diagnostic + '\n')}); process.exit(1); }\n`,
+        { mode: 0o755 },
+      );
+      const result = f.run();
+      assert.equal(result.status, 1);
+      for (const value of [...values, f.root])
+        assert.equal(
+          (result.stdout + result.stderr).includes(value),
+          false,
+          `leaked ${value} in ${diagnostic}: ${result.stdout} ${result.stderr}`,
+        );
+      assert.match(result.stdout, /\(非公開値を含むため省略\)/);
+      assert.equal(
+        (result.stdout + result.stderr).includes('alphabeta'),
+        false,
+      );
+    }
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
 });

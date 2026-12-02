@@ -14,14 +14,15 @@ func TestStateDiffFingerprintBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	head, branch, fp := strings.Repeat("a", 40), "work", "sha256:"+strings.Repeat("b", 64)
+	own := strings.Repeat("d", 40)
 	pr := int64(1)
-	report := Report{Epoch: 1, Status: "running", HeadSHA: Optional[string]{Present: true, Value: &head}, Branch: Optional[string]{Present: true, Value: &branch}, PR: Optional[int64]{Present: true, Value: &pr}, DiffFingerprint: Optional[string]{Present: true, Value: &fp}}
+	report := Report{Epoch: 1, Status: "running", HeadSHA: Optional[string]{Present: true, Value: &head}, Branch: Optional[string]{Present: true, Value: &branch}, PR: Optional[int64]{Present: true, Value: &pr}, DiffFingerprint: Optional[string]{Present: true, Value: &fp}, DiffOwnHead: Optional[string]{Present: true, Value: &own}}
 	saved, err := s.Report(ctx, id, "one", report)
 	if err != nil {
 		t.Fatal(err)
 	}
 	binding := saved.View["diffFingerprint"].(map[string]any)
-	if binding["value"] != fp || binding["headSha"] != head || binding["branch"] != branch || binding["pr"] != float64(pr) || binding["generation"] != float64(saved.Generation) || binding["jobId"] != float64(id) {
+	if binding["ownHead"] != own || binding["value"] != fp || binding["headSha"] != head || binding["branch"] != branch || binding["pr"] != float64(pr) || binding["generation"] != float64(saved.Generation) || binding["jobId"] != float64(id) {
 		t.Fatal(binding)
 	}
 	for _, key := range []string{"jobId", "generation", "branch", "pr", "headSha"} {
@@ -44,6 +45,7 @@ func TestStateDiffFingerprintBinding(t *testing.T) {
 		if _, err = s.Report(ctx, id, "one", report); err != nil {
 			t.Fatal(change, err)
 		}
+		report.DiffOwnHead = Optional[string]{}
 		report.DiffFingerprint = Optional[string]{}
 		switch change {
 		case "branch":
@@ -74,13 +76,15 @@ func TestStateDiffFingerprintBinding(t *testing.T) {
 		}
 	}
 	report.DiffFingerprint = Optional[string]{Present: true, Value: &fp}
+	report.DiffOwnHead = Optional[string]{Present: true, Value: &own}
 	if _, err = s.Report(ctx, id, "one", report); err != nil {
 		t.Fatal(err)
 	}
 	report.DiffFingerprint = Optional[string]{}
-	report.View = map[string]any{"diffFingerprint": map[string]any{"value": "forged"}, "finalApprovalTransfers": []any{"forged"}}
+	report.DiffOwnHead = Optional[string]{}
+	report.View = map[string]any{"diffFingerprint": map[string]any{"value": "forged", "ownHead": "forged"}, "finalApprovalTransfers": []any{"forged"}}
 	saved, err = s.Report(ctx, id, "one", report)
-	if err != nil || saved.View["diffFingerprint"].(map[string]any)["value"] != fp || saved.View["finalApprovalTransfers"] != nil {
+	if err != nil || (saved.View["diffFingerprint"].(map[string]any)["value"] != fp || saved.View["diffFingerprint"].(map[string]any)["ownHead"] != own) || saved.View["finalApprovalTransfers"] != nil {
 		t.Fatal(saved, err)
 	}
 	_, _, err = s.Renew(ctx, id, "one", 1, map[string]any{"diffFingerprint": "forged"})
@@ -88,7 +92,7 @@ func TestStateDiffFingerprintBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err = s.Get(ctx, id)
-	if err != nil || saved.View["diffFingerprint"].(map[string]any)["value"] != fp {
+	if err != nil || saved.View["diffFingerprint"].(map[string]any)["value"] != fp || saved.View["diffFingerprint"].(map[string]any)["ownHead"] != own {
 		t.Fatal(saved, err)
 	}
 	head = strings.Repeat("c", 40)

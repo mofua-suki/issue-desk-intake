@@ -45,3 +45,18 @@ func TestStallsLogMetricsRegression(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStallsCompletedImplementation(t *testing.T) {
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(20 * time.Minute)
+	events := []event{
+		{Job: 1, Host: "nas", Kind: "leased", At: start.Add(time.Minute), Data: map[string]any{"generation": float64(1), "epoch": float64(1), "phase": "running", "expiresAt": end.Format(time.RFC3339)}},
+		{Job: 1, Host: "nas", Kind: "state", At: start.Add(11 * time.Minute), Data: map[string]any{"generation": float64(1), "epoch": float64(1), "leaseHost": "nas", "to": "merged"}},
+	}
+	src := parseStalls([]logLine{{start, "起動 test"}, {end, "last"}}, end)
+	src.Segments = intersectStallSegments(src.Segments, replayStallEvents(events, end))
+	got := src.measure(Period{start, end}, "")
+	if got == nil || got["measured"] == nil || fleet.Object(got["parallel"])["activeMs"] != float64(600000) {
+		t.Fatal(got)
+	}
+}

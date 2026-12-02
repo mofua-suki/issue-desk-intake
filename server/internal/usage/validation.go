@@ -31,6 +31,20 @@ func RecordedRepairKind(value any) bool {
 	return oneOf(value, schema["recordedRepairKinds"]...)
 }
 
+var draftRepairField = regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$`)
+
+// ValidRepairField reports whether value is a repairField the usage rows keep for the repair kind:
+// the answer field name for draft_format, or the check that failed for execution_plan.
+func ValidRepairField(kind, value any) bool {
+	switch kind {
+	case "draft_format":
+		return text(value, 80) && draftRepairField.MatchString(fleet.Text(value))
+	case "execution_plan":
+		return oneOf(value, schema["executionPlanRepairFields"]...)
+	}
+	return false
+}
+
 // RecordedRepairKinds returns the format repair kinds stored in usage rows.
 func RecordedRepairKinds() []string {
 	return append([]string(nil), schema["recordedRepairKinds"]...)
@@ -177,7 +191,7 @@ func ValidUsage(row map[string]any) bool {
 				return false
 			}
 		case "repairField":
-			if row["repairKind"] != "draft_format" || !text(value, 80) || !regexp.MustCompile(`^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*$`).MatchString(fleet.Text(value)) {
+			if !ValidRepairField(row["repairKind"], value) {
 				return false
 			}
 		case "reviewFindingKinds":

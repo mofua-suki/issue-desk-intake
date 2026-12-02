@@ -98,10 +98,13 @@ func TestEnvironmentRepairNoticeOnlyOnNextResume(t *testing.T) {
 			}
 			value["ready"] = false
 		}
+		if calls > 4 {
+			value["ready"] = false
+		}
 		return measuredAnswer(value), nil
 	})
 	result, err := s.Turn(context.Background(), d)
-	if err != nil || calls != 4 || result["ready"] != false {
+	if err != nil || calls != 6 || result["ready"] != false {
 		t.Fatalf("calls=%d result=%v err=%v", calls, result, err)
 	}
 }

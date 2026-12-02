@@ -243,7 +243,7 @@ test('呼出元は依頼と照合済み成果物を保存し、一時bundleと�
       'remote',
       'add',
       'origin',
-      'gitea-nas:mofua-suki/issue-desk-worker.git',
+      'example-git:mofua-suki/issue-desk-worker.git',
     );
     fs.writeFileSync(
       path.join(bin, 'sh'),

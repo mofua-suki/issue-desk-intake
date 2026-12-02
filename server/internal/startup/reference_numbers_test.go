@@ -22,6 +22,39 @@ import (
 	"testing"
 )
 
+func TestReferenceNumberQuestionIdentity(t *testing.T) {
+	ctx := context.Background()
+	local := newAppStore(t)
+	index, err := numbers.OpenLedger(ctx, local.DB(), filepath.Join(t.TempDir(), "numbers.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = index.Assign(ctx, []numbers.List{{Project: "owner/repo", Issues: []numbers.Candidate{
+		{Number: 3, CreatedAt: "2026-01-01T00:00:00Z"},
+	}}}, []string{"owner/repo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = index.Assign(ctx, []numbers.List{{Project: "owner/repo", Issues: []numbers.Candidate{{Number: 4, CreatedAt: "2026-01-02T00:00:00Z"}}}}, []string{"owner/repo"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := App{Numbers: index}
+	d := consultations.Record{"project": "owner/repo", "messages": []any{map[string]any{"role": "user", "text": "共通番号4 と owner/repo#4"}}}
+	desks, err := a.referenceDesks(ctx, d)
+	if err != nil || len(desks) != 2 || desks[0] != 4 || desks[1] != 5 {
+		t.Fatal(desks, err)
+	}
+	first, ok, err := index.Issue(ctx, desks[0])
+	if err != nil || !ok || first.Number != 3 {
+		t.Fatal(first, ok, err)
+	}
+	second, ok, err := index.Issue(ctx, desks[1])
+	if err != nil || !ok || second.Number != 4 {
+		t.Fatal(second, ok, err)
+	}
+}
+
 func TestPostgresReferencesResolveQualifiedNumbersHistoryAndCurrentAcceptance(t *testing.T) {
 	pg := appPostgres(t)
 	ctx := context.Background()

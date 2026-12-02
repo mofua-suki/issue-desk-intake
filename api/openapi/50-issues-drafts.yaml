@@ -7,7 +7,7 @@
             {
               'operationId': 'post_api_issues',
               'summary': '受付AIの相談を始め起票を依頼',
-              'description': '調査専用Issueと自動監視由来の新規起票は禁止。保存済みの該当相談も再開・確定を拒否し、読取時はfilingRefusalに理由を返す。履歴は削除しない。不正なdespitePendingは永続受領前に400で拒否し、受領記録・下書き・AIを作らない。認証・対象権限・最低限の入力検査後、本文・送り手・指定値・再開状態を既存SQLiteへ永続保存して202を返す。保存失敗は成功にしない。外部照合と受付AIは応答後に既存の送り手/プロジェクト単位の直列化で開始する。providerはcodex/claudeを明示する。receiptIdとrequestIdは入力idと同じで、従来の応答idも予定の下書きIDを保つ。draftIdは初回発言の保存前はnull、保存後は下書きID。同じ送り手・同じID・同じ本文と指定値の再送は同じ受領。別内容へのID流用は409で外部処理を開始しない。他所有者の対応は公開しない。GET /api/drafts/{id}で受付IDを読むと、receiptStateでaccepted/processing/waiting/completed/rejected/failed/unknownを区別できる。受付済みは起票成功ではない。受領後のpending_similar_draft等はGETのerror/errorCodeに理由と既存相談への案内を保存する。この拒否では受付AIを呼ばず下書きも作らない。despitePendingによる別依頼の開始は新しい送信IDで一致するdraftと理由を指定する。候補は所有者別に見える範囲のduplicateHintsへ渡し、候補があっても一律に409で拒否せず、題名だけで停止しない。notDuplicateは照合の省略ではなく互換記録用。保存済み受領は起動時復旧で初回発言を照合して再開し、通常回答・hold確定・投稿結果不明の既存保証を保つ。',
+              'description': '調査専用Issueと自動監視由来の新規起票は禁止。保存済みの該当相談も再開・確定を拒否し、読取時はfilingRefusalに理由を返す。履歴は削除しない。不正なdespitePendingは永続受領前に400で拒否し、受領記録・下書き・AIを作らない。認証・対象権限・最低限の入力検査後、本文・送り手・指定値・再開状態を既存SQLiteへ永続保存して202を返す。保存失敗は成功にしない。外部照合と受付AIは応答後に既存の送り手/プロジェクト単位の直列化で開始する。providerはcodex/claude/antigravityを指定できる。receiptIdとrequestIdは入力idと同じで、従来の応答idも予定の下書きIDを保つ。draftIdは初回発言の保存前はnull、保存後は下書きID。同じ送り手・同じID・同じ本文と指定値の再送は同じ受領。別内容へのID流用は409で外部処理を開始しない。他所有者の対応は公開しない。GET /api/drafts/{id}で受付IDを読むと、receiptStateでaccepted/processing/waiting/completed/rejected/failed/unknownを区別できる。受付済みは起票成功ではない。受領後のpending_similar_draft等はGETのerror/errorCodeに理由と既存相談への案内を保存する。この拒否では受付AIを呼ばず下書きも作らない。despitePendingによる別依頼の開始は新しい送信IDで一致するdraftと理由を指定する。候補は所有者別に見える範囲のduplicateHintsへ渡し、候補があっても一律に409で拒否せず、題名だけで停止しない。notDuplicateは照合の省略ではなく互換記録用。保存済み受領は起動時復旧で初回発言を照合して再開し、通常回答・hold確定・投稿結果不明の既存保証を保つ。',
               'x-issue-desk-delegate': false,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -55,11 +55,11 @@
                                   'consultationProvider':
                                     {
                                       'type': 'string',
-                                      'enum': ['codex', 'claude'],
+                                      'enum': ['codex', 'claude', 'antigravity'],
                                       'default': 'codex',
                                       'description': '相談元のAI。実装のproviderとは独立して保存する。',
                                     },
-                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude'] },
+                                  'provider': { 'type': 'string', 'enum': ['codex', 'claude', 'antigravity'] },
                                   'text': { 'type': 'string' },
                                   'readEvidence': {"type": "object", "description": "起票側が読んだ範囲と出典付き事実。JSON全体は65536 bytes以下。再送時は同じ値が必要。", "required": ["version", "documents", "facts"], "properties": {"version": {"type": "integer", "enum": [1]}, "documents": {"type": "array", "maxItems": 16, "items": {"type": "object", "required": ["id", "project", "path", "revision", "start", "end", "text"], "properties": {"id": {"type": "string", "minLength": 1}, "project": {"type": "string", "minLength": 1}, "path": {"type": "string", "minLength": 1}, "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "start": {"type": "integer", "minimum": 1}, "end": {"type": "integer", "minimum": 1}, "text": {"type": "string", "minLength": 1}}}}, "facts": {"type": "array", "maxItems": 64, "items": {"type": "object", "required": ["statement", "documents"], "properties": {"statement": {"type": "string", "minLength": 1}, "documents": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}}}},
                                   'priority': { 'type': 'string', 'enum': ['high', 'normal'] },
@@ -100,7 +100,7 @@
             {
               'operationId': 'get_api_issues',
               'summary': 'Issue一覧',
-              'description': 'server/internal/issueapi/read.go の row が作る行。画面のみ後続案を確認、トークン/一時キーは読取。保留・失敗・停止ジョブは未了承認をpendingFinalApprovals（id・headSha・scope・reason・fingerprint・target・operation・condition）、計画の読取不能をfinalApprovalsUnavailableとして返す。具体的な質問、実装回数・使用量の上限判断、削除・権限ファイルの承認待ちと現在のレビューのuserJudgmentsはrequiresUser=trueを返す。質問の記録が欠けた保留は未確認と表示し、自動操作を拒否する。判断根拠や自動再開条件のない保留は停止中に分類する。詳細のsummary表示でも保持する。これらは表示用であり操作の認可には使わない。配列では欠けた行を示せないため、候補のリポジトリを1つでも読めなければ一覧全体を503にし、理由に読めなかったリポジトリを書く（読めた候補だけの一覧はGET /api/issues/searchのunreadProjects・incompleteで取る）。scope=activeは画面の対応中の範囲（GET /api/list?tabs=activeと同じ絞り込み）のIssueだけを返す。開いたIssueはすべて残す。閉じたIssueは、表示状態がrunning・publishing・scope_waiting・releasing・deployingのもの、継続待ちのもの、受入条件の確認が未了のもの、同じ範囲に残る相談（引き継ぎと分割の子を除く）が起票結果・調査Issueとして記録したものとその相談から起票したもの、処理中のクローズ依頼の対象だけを残す。残した行の内容は全件と同じ。省略時は全件を返し、active以外の値は400。scope=activeでも候補のリポジトリを1つでも読めなければ503。',
+              'description': 'server/internal/issueapi/read.go の row が作る行。ジョブのある行はgenerationに現在の世代を返し、ジョブがなければ省略する。画面のみ後続案を確認、トークン/一時キーは読取。保留・失敗・停止ジョブは未了承認をpendingFinalApprovals（id・headSha・scope・reason・fingerprint・target・operation・condition）、計画の読取不能をfinalApprovalsUnavailableとして返す。具体的な質問、実装回数・使用量の上限判断、削除・権限ファイルの承認待ちと現在のレビューのuserJudgmentsはrequiresUser=trueを返す。質問の記録が欠けた保留は未確認と表示し、自動操作を拒否する。判断根拠や自動再開条件のない保留は停止中に分類する。詳細のsummary表示でも保持する。これらは表示用であり操作の認可には使わない。配列では欠けた行を示せないため、候補のリポジトリを1つでも読めなければ一覧全体を503にし、理由に読めなかったリポジトリを書く（読めた候補だけの一覧はGET /api/issues/searchのunreadProjects・incompleteで取る）。scope=activeは画面の対応中の範囲（GET /api/list?tabs=activeと同じ絞り込み）のIssueだけを返す。開いたIssueはすべて残す。閉じたIssueは、表示状態がrunning・publishing・scope_waiting・releasing・deployingのもの、継続待ちのもの、受入条件の確認が未了のもの、同じ範囲に残る相談（引き継ぎと分割の子を除く）が起票結果・調査Issueとして記録したものとその相談から起票したもの、処理中のクローズ依頼の対象だけを残す。残した行の内容は全件と同じ。省略時は全件を返し、active以外の値は400。scope=activeでも候補のリポジトリを1つでも読めなければ503。',
               'x-issue-desk-delegate': false,
               'security': [{ 'screenSession': [] }, { 'cliKey': [] }, { 'pcToken': [] }],
               'responses':
@@ -357,7 +357,7 @@
             {
               'operationId': 'post_api_drafts',
               'summary': '画面の相談を作成',
-              'description': '保管済みの起票先は409 repository_archivedで拒否する。保管状態を照会できないときは作成を続ける。',
+              'description': '保管済みの起票先は409 repository_archivedで拒否する。Giteaに存在しない起票先は409 repository_not_foundで拒否する。404以外の照会失敗は作成を続ける。',
               'x-issue-desk-delegate': false,
               'security': [{ 'screenSession': [], 'csrfToken': [] }, { 'cliKey': [] }],
               'responses':
@@ -401,7 +401,7 @@
                                   'consultationProvider':
                                     {
                                       'type': 'string',
-                                      'enum': ['codex', 'claude'],
+                                      'enum': ['codex', 'claude', 'antigravity'],
                                       'default': 'codex',
                                       'description': '相談元のAI。実装のproviderとは独立して保存する。',
                                     },
@@ -642,7 +642,7 @@
                 {
                   '200':
                     {
-                      'description': 'recordsはdraft・project・title（空ならnull）・operation（discard/todo）・at・createdAt・via（screen/key/token/intake/unknown）・tokenName・reason・parentを持つ。usedはrows（その下書きの操作時刻以前の受付使用量行数）・weighted（usageWeightsによる既知の合計、既知が無ければnull）・missing（重み付きの量が不明の行数）。使用量DBが読めなくても200で各usedはnull、応答全体のreasonに秘密を伏せた理由を返す。正常時の応答全体のreasonはnull。',
+                      'description': 'recordsはdraft・project・title（空ならnull）・operation（discard/todo）・at・createdAt・via（screen/key/token/intake/unknown）・tokenName・reason・parentを持つ。parentは分割子の親相談IDで、記録がない場合はnull。usedはrows（その下書きの操作時刻以前の受付使用量行数）・weighted（usageWeightsによる既知の合計、既知が無ければnull）・missing（重み付きの量が不明の行数）。使用量DBが読めなくても200で各usedはnull、応答全体のreasonに秘密を伏せた理由を返す。正常時の応答全体のreasonはnull。',
                       'content':
                         {
                           'application/json':

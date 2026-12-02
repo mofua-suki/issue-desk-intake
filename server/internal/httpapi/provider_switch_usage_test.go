@@ -297,3 +297,49 @@ func TestUsageImpactQueryOnPersistedEvents(t *testing.T) {
 		t.Fatalf("counts: %#v", got)
 	}
 }
+
+func TestAntigravityWorkerUsageCheckAutomaticUsage(t *testing.T) {
+	handler, db, token := workerFixture(t)
+	var id int64
+	if err := db.QueryRow(`INSERT INTO jobs(repo,issue,title,provider,status,generation,lease_host,lease_epoch,lease_expires_at,view) VALUES('owner/repo',20,'agy usage','antigravity','running',1,'nas',1,now()+interval '1 hour','{}') RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/jobs/" + fmtInt(id) + "/events"
+	row := map[string]any{
+		"at":              "2026-11-01T00:00:00.000Z",
+		"host":            "nas",
+		"source":          "worker",
+		"repo":            "owner/repo",
+		"issue":           20,
+		"provider":        "antigravity",
+		"step":            "実装",
+		"inputTokens":     100,
+		"cacheReadTokens": 40,
+		"outputTokens":    2,
+	}
+	check := func() (int, map[string]any) {
+		raw, err := json.Marshal(map[string]any{"epoch": 1, "kind": "implementation_usage_check", "data": map[string]any{"rows": []any{row}, "skipped": 0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workerRequest(t, handler, token, "POST", path, string(raw))
+	}
+	status, result := check()
+	if status != 200 || result["usageLimitReason"] != nil {
+		t.Fatalf("Antigravity Workerの使用量でCheckAutomaticUsageが通りませんでした: %d %v", status, result)
+	}
+	row["inputTokens"] = 9000000
+	status, result = check()
+	reason, _ := result["usageLimitReason"].(string)
+	if status != 200 || !strings.Contains(reason, "上限") || strings.Contains(reason, "未知") {
+		t.Fatalf("上限超過の理由が不正です: %d %v", status, result)
+	}
+	delete(row, "inputTokens")
+	delete(row, "cacheReadTokens")
+	delete(row, "outputTokens")
+	status, result = check()
+	reason, _ = result["usageLimitReason"].(string)
+	if status != 200 || !strings.Contains(reason, "未知") {
+		t.Fatalf("トークン欠測が未知扱いになりませんでした: %d %v", status, result)
+	}
+}

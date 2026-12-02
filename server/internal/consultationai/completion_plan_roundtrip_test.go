@@ -43,19 +43,28 @@ func testCompletionRewriteRoundtrip(t *testing.T, proxy, auto, split bool) {
 			turn := 0
 			proxyCalls := 0
 			carriedQuestion := ""
-			s, _ := testService(t, func(_ context.Context, request ai.Request) (ai.Answer, error) {
+			s, _ := testService(t, func(ctx context.Context, request ai.Request) (ai.Answer, error) {
 				if filepath.Base(request.SchemaFile) == "proxy.schema.json" {
 					proxyCalls++
 					// The controller's approval question must never reach the proxy.
 					return measuredAnswer(Record{"answers": []any{Record{"index": 1, "decision": "answer", "category": "fact", "answer": "README.mdに記載", "evidence": []any{Record{"kind": "document", "source": "README.md", "location": "1行目"}}}}, "readFiles": []any{}}), nil
 				}
 				value := reply()
+				if proxy {
+					value["questionResolutions"] = []any{}
+				}
 				value["ready"], value["title"], value["body"], value["questions"] = true, "接続の設定を変更する", "固定した受入条件で検証する", []any{}
 				if turn == 2 {
 					value["ready"], value["questions"], value["reply"] = false, []any{carriedQuestion}, "質問が残ります。起票案を確定しました。"
 				}
+				if detail, ok := ctx.Value(repairDetailKey{}).(repairDetail); ok && detail.kind == "completion_readiness" {
+					value["ready"], value["questions"] = true, []any{}
+				}
 				if proxy && turn == 1 {
 					value["questions"] = []any{"実装資料はどこですか"}
+					if variant == "ref" {
+						value["questions"] = []any{strings.Repeat("資料", 600) + "はどこですか"}
+					}
 				}
 				if split {
 					value["splitIssues"] = []any{Record{"title": "子1", "purpose": "実装", "acceptance": []any{"確認: `go test ./...` → 期待: 終了コード0"}}, Record{"title": "子2", "purpose": "検証", "acceptance": []any{"確認: `go test ./...` → 期待: 終了コード0"}}}
@@ -131,6 +140,10 @@ func testCompletionRewriteRoundtrip(t *testing.T, proxy, auto, split bool) {
 				messages := fleet.Elements(saved["messages"])
 				if proxyCalls != 1 || len(messages) != 3 || fleet.Object(messages[2])["role"] != "proxy" || len(fleet.Elements(saved["questions"])) != 1 {
 					t.Fatal("proxy SaveProxy path did not keep the controller question", saved, proxyCalls)
+				}
+				items := fleet.Elements(saved["questionState"])
+				if len(items) != 1 || fleet.Object(items[0])["resolved"] != true || fleet.Object(items[0])["messageId"] != fleet.Object(messages[2])["id"] {
+					t.Fatal("代理回答の解決状態が保存されなかった", items)
 				}
 				var count int
 				if err := s.options.Records.DB.QueryRowContext(ctx, "SELECT count(*) FROM proxy_answers WHERE draft=?", id).Scan(&count); err != nil || count != 1 {

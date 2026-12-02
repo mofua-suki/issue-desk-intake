@@ -1,5 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { registration } from '../scripts/mac-registration.ts';
 
 const repo = 'mofua-suki/sample-expense-client';
@@ -73,6 +83,39 @@ test('テスト専用の登録は実装担当を増やさず全実装PCに検証
     result.fleet.hosts['macbook-test'].repositories[0].testTimeoutSeconds,
     undefined,
   );
+});
+
+test('alarm-checklistのMac登録は両段を実行し失敗を伝える', () => {
+  const [fleet, assignments] = fixture();
+  const alarm = 'mofua-suki/alarm-checklist';
+  for (const host of ['first', 'second']) {
+    fleet.hosts[host].repositories[0].name = alarm;
+    assignments.hosts[host].repositories[alarm] =
+      assignments.hosts[host].repositories[repo];
+    delete assignments.hosts[host].repositories[repo];
+  }
+  const result = registration(fleet, assignments, {
+    name: 'macbook',
+    role: 'test-only',
+    home: '/Users/tester',
+    repo: alarm,
+  });
+  const command =
+    result.fleet.hosts['macbook-test'].repositories[0].testCommand;
+  const dir = mkdtempSync(join(tmpdir(), 'mac-registration-'));
+  try {
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(
+      join(dir, 'scripts/verify-apple.sh'),
+      'printf "%s\\n" "$1" >> calls\n[ "$1" != alarmkit ] || exit 3\n',
+    );
+    const run = spawnSync(command[0], command.slice(1), { cwd: dir });
+    assert.equal(run.error, undefined);
+    assert.equal(run.status, 3);
+    assert.equal(readFileSync(join(dir, 'calls'), 'utf8'), 'ios\nalarmkit\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('実装兼用は別IDのLinux Workerを末尾の順位に追加する', () => {
@@ -219,11 +262,16 @@ test('登録済みMacはテスト専用で、対象の実装担当はMacBook Pro
       assignments.hosts[host].testRepositories,
     );
     for (const entry of fleet.hosts[host].repositories) {
-      assert.deepEqual(entry.testCommand, [
-        'sh',
-        'scripts/verify-apple.sh',
-        'ios',
-      ]);
+      assert.deepEqual(
+        entry.testCommand,
+        entry.name === 'mofua-suki/alarm-checklist'
+          ? [
+              'sh',
+              '-c',
+              'sh scripts/verify-apple.sh ios && sh scripts/verify-apple.sh alarmkit',
+            ]
+          : ['sh', 'scripts/verify-apple.sh', 'ios'],
+      );
       assert.equal('testTimeoutSeconds' in entry, 'testTimeoutReview' in entry);
     }
   }

@@ -142,3 +142,30 @@ func TestEstimateScopeBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalizeNoChangesScope(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope Record
+		valid bool
+	}{
+		{"none", Record{"known": true, "none": true, "paths": []any{}}, true},
+		{"conflicting paths", Record{"known": true, "none": true, "paths": []any{"a.go"}}, false},
+		{"conflicting unknown", Record{"known": false, "none": true, "paths": []any{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, d := testService(t, func(context.Context, ai.Request) (ai.Answer, error) {
+				v := reply()
+				v["changeScope"] = tc.scope
+				return measuredAnswer(v), nil
+			})
+			got, err := s.Turn(context.Background(), d)
+			if (err == nil) != tc.valid {
+				t.Fatalf("result=%v err=%v", got, err)
+			}
+			if tc.valid && fleet.Object(got["changeScope"])["none"] != true {
+				t.Fatalf("result=%v", got)
+			}
+		})
+	}
+}

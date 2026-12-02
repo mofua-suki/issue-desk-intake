@@ -30,13 +30,14 @@ func TestStateDiffFingerprintContractHTTP(t *testing.T) {
 	}
 	path := "/api/v1/jobs/" + fmtInt(id) + "/state"
 	head, fp := strings.Repeat("a", 40), "sha256:"+strings.Repeat("b", 64)
-	body := `{"epoch":1,"status":"running","branch":"work","pr":1,"headSha":"` + head + `","diffFingerprint":"` + fp + `"}`
+	own := strings.Repeat("c", 40)
+	body := `{"epoch":1,"status":"running","branch":"work","pr":1,"headSha":"` + head + `","diffFingerprint":"` + fp + `","diffOwnHead":"` + own + `"}`
 	status, result := workerRequest(t, handler, token, "POST", path, body)
 	if status != 200 {
 		t.Fatal(status, result)
 	}
 	stored := result["job"].(map[string]any)["view"].(map[string]any)["diffFingerprint"].(map[string]any)
-	if stored["value"] != fp || stored["headSha"] != head {
+	if stored["value"] != fp || stored["headSha"] != head || stored["ownHead"] != own {
 		t.Fatal(stored)
 	}
 	for _, input := range []string{`""`, `"sha256:ABC"`, `42`} {
@@ -48,6 +49,27 @@ func TestStateDiffFingerprintContractHTTP(t *testing.T) {
 	status, _ = workerRequest(t, handler, token, "POST", path, `{"epoch":1,"status":"running","diffFingerprint":"`+fp+`"}`)
 	if status != 400 {
 		t.Fatal("missing head", status)
+	}
+	for _, fields := range []string{
+		`"headSha":"` + head + `","diffFingerprint":"` + fp + `","diffOwnHead":"ABC"`,
+		`"headSha":"` + head + `","diffFingerprint":"` + fp + `","diffOwnHead":null`,
+		`"headSha":"` + head + `","diffOwnHead":"` + own + `"`,
+		`"diffFingerprint":"` + fp + `","diffOwnHead":"` + own + `"`,
+		`"headSha":"` + head + `","diffFingerprint":null,"diffOwnHead":"` + own + `"`,
+	} {
+		status, _ = workerRequest(t, handler, token, "POST", path, `{"epoch":1,"status":"running",`+fields+`}`)
+		if status != 400 {
+			t.Fatalf("invalid ownHead %s: %d", fields, status)
+		}
+	}
+	// A legacy report remains valid and replaces the binding without inventing ownHead.
+	status, result = workerRequest(t, handler, token, "POST", path, `{"epoch":1,"status":"running","headSha":"`+head+`","diffFingerprint":"`+fp+`"}`)
+	if status != 200 {
+		t.Fatal(status, result)
+	}
+	stored = result["job"].(map[string]any)["view"].(map[string]any)["diffFingerprint"].(map[string]any)
+	if _, exists := stored["ownHead"]; exists {
+		t.Fatal(stored)
 	}
 	otherHead, otherFP := strings.Repeat("c", 40), "sha256:"+strings.Repeat("d", 64)
 	rejected := `{"epoch":2,"status":"running","headSha":"` + otherHead + `","diffFingerprint":"` + otherFP + `"}`

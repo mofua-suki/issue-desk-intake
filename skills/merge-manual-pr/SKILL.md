@@ -55,6 +55,12 @@ sh ~/.issue-desk/desk-pc direct-pr.ts resume --save <作業ツリー>/.tmp/pr-me
 
 ワーカーは、そのリポジトリの実装・レビュー・配置とマージの番を調整し、既存処理の合間にマージする。依頼は受付の共有DBに置かれ、implementersにいるPCが引き取る。各PCのruntimeへファイルを置いたり、GiteaのUI/APIで直接マージしたりしない。例外は、ワーカー停止を確かめ、利用者が今すぐのマージを明示したときだけ。
 
+## Issueのない直接PRを閉じる
+
+同一リポジトリの未マージで、空でない `chat/` 枝のPRが対象。共通API手順の `operation` で `POST /api/v1/requests` に、保存した依頼ID、`kind: "pr_close"`、`repo`、`payload: {"number": 123}` を送る。番号は実際のPR番号に替え、`issue` は省略する（nullは不可）。Issue付きの場合は閉じたIssue番号を `issue` に指定する。
+
+同じ依頼IDで `GET /api/v1/requests/{id}` を読み、`done` と `result.status` を確認する。`closed` は完了、`already_closed` は既にクローズ済み。`refused` や `failed` は理由を確認し、`queued` / `claimed` や読取失敗を成功と扱わない。`skipped` も結果を確認する。
+
 ## 個別承認と失敗
 
 - 権限ファイル・データ削除SQLの変更は、利用者が対象の保護対象操作とhead SHAを特定して承認した発言を `payload.approval`、会話にあるその発言の日時を `payload.instructionAt` に入れる。PR作成前の承認も対象を特定できれば、作成依頼の `payload.approval`・`payload.instructionAt` に入れ、マージ依頼の `payload.approvalRequest` で指して使う（事前承認）。AIの要約や判断で代えない。通常のIssue向け権限承認APIには送らない。記号回答は見せた質問文と回答を組にして原文のまま記録する。
@@ -77,4 +83,4 @@ sh ~/.issue-desk/desk-pc direct-pr.ts resume --save <作業ツリー>/.tmp/pr-me
 
 受付のIssueをこの直接PRで全て実装した場合は、マージ成功後に [Issue終了の手順](../issue-desk-issue-control/refs/close-issue.md) で `reason: "other_route"` と根拠の `owner/repo#PR番号` を添えて閉じる。一部だけなら閉じず残件を保つ。マージ前には閉じない。
 
-反映はNASのsystemdタイマーと各PCのhostd・rc-updateなど既存のホスト更新で確認する。対象SHA・稼働版・SkillやCLIの配布版・更新結果を照合し、マージと反映を区別する。すぐ反映されなくても手でpullや再起動をしない。条件と版の詳細は [チャット配布](../../docs/chat-operations.md) と [change-ordering](../change-ordering/SKILL.md) を参照する。
+反映はNASのsystemdタイマーと各PCのhostd・rc-updateなど既存のホスト更新で確認する。対象SHA・稼働版・SkillやCLIの配布版・更新結果を照合し、マージと反映を区別する。すぐ反映されなくても手でpullや再起動をしない。条件と版の詳細は mofua-suki/issue-desk-intake の `docs/chat-operations.md` と [change-ordering](../change-ordering/SKILL.md) を参照する。

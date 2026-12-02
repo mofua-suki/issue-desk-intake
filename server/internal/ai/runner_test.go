@@ -180,7 +180,7 @@ func TestValidationFieldShippedIntakeSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := []byte(`{"executionPlan":null,"completionPlan":null,"reply":"","basisConflicts":[],"title":123,"body":"","ready":false,"readFiles":[],"reviewedFiles":[],"questions":[],"imageReviews":[],"splitIssues":[],"crossProject":{"reason":"","scopes":[],"approvalMessageId":""},"changeScope":{"known":false,"paths":[],"reason":""},"dependsOnIssues":[],"kind":"implementation","escalate":false,"escalateReason":"","heavyReason":"","workType":"bugfix","estimate":{"lines":0,"files":0}}`)
+	data := []byte(`{"independentQuestions":[],"questionResolutions":[],"executionPlan":null,"completionPlan":null,"reply":"","basisConflicts":[],"title":123,"body":"","ready":false,"readFiles":[],"reviewedFiles":[],"questions":[],"imageReviews":[],"splitIssues":[],"crossProject":{"reason":"","scopes":[],"approvalMessageId":""},"changeScope":{"known":false,"paths":[],"reason":"","none":false},"dependsOnIssues":[],"kind":"implementation","escalate":false,"escalateReason":"","heavyReason":"","workType":"bugfix","estimate":{"lines":0,"files":0}}`)
 	if got := validationField(schema, raw, data); got != "title" {
 		t.Fatalf("field = %q", got)
 	}

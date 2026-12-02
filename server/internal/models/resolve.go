@@ -3,7 +3,7 @@ package models
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/usage"
@@ -45,8 +45,8 @@ func provider(d map[string]any) (string, error) {
 		return "codex", nil
 	}
 	p, ok := value.(string)
-	if !ok || p != "codex" && p != "claude" {
-		return "", contract.NewProblem(400, "consultationProvider は codex または claude です。", "")
+	if !ok || p != "codex" && p != "claude" && p != "antigravity" {
+		return "", contract.NewProblem(400, "consultationProvider は codex、claude、antigravity のいずれかです。", "")
 	}
 	return p, nil
 }
@@ -60,6 +60,14 @@ func tierSettings(c map[string]any, p, level string) Settings {
 		out.Model = equivalent(c, claude, fleet.Text(c["model"]))
 	}
 	entry := fleet.Object(tiers(c)[level])
+	if p == "antigravity" {
+		out.Model = antigravityConsultationModel()
+		out.Effort = "high"
+		if level == "light" {
+			out.Effort = "low"
+		}
+		return out
+	}
 	model := ""
 	if p == "claude" {
 		model = fleet.Text(entry["claudeModel"])
@@ -72,6 +80,10 @@ func tierSettings(c map[string]any, p, level string) Settings {
 	}
 	return out
 }
+func antigravityConsultationModel() string {
+	return "gemini-4-neon-high"
+}
+
 func TierSettings(c, d map[string]any, level string) (Settings, error) {
 	p, e := provider(d)
 	if e != nil {
@@ -86,29 +98,14 @@ func (s *Service) active(ctx context.Context, p string) (map[string]any, error) 
 	var raw []byte
 	var expires sql.NullTime
 	e := s.DB.QueryRowContext(ctx, "SELECT value,expires_at FROM settings WHERE key=$1", "providerDisable."+p).Scan(&raw, &expires)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {
 		return nil, e
 	}
-	var entry map[string]any
-	if json.Unmarshal(raw, &entry) != nil {
-		return nil, nil
-	}
-	now := time.Now()
-	if s.Now != nil {
-		now = s.Now()
-	}
-	until, e := parseUntil(fleet.Text(entry["until"]))
-	if e != nil || !until.After(now) || expires.Valid && !expires.Time.After(now) {
-		return nil, nil
-	}
-	set, e := parseUntil(fleet.Text(entry["setAt"]))
-	if e != nil || !until.After(set) || until.Sub(set) > 7*24*time.Hour || !safe(entry["by"], 100) {
-		return nil, nil
-	}
-	if reason, ok := entry["reason"]; ok && !safe(reason, 200) {
+	entry, ok := ActiveDisableEntry(raw, expires, s.now())
+	if !ok {
 		return nil, nil
 	}
 	entry["source"] = "settings"
@@ -130,7 +127,36 @@ func (s *Service) Resolve(ctx context.Context, c, d map[string]any, step string)
 	if e != nil {
 		return Settings{}, e
 	}
-	return s.avoidDisabledProvider(ctx, c, base, claude, level, step)
+	if step == "review" && text(fleet.Object(c["review"])["provider"], "opposite") != "opposite" {
+		disable, err := s.active(ctx, base.Provider)
+		if err != nil {
+			return Settings{}, err
+		}
+		if disable != nil {
+			return Settings{}, contract.NewProblem(503, "指定されたレビュー担当は無効です。", "")
+		}
+		return base, nil
+	}
+	resolved, err := s.avoidDisabledProvider(ctx, c, d, base, claude, level, step)
+	if err != nil || step != "review" || resolved.Provider == base.Provider {
+		return resolved, err
+	}
+	review := fleet.Object(fleet.Clone(fleet.Object(c["review"])))
+	if review == nil {
+		review = map[string]any{}
+	}
+	review["provider"] = resolved.Provider
+	config := make(map[string]any, len(c))
+	for key, value := range c {
+		config[key] = value
+	}
+	config["review"] = review
+	updated, _, err := reviewSettings(config, d)
+	if err != nil {
+		return Settings{}, err
+	}
+	updated.ProviderDisable = resolved.ProviderDisable
+	return updated, nil
 }
 
 // stepSettings chooses the settings of the step from the configuration, and
@@ -154,17 +180,23 @@ func stepSettings(c, d map[string]any, p, level, step string) (Settings, string,
 	case ReviewNotesStep:
 		claude = "haiku"
 		base = Settings{Provider: p, Model: claude, Effort: "low"}
-		if p == "codex" {
+		switch p {
+		case "codex":
 			base.Model = equivalent(c, claude, "gpt-6-luna")
+		case "antigravity":
+			base.Model = antigravityConsultationModel()
 		}
 	case "priority":
 		base = Settings{Provider: p, Model: "gpt-6-luna", Effort: "medium"}
 		claude = "haiku"
-		if p == "claude" {
+		switch p {
+		case "claude":
 			base.Model = claude
+		case "antigravity":
+			base.Model, base.Effort = antigravityConsultationModel(), "low"
 		}
 	case "implementation", "repair":
-		base, e = ImplementationSettings(c, "codex", fleet.Text(fleet.Object(d["implementationTier"])["level"]))
+		base, e = ImplementationSettings(c, text(d["provider"], "codex"), fleet.Text(fleet.Object(d["implementationTier"])["level"]))
 		if e != nil {
 			return Settings{}, "", e
 		}
@@ -185,6 +217,15 @@ func reviewSettings(c, d map[string]any) (Settings, string, error) {
 	saved := fleet.Object(d["executionSettings"])
 	if d["executionSettings"] != nil && saved == nil {
 		return Settings{}, "", contract.NewProblem(409, "保存された実装の実行設定が不正です。", "")
+	}
+	if nested := saved["implementation"]; nested != nil {
+		entry := fleet.Object(nested)
+		if entry == nil || (entry["provider"] != nil && saved["provider"] != nil && (fleet.Text(entry["provider"]) == "" || fleet.Text(saved["provider"]) == "" || fleet.Text(entry["provider"]) != fleet.Text(saved["provider"]))) {
+			return Settings{}, "", contract.NewProblem(409, "保存された実装の実行設定が不正です。", "")
+		}
+		if entry["provider"] != nil {
+			saved = entry
+		}
 	}
 	if saved["provider"] != nil && saved["provider"] != "codex" && saved["provider"] != "claude" && saved["provider"] != "antigravity" {
 		return Settings{}, "", contract.NewProblem(409, "保存された実装の実行先が不正です。", "")
@@ -213,16 +254,52 @@ func reviewSettings(c, d map[string]any) (Settings, string, error) {
 			p = "claude"
 		}
 	}
-	claude := text(fleet.Object(c["review"])["claudeModel"], "opus")
-	base := Settings{Provider: p, Model: claude, Effort: text(c["reasoningEffort"], "medium")}
+	review := fleet.Object(c["review"])
+	selected := "opposite"
+	if value, exists := review["provider"]; exists {
+		var ok bool
+		selected, ok = value.(string)
+		if !ok {
+			return Settings{}, "", contract.NewProblem(409, "レビュー担当が不正です。", "")
+		}
+		if selected == "" {
+			selected = "opposite"
+		}
+	}
+	switch selected {
+	case "opposite":
+	case "codex", "claude":
+		p = selected
+		if fleet.Text(c[p]) == "" {
+			return Settings{}, "", contract.NewProblem(409, "指定されたレビュー担当が設定されていません。", "")
+		}
+	case "antigravity":
+		if implementation == selected {
+			return Settings{}, "", contract.NewProblem(409, "Antigravityは実装と独立レビューの両方に指定できません。", "")
+		}
+		agy := fleet.Object(c["antigravity"])
+		model := fleet.Text(agy["model"])
+		if fleet.Text(agy["command"]) == "" || fleet.Text(agy["settingsFile"]) == "" || model == "" {
+			return Settings{}, "", contract.NewProblem(409, "指定されたレビュー担当が設定されていません。", "")
+		}
+		return Settings{Provider: selected, Model: model, Effort: text(c["reasoningEffort"], "medium")}, "", nil
+	default:
+		return Settings{}, "", contract.NewProblem(409, "レビュー担当が不正です。", "")
+	}
+	claude := text(review["claudeModel"], "opus")
+	effort := text(c["reasoningEffort"], "medium")
+	level := fleet.Text(fleet.Object(d["implementationTier"])["level"])
+	entry := fleet.Object(fleet.Object(review["tiers"])[level])
+	claude = text(entry["claudeModel"], claude)
+	base := Settings{Provider: p, Model: claude, Effort: text(entry["reasoningEffort"], effort)}
 	if p == "codex" {
-		base.Model = equivalent(c, claude, fleet.Text(c["model"]))
+		base.Model = text(entry["model"], equivalent(c, claude, fleet.Text(c["model"])))
 	}
 	return base, claude, nil
 }
 
-// avoidDisabledProvider switches to the other provider while the chosen one is disabled.
-func (s *Service) avoidDisabledProvider(ctx context.Context, c map[string]any, base Settings, claude, level, step string) (Settings, error) {
+// avoidDisabledProvider switches to an active fallback provider while the chosen one is disabled.
+func (s *Service) avoidDisabledProvider(ctx context.Context, c, d map[string]any, base Settings, claude, level, step string) (Settings, error) {
 	disable, e := s.active(ctx, base.Provider)
 	if e != nil {
 		return Settings{}, e
@@ -231,6 +308,59 @@ func (s *Service) avoidDisabledProvider(ctx context.Context, c map[string]any, b
 		return base, nil
 	}
 	from := base.Provider
+	if from == "antigravity" {
+		other := "codex"
+		blocked, err := s.active(ctx, other)
+		if err != nil {
+			return Settings{}, err
+		}
+		if blocked != nil {
+			other = "claude"
+			blocked, err = s.active(ctx, other)
+			if err != nil {
+				return Settings{}, err
+			}
+			if blocked != nil {
+				return Settings{}, contract.NewProblem(503, "Codex・Claude がともに無効のため、AIを実行しません。", "")
+			}
+		}
+		switch step {
+		case "implementation", "repair":
+			switched, err := ImplementationSettings(c, other, fleet.Text(fleet.Object(d["implementationTier"])["level"]))
+			if err != nil {
+				return Settings{}, err
+			}
+			switched.Tier = base.Tier
+			base = switched
+		case "intake", "proxy", "close", "project", FilingCheckConfigKey:
+			target := level
+			if step == FilingCheckConfigKey {
+				target = step
+			}
+			switched := tierSettings(c, other, target)
+			base.Provider, base.Model, base.Effort = switched.Provider, switched.Model, switched.Effort
+		case ReviewNotesStep:
+			base.Provider, base.Effort, base.Model = other, "low", claude
+			if other == "codex" {
+				base.Model = equivalent(c, claude, "gpt-6-luna")
+			}
+		case "priority":
+			base.Provider, base.Effort = other, "medium"
+			if other == "codex" {
+				base.Model = "gpt-6-luna"
+			} else {
+				base.Model = "haiku"
+			}
+		default:
+			base.Provider, base.Model = other, claude
+			if other == "codex" {
+				base.Model = equivalent(c, claude, fleet.Text(c["model"]))
+			}
+		}
+		disable["from"] = from
+		base.ProviderDisable = disable
+		return base, nil
+	}
 	other := "codex"
 	if from == "codex" {
 		other = "claude"

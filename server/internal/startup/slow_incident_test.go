@@ -40,7 +40,7 @@ func (a *slowTestAPI) Issues(context.Context, string, string) ([]map[string]any,
 		a.beforeHistory()
 		a.beforeHistory = nil
 	}
-	return a.posts, nil
+	return append([]map[string]any{}, a.posts...), nil
 }
 func (a *slowTestAPI) Issue(context.Context, string, int64) (map[string]any, error) { return nil, nil }
 func (a *slowTestAPI) CreateIssue(_ context.Context, _ string, payload any) (map[string]any, error) {
@@ -367,6 +367,19 @@ func TestSlowIncidentStartupIntegration(t *testing.T) {
 				return
 			}
 			now = now.Add(time.Minute)
+			if mode == "failed_send" {
+				before := fleet.Object(fleet.Object(rows()[0])["slowFiling"])
+				id := fleet.Text(before["id"])
+				api.postError = nil
+				if err := run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				after := fleet.Object(fleet.Object(rows()[0])["slowFiling"])
+				if api.attempts != attempts+1 || len(api.posts) != 1 || after["result"] != "success" || filing.DraftID(fleet.Text(api.posts[0]["body"])) != id {
+					t.Fatalf("retry attempts=%d posts=%v filing=%v", api.attempts, api.posts, after)
+				}
+				return
+			}
 			_ = run(ctx)
 			if len(api.posts) != posts || api.attempts != attempts || transfers != 0 {
 				t.Fatalf("posts=%d transfers=%d", len(api.posts), transfers)

@@ -245,7 +245,7 @@ process.exit(want ? Number(fs.readFileSync('code.txt', 'utf8')) : 9);
     fs.writeFileSync(path.join(source, 'code.txt'), '0');
     git('add', '.');
     git('commit', '-qm', 'base');
-    git('remote', 'add', 'origin', 'gitea-nas:mofua-suki/demo.git');
+    git('remote', 'add', 'origin', 'example-git:mofua-suki/demo.git');
     fs.rmSync(path.join(source, 'gone.txt'));
     fs.writeFileSync(path.join(source, 'new.txt'), '未コミット');
     const config = {
@@ -533,17 +533,17 @@ test('段ごとの上限の合計が容器全体の上限を超える指定は�
 test('originは末尾の .git の有無と大文字小文字を問わず照合し、Macのネイティブ検証は断る', async () => {
   const { originMatches } = await import('../scripts/ssh-verify.ts');
   for (const remote of [
-    'gitea-nas:mofua-suki/demo.git',
-    'gitea-nas:mofua-suki/demo',
+    'example-git:mofua-suki/demo.git',
+    'example-git:mofua-suki/demo',
     'http://192.168.0.10:3000/Mofua-suki/Demo.git',
     'ssh://git@host/mofua-suki/demo/',
-    'gitea-nas:MOFUA-SUKI/demo.GIT\n',
+    'example-git:MOFUA-SUKI/demo.GIT\n',
   ])
     assert.ok(originMatches(remote, 'mofua-suki/demo'), remote);
   for (const remote of [
-    'gitea-nas:mofua-suki/demo-other.git',
-    'gitea-nas:other/demo.git',
-    'gitea-nas:mofua-suki/demo.git.bak',
+    'example-git:mofua-suki/demo-other.git',
+    'example-git:other/demo.git',
+    'example-git:mofua-suki/demo.git.bak',
     'demo',
   ])
     assert.ok(!originMatches(remote, 'mofua-suki/demo'), remote);
@@ -598,7 +598,7 @@ test('入口はoriginが違う作業ツリーと上限超えの指定を、申�
       { mode: 0o755 },
     );
     git('init', '-q');
-    git('remote', 'add', 'origin', 'gitea-nas:mofua-suki/other.git');
+    git('remote', 'add', 'origin', 'example-git:mofua-suki/other.git');
     const config = (extra = {}) => ({
       fleet: {
         hosts: {
@@ -623,7 +623,7 @@ test('入口はoriginが違う作業ツリーと上限超えの指定を、申�
         ),
       /originと対象リポジトリが一致しません/,
     );
-    git('remote', 'set-url', 'origin', 'gitea-nas:Mofua-suki/Demo');
+    git('remote', 'set-url', 'origin', 'example-git:Mofua-suki/Demo');
     assert.throws(
       () =>
         main(
@@ -805,4 +805,127 @@ esac
   env.ISSUE_DESK_DIRECT_PR_HEAD = head;
   assert.equal(run().status, 0);
   assert.equal(fs.existsSync(env.TEST_OUTPUT), true);
+});
+
+test('直接PRは既定枝の追跡参照を証拠に使い、解決不能なら申請しない', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssh-default-branch-'));
+  const tree = path.join(dir, 'tree'),
+    bin = path.join(dir, 'bin');
+  const remote = path.join(dir, 'mofua-suki', 'demo.git');
+  fs.mkdirSync(tree);
+  fs.mkdirSync(bin);
+  fs.mkdirSync(path.dirname(remote));
+  const oldPath = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = oldPath;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const git = (cwd, ...args) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git(dir, 'init', '--bare', '-q', remote);
+  git(tree, 'init', '-q');
+  git(tree, 'config', 'user.name', 'test');
+  git(tree, 'config', 'user.email', 'test@example.invalid');
+  fs.writeFileSync(path.join(tree, 'file'), 'base');
+  git(tree, 'add', 'file');
+  git(tree, 'commit', '-qm', 'base');
+  const base = git(tree, 'rev-parse', 'HEAD');
+  git(tree, 'remote', 'add', 'origin', remote);
+  git(tree, 'checkout', '-qb', 'chat/test');
+  fs.writeFileSync(path.join(tree, 'file'), 'candidate');
+  git(tree, 'commit', '-qam', 'candidate');
+  const head = git(tree, 'rev-parse', 'HEAD');
+  fs.writeFileSync(
+    path.join(bin, 'sh'),
+    `#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = --direct-pr-proof ]; then cp "$2" "${dir}/proof"; exit 0; fi\n  shift\ndone\nexit 1\n`,
+    { mode: 0o755 },
+  );
+  process.env.PATH = bin + ':' + oldPath;
+  const config = {
+    fleet: {
+      hosts: {
+        demo: {
+          testTimeoutSeconds: 60,
+          repositories: [{ name: 'mofua-suki/demo', testCommand: ['true'] }],
+        },
+      },
+    },
+    assignments: { hosts: { demo: { machineName: 'gt12-pro' } } },
+  };
+  const run = () =>
+    main(
+      [
+        '--host',
+        'gt12-pro',
+        '--repo',
+        'mofua-suki/demo',
+        '--cwd',
+        tree,
+        '--direct-pr',
+        head,
+      ],
+      { config },
+    );
+  for (const branch of ['main', 'trunk']) {
+    git(tree, 'update-ref', `refs/remotes/origin/${branch}`, base);
+    git(
+      tree,
+      'symbolic-ref',
+      'refs/remotes/origin/HEAD',
+      `refs/remotes/origin/${branch}`,
+    );
+    assert.equal(run(), 0);
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(dir, 'proof'), 'utf8')).base,
+      base,
+    );
+    git(tree, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+    git(tree, 'update-ref', '-d', `refs/remotes/origin/${branch}`);
+  }
+  git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  git(tree, 'update-ref', 'refs/remotes/origin/main', base);
+  git(tree, 'fetch', '-q', '.', `${base}:refs/fixture/base`);
+  git(remote, 'fetch', '-q', tree, `${base}:refs/heads/main`);
+  assert.equal(run(), 0);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(dir, 'proof'), 'utf8')).base,
+    base,
+  );
+  fs.rmSync(path.join(dir, 'proof'));
+  git(tree, 'update-ref', '-d', 'refs/remotes/origin/main');
+  assert.throws(
+    run,
+    /refs\/remotes\/origin\/HEAD.*refs\/remotes\/origin\/main.*参照またはコミットがありません/,
+  );
+  assert.equal(fs.existsSync(path.join(dir, 'proof')), false);
+  const realGit = spawnSync('which', ['git'], {
+    encoding: 'utf8',
+  }).stdout.trim();
+  fs.writeFileSync(
+    path.join(bin, 'git'),
+    `#!/bin/sh\nif [ "$1" = ls-remote ]; then exec sleep 60; fi\nexec "${realGit}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  const started = Date.now();
+  const child = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { main } from ${JSON.stringify(new URL('../scripts/ssh-verify.ts', import.meta.url).href)};
+       try { process.exitCode = main(${JSON.stringify(['--host', 'gt12-pro', '--repo', 'mofua-suki/demo', '--cwd', tree, '--direct-pr', head])}, { config: ${JSON.stringify(config)} }); }
+       catch (error) { console.error(error.message); process.exitCode = 1; }`,
+    ],
+    { encoding: 'utf8', timeout: 20000 },
+  );
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(
+    child.stderr,
+    /refs\/remotes\/origin\/HEAD.*origin HEAD.*期限切れ/,
+  );
+  assert.ok(Date.now() - started < 15000, '期限内に失敗する');
+  assert.equal(fs.existsSync(path.join(dir, 'proof')), false);
 });

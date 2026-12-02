@@ -59,6 +59,7 @@ func (s *Service) View(ctx context.Context, a *fleet.Assignments) (any, error) {
 		capabilities := fleet.Object(status["capabilities"])
 		row["executionPlanVersion"] = capabilities["executionPlanVersion"]
 		row["executionCapabilities"] = executionCapabilities(capabilities)
+		row["intakeHoldVersion"] = capabilities["intakeHoldVersion"]
 		row["repositoryLoads"] = assignmentLoads(a, name, loads, loadsErr)
 		row["hostLoad"] = hostLoad(name, loads, loadsErr)
 		if imageErr != nil {

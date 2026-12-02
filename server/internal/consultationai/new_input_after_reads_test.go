@@ -2,6 +2,7 @@ package consultationai
 
 import (
 	"context"
+	"database/sql"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
 	"testing"
@@ -30,11 +31,14 @@ func TestTurnAnswersNewInputAfterFinalDraftOnce(t *testing.T) {
 		return measuredAnswer(v), nil
 	})
 	finishedReads(d, 0)
+	if _, err := s.options.Records.Change(context.Background(), "drafts", draftID, func(*sql.Tx, Record) (Record, error) { return copyRecord(d), nil }); err != nil {
+		t.Fatal(err)
+	}
 	result, err := s.Turn(context.Background(), d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 || !strings.Contains(fleet.Text(result["reply"]), "新しい返事") || strings.Contains(fleet.Text(result["reply"]), "古い返事") {
+	if calls != 3 || !strings.Contains(fleet.Text(result["reply"]), "新しい返事") || strings.Contains(fleet.Text(result["reply"]), "古い返事") {
 		t.Fatalf("新しい発言に答えていない: calls=%d reply=%v", calls, result["reply"])
 	}
 	saved, _, err := s.options.Records.Get(context.Background(), "drafts", draftID)
@@ -44,7 +48,7 @@ func TestTurnAnswersNewInputAfterFinalDraftOnce(t *testing.T) {
 	if _, err := s.Turn(context.Background(), saved); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 {
+	if calls != 3 {
 		t.Fatalf("同じ発言で再度呼んだ: calls=%d", calls)
 	}
 }

@@ -150,6 +150,26 @@ test('private files reject access by others and links without exposing secrets i
   }
 });
 
+test('issuance CLI reports a missing registration file', () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'github-app-missing-'));
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        'scripts/issue-public-source-github-app.cjs',
+        join(dir, 'missing'),
+        'fixture',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.notEqual(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, 'GitHub App issuance failed.\n');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('issuance CLI passes only validated single-target results to stdin', () => {
   const dir = fs.mkdtempSync(join(process.cwd(), 'github-app-test-'));
   const keyDir = fs.mkdtempSync(join(tmpdir(), 'github-app-key-'));
@@ -187,6 +207,7 @@ test('issuance CLI passes only validated single-target results to stdin', () => 
         'expired',
         'malformed-expiry',
         'denied',
+        'not-found',
         'timeout',
       ]) {
         const mock = `
@@ -204,6 +225,7 @@ global.fetch = async (url, options) => {
     assert.deepEqual(JSON.parse(options.body), ${JSON.stringify({ repository_ids: [123], permissions: perms })});
     if (${JSON.stringify(scenario)} === 'timeout') throw Error('synthetic timeout synthetic-token-secret');
     if (${JSON.stringify(scenario)} === 'denied') return { status: 403 };
+    if (${JSON.stringify(scenario)} === 'not-found') return { status: 404 };
     return { status: 201, json: async () => { clock += 2000; return { token: 'synthetic-token-secret', expires_at: ${JSON.stringify(scenario === 'malformed-expiry' ? 'invalid' : new Date(now + 2000 + (scenario === 'expiry' ? 3600001 : scenario === 'expired' ? -1 : 3600000)).toISOString())}, permissions: ${JSON.stringify(scenario === 'permissions' ? { ...perms, workflows: 'write' } : { ...perms, metadata: 'read' })} }; } };
   }
   assert.equal(calls, 2);
@@ -251,6 +273,8 @@ global.fetch = async (url, options) => {
           assert.notEqual(result.status, 0, scenario);
           assert.equal(result.stdout, '', scenario);
           assert.notEqual(sink.status, 0, scenario);
+          if (scenario === 'not-found')
+            assert.equal(result.stderr, 'http 404\n');
         }
         const keyBody = key.replace(/-----[^-]+-----|\s/g, '');
         const checkOutput = (content: string, allowToken = false) => {

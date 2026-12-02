@@ -51,6 +51,8 @@ codex_consultations() (
   cx_status=0
   if consultation_directory "$cx_root"; then
     for cx_name in "$RC_PRIMARY" $RC_KEEP; do
+      # 参謀の窓口は issue-desk の相談先ではない。
+      [ "$cx_name" = strategy-officer ] && continue
       cx_dir=$cx_root/$cx_name
       if ! consultation_directory "$cx_dir" ||
         ! consultation_instructions "$cx_name" | consultation_file "$cx_dir/AGENTS.md"; then

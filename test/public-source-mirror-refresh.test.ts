@@ -83,10 +83,14 @@ exec /usr/bin/git "$@"
     MIRROR_REFRESH_REGISTRY: refresh,
   };
   const run = (extra: Record<string, string> = {}) =>
-    spawnSync('sh', [path.join(nas, 'run-public-source-preparation.sh')], {
-      encoding: 'utf8',
-      env: { ...env, ...extra },
-    });
+    spawnSync(
+      'sh',
+      [path.join(nas, 'run-public-source-preparation.sh'), '--all'],
+      {
+        encoding: 'utf8',
+        env: { ...env, ...extra },
+      },
+    );
   return { dir, work, repo, refresh, item, log, run, scripts, bin };
 }
 

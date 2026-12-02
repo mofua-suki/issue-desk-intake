@@ -69,3 +69,23 @@ func TestPrepareRejectsCorruptOrRevokedHandoff(t *testing.T) {
 		t.Fatalf("revoked project accepted: %v", err)
 	}
 }
+
+func TestPrepareIgnoresStackTraceLine(t *testing.T) {
+	d := draftFixture()
+	// A stack trace line copied from a log: a test file path, a line and a column, not a material reference.
+	d["body"] = "失敗の記録: at TestContext (test/pick.test.ts" + ":623:20)"
+	cfg := configFixture()
+	cfg.Project = func(repo string) error {
+		if repo == "owner/repo" || repo == "owner/other" {
+			return nil
+		}
+		return errors.New("not registered")
+	}
+	if _, err := Prepare(context.Background(), cfg, d); err != nil {
+		t.Fatalf("stack trace line blocked filing: %v", err)
+	}
+	d["body"] = "資料 owner/other:docs/a.md:1-2"
+	if _, err := Prepare(context.Background(), cfg, d); err == nil || !strings.Contains(err.Error(), "owner/other:docs/a.md:1-2") {
+		t.Fatalf("registered project reference without material was accepted: %v", err)
+	}
+}

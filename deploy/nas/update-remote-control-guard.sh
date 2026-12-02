@@ -127,7 +127,7 @@ EOF
 }
 
 # 許可の付与の反映係（deploy/nas/permission-grants-apply.ts）が置いた内容か。反映係の記録（置いた内容の写しと、
-# 置き換えの途中の写し）のどちらかと一致すれば 0（docs/permission-grants.md『NAS Rule Applier』）。
+# 置き換えの途中の写し）のどちらかと一致すれば 0。
 remote_control_granted() {
   for rg_record in "$rc_guard_root/permission-grants-applied/${1##*/}/settings.json" \
     "$rc_guard_root/permission-grants-applied/${1##*/}/next.json"; do

@@ -105,7 +105,12 @@ function createJwt(appId, key, now = Date.now()) {
   }
 }
 
-async function run(args, fetcher = fetch, output = process.stdout) {
+async function run(
+  args,
+  fetcher = fetch,
+  output = process.stdout,
+  diagnostic = () => {},
+) {
   try {
     if (args.length !== 2) reject();
     const config = JSON.parse(readPrivateFile(args[0]));
@@ -138,7 +143,15 @@ async function run(args, fetcher = fetch, output = process.stdout) {
         signal: AbortSignal.timeout(10000),
       },
     );
-    if (issued.status !== 201) reject();
+    if (issued.status !== 201) {
+      if (
+        Number.isInteger(issued.status) &&
+        issued.status >= 100 &&
+        issued.status <= 599
+      )
+        diagnostic(`http ${issued.status}`);
+      reject();
+    }
     const data = await issued.json();
     const token = validateToken(data, Date.now());
     const listed = await fetcher(
@@ -150,7 +163,15 @@ async function run(args, fetcher = fetch, output = process.stdout) {
         signal: AbortSignal.timeout(10000),
       },
     );
-    if (listed.status !== 200) reject();
+    if (listed.status !== 200) {
+      if (
+        Number.isInteger(listed.status) &&
+        listed.status >= 100 &&
+        listed.status <= 599
+      )
+        diagnostic(`http ${listed.status}`);
+      reject();
+    }
     const link = listed.headers.get('link');
     validateRepositories(target, await listed.json(), Boolean(link));
     output.write(
@@ -171,8 +192,13 @@ module.exports = {
   run,
 };
 if (require.main === module) {
-  run(process.argv.slice(2)).then((code) => {
-    if (code) process.stderr.write('GitHub App issuance failed.\n');
+  let diagnosed = false;
+  run(process.argv.slice(2), fetch, process.stdout, (message) => {
+    diagnosed = true;
+    process.stderr.write(`${message}\n`);
+  }).then((code) => {
+    if (code && !diagnosed)
+      process.stderr.write('GitHub App issuance failed.\n');
     process.exitCode = code;
   });
 }

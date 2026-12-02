@@ -115,7 +115,11 @@ func (r *PrerequisiteResolver) resolveOne(ctx context.Context, id, generation in
 	if outside != nil {
 		record["artifact"] = *outside
 	}
-	if outside == nil && allMerged && attempts < 3 && (unknown || fleet.Text(record["state"]) == "rejected") {
+	// 別の作り手がマージ済みの不足での2回目以降の再試行は、前回から30分あける。成果物がまだ
+	// 届いていなければ、すぐに再試行しても同じ理由で保留するだけになるため。自分の成果物の
+	// 引き継ぎ（2回目は基点からやり直す）は届くのを待つ理由が無いので、すぐ行う。
+	waitAgain := fleet.Text(record["state"]) == "retried" && !pick.self
+	if state := fleet.Text(record["state"]); outside == nil && allMerged && attempts < 3 && (unknown || state == "rejected" || waitAgain) {
 		if last, err := time.Parse(time.RFC3339Nano, fleet.Text(record["lastAttemptAt"])); err == nil && nowTime.Sub(last) < 30*time.Minute {
 			return nil
 		}

@@ -276,6 +276,7 @@ test('NAS窓口の返信は成功・認証拒否・通信切断でも一時キ�
   const f = await fixture(t);
   let r = await f.desk(['reply-issue.ts', ...reply]);
   assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout + r.stderr, /失敗パターンを読めなかった/);
   const dockerRuns = f.logs(f.dockerLog).map((line) => JSON.parse(line));
   assert.equal(dockerRuns.length, 1);
   const entrypoint = dockerRuns[0].indexOf('--entrypoint');
@@ -339,6 +340,70 @@ test('NAS窓口の返信は成功・認証拒否・通信切断でも一時キ�
   assert.equal(r.code, 1);
   assert.equal(f.events.filter((e) => e.method === 'POST').length, 1);
   assert.deepEqual(f.logs(f.log), ['issue', 'revoke', 'issue', 'revoke']);
+});
+
+test('NAS窓口の新規依頼と回答は一時キーで送信し失敗パターンの読取不可を知らせる', async (t) => {
+  const f = await fixture(t);
+  const draft = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  f.setHandler((req, res, event) => {
+    const route = req.url.split('?')[0];
+    if (
+      req.method === 'POST' &&
+      (route === '/api/issues' || route === `/api/drafts/${draft}/chat`)
+    )
+      return res.end(
+        JSON.stringify({
+          id: route === '/api/issues' ? event.body.id : draft,
+          status: 'draft',
+        }),
+      );
+    if (route.startsWith('/api/drafts/'))
+      return res.end(
+        JSON.stringify({
+          id: draft,
+          project: 'owner/repo',
+          revision: 1,
+          status: 'draft',
+          messages: [],
+        }),
+      );
+    if (route === '/api/todos')
+      return res.end(
+        JSON.stringify({
+          items: [],
+          total: 0,
+          page: 1,
+          limit: 200,
+          hasMore: false,
+        }),
+      );
+    res.end('[]');
+  });
+  for (const [args, post] of [
+    [
+      ['--project', 'owner/repo', '--tier', 'light', '--text', '依頼'],
+      '/api/issues',
+    ],
+    [['--draft', draft, '--text', '回答'], `/api/drafts/${draft}/chat`],
+  ] as const) {
+    f.reset();
+    const result = await f.desk(['create-issue.ts', ...args]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout + result.stderr, /失敗パターンを読めなかった/);
+    assert.equal(
+      f.events.filter((e) => e.url.startsWith('/api/failure-patterns')).length,
+      0,
+    );
+    assert.equal(
+      f.events.filter((e) => e.method === 'POST' && e.url === post).length,
+      1,
+    );
+    assert.ok(f.events.every((e) => e.key === key && e.auth === undefined));
+    assert.deepEqual(
+      f.logs(f.log),
+      f.events.flatMap(() => ['issue', 'revoke']),
+    );
+  }
 });
 
 test('Ubuntu窓口のWorker引数、終了コードと境界', async (t) => {

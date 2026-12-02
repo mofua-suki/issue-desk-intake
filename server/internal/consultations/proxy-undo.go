@@ -72,6 +72,11 @@ func (s *Service) UndoProxy(ctx context.Context, id string, data Record, p auth.
 		for _, key := range []string{"title", "body", "questions", "changeScope", "splitIssues", "heavyReason", "dependsOnIssues", "kind", "precedingProblems"} {
 			next[key] = snapshot[key]
 		}
+		if state, exists := snapshot["questionState"]; exists && state != nil {
+			next["questionState"] = state
+		} else {
+			delete(next, "questionState")
+		}
 		keepShownCrossApprovals(next, d, kept, userIDs)
 		reasons := []any{}
 		for _, question := range fleet.Items(snapshot["questions"]) {

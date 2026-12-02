@@ -69,6 +69,48 @@ func TestExecuteFailureDiagnosticsAndUsageEvidence(t *testing.T) {
 	}
 }
 
+func TestCallRecordsCodexStartupFailureWithoutStderr(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, stdout, stderr, startupFailure, failureReason string
+	}{
+		{"arguments", "codex", "", "error: unexpected argument 'SECRET' found", "arguments", "unknown"},
+		{"overrides", "codex", "", "Error parsing -c overrides: SECRET", "arguments", "unknown"},
+		{"home", "codex", "", "Error finding codex home: SECRET", "configuration", "unknown"},
+		{"configuration", "codex", "", "Error loading config.toml:\nSECRET", "configuration", "unknown"},
+		{"stdin", "codex", "", "Failed to read prompt from stdin: SECRET", "stdin", "unknown"},
+		{"schema", "codex", "", "Output schema file SECRET is not valid JSON: bad value", "schema", "unknown"},
+		{"runtime", "codex", "", "Error: Failed to open last message file SECRET: permission denied", "runtime", "unknown"},
+		{"session with classified cause", "codex", "", "Error: thread/start: authentication failed SECRET", "session", "authentication"},
+		{"session", "codex", "", "Error: thread/start: SECRET", "session", "unknown"},
+		{"unknown", "codex", "", "unknown error SECRET", "", "unknown"},
+		{"already started", "codex", `{"type":"thread.started"}`, "Error: thread/start: SECRET", "", "unknown"},
+		{"other provider", "claude", "", "Error loading config.toml: SECRET", "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, _ := diagnosticFixture(t)
+			request.Provider = tc.provider
+			runner := Runner{Execute: func(_ context.Context, p ProcessRequest) (ProcessResult, error) {
+				switch p.Arguments[0] {
+				case "login":
+					return ProcessResult{Stdout: []byte("ChatGPT")}, nil
+				case "auth":
+					return ProcessResult{Stdout: []byte(`{"loggedIn":true,"apiProvider":"firstParty","authMethod":"oauth_token"}`)}, nil
+				}
+				return ProcessResult{Stdout: []byte(tc.stdout), Stderr: []byte(tc.stderr), Cause: "exit_nonzero", Code: 1}, errors.New("fixture failure")
+			}}
+			answer, err := runner.Call(t.Context(), request)
+			diagnostic := answer.Diagnostic.Map()
+			startupFailure, _ := diagnostic["startupFailure"].(string)
+			if err == nil || startupFailure != tc.startupFailure || diagnostic["failureReason"] != tc.failureReason {
+				t.Fatalf("err=%v diagnostic=%+v", err, diagnostic)
+			}
+			if strings.Contains(strings.Join(mapStrings(diagnostic), "|"), "SECRET") {
+				t.Fatal("secret in diagnostic")
+			}
+		})
+	}
+}
+
 func TestMeasuredZeroEvidenceRequiresTargetStepAndFailure(t *testing.T) {
 	for _, step := range []string{usage.DraftStep, usage.FilingCheckStep, usage.TierClassificationStep} {
 		for _, fail := range []bool{false, true} {

@@ -165,7 +165,7 @@ func (s *Service) read(ctx context.Context, table, id string) (Object, error) {
 		return nil, fmt.Errorf("unknown table %q", table)
 	}
 	e := row.Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {

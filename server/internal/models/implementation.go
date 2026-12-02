@@ -19,7 +19,7 @@ func ProviderSettings(c map[string]any, provider string) (Settings, error) {
 		model = equivalent(c, claude, fleet.Text(c["model"]))
 	}
 	if provider == "antigravity" {
-		model = text(fleet.Object(c["antigravity"])["model"], "gemini-3.8-flash-high")
+		model = text(fleet.Object(c["antigravity"])["model"], "gemini-4-neon-high")
 	}
 	return Settings{Provider: provider, Model: model, Effort: text(c["reasoningEffort"], "medium")}, nil
 }

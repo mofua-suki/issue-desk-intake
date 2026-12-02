@@ -53,12 +53,12 @@ func TestBudgetContinueDeduplicatesAcrossLaterStops(t *testing.T) {
 func TestProxyUndoRestoresSnapshotAndInvalidatesLateRun(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
-	d := Record{"id": todoID, "project": "owner/app", "status": "thinking", "error": "古いエラー", "errorCode": "old", "run": "active", "revision": 2, "messages": []any{Record{"id": "u", "role": "user", "text": "元の依頼"}, Record{"id": "p", "role": "proxy", "advanced": true}}, "questions": []any{}}
+	d := Record{"id": todoID, "project": "owner/app", "status": "thinking", "error": "古いエラー", "errorCode": "old", "run": "active", "revision": 2, "messages": []any{Record{"id": "u", "role": "user", "text": "元の依頼"}, Record{"id": "p", "role": "proxy", "advanced": true}}, "questions": []any{}, "questionState": []any{Record{"question": "どちらか", "resolved": true, "messageId": "p"}}}
 	_, err := s.options.Records.Change(ctx, "drafts", todoID, func(*sql.Tx, Record) (Record, error) { return d, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.options.Records.SaveProxy(ctx, todoID, "active", Record{}, []Record{{"id": sendID, "project": "owner/app", "draft": todoID, "messageId": "p", "at": "now", "snapshot": Record{"messageCount": 1, "questions": []any{"どちらか"}, "title": "元の題名", "body": "元の本文"}}})
+	_, err = s.options.Records.SaveProxy(ctx, todoID, "active", Record{}, []Record{{"id": sendID, "project": "owner/app", "draft": todoID, "messageId": "p", "at": "now", "snapshot": Record{"messageCount": 1, "questions": []any{"どちらか"}, "questionState": []any{Record{"question": "どちらか", "resolved": false}}, "title": "元の題名", "body": "元の本文"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestProxyUndoRestoresSnapshotAndInvalidatesLateRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["status"] != "intake_waiting" || out["run"] != nil || len(fleet.Items(out["messages"])) != 1 || out["title"] != "元の題名" {
+	if out["status"] != "intake_waiting" || out["run"] != nil || len(fleet.Items(out["messages"])) != 1 || out["title"] != "元の題名" || len(fleet.Items(out["questionState"])) != 1 || record(fleet.Items(out["questionState"])[0])["resolved"] != false {
 		t.Fatal(out)
 	}
 	saved, _, err := s.options.Records.Get(ctx, "drafts", todoID)

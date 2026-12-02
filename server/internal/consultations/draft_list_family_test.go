@@ -401,8 +401,18 @@ func TestFinishHTTPPreservesNestedFamilyAndLists(t *testing.T) {
 	var parent map[string]any
 	json.Unmarshal([]byte(raw("00000000-0000-4000-8000-000000000001")), &parent)
 	issues := parent["issues"].([]any)
-	if len(issues) != 3 || issues[0].(map[string]any)["project"] != "other/repo" || issues[1].(map[string]any)["project"] != "owner/app" || issues[2].(map[string]any)["project"] != "owner/app" {
+	wantIssues := []struct {
+		project string
+		number  float64
+	}{{"other/repo", 10}, {"owner/app", 11}, {"owner/app", 12}, {"owner/app", 10}}
+	if len(issues) != len(wantIssues) {
 		t.Fatal(parent)
+	}
+	for i, want := range wantIssues {
+		issue := issues[i].(map[string]any)
+		if issue["project"] != want.project || issue["number"] != want.number {
+			t.Fatalf("issue %d: %v", i, issue)
+		}
 	}
 	for _, id := range []string{"00000000-0000-4000-8000-000000000007", "00000000-0000-4000-8000-000000000008", "00000000-0000-4000-8000-000000000005"} {
 		var d map[string]any
