@@ -14,6 +14,7 @@ import (
 
 var handoffInput = regexp.MustCompile(`([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:[@:]([a-f0-9]{8,40}))?:([A-Za-z0-9_./-]+):([0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*)`)
 var handoffRevision = regexp.MustCompile(`^[a-f0-9]{40}$`)
+var handoffLineNumberOnly = regexp.MustCompile(`^[0-9]+$`)
 var handoffDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // Check the saved handoff again at the filing boundary, including after edits.
@@ -49,6 +50,11 @@ func validateHandoff(c BuildConfig, d Record, plan *workplan.Plan) error {
 	for _, text := range texts {
 		for _, match := range handoffInput.FindAllStringSubmatch(text, -1) {
 			if match[1] == fleet.Text(d["project"]) {
+				continue
+			}
+			// Same rule as the consultation: a stack trace line (file path, line, column) has only digits where the
+			// path should be, and is not a material reference.
+			if handoffLineNumberOnly.MatchString(match[3]) {
 				continue
 			}
 			for _, span := range strings.Split(match[4], ",") {

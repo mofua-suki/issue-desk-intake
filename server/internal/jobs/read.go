@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -231,7 +232,7 @@ func leaseFailureResult(ctx context.Context, tx *sql.Tx, job *Job, failures int)
 	diagnostics := map[string]any{"lastRenewal": nil, "lastRenewalMissing": "no matching renewal", "lastReportRejection": nil, "lastReportRejectionMissing": "no matching rejection"}
 	var renewal []byte
 	err := tx.QueryRowContext(ctx, `SELECT data FROM job_events WHERE job_id=$1 AND kind='lease_renewed' AND data->>'generation'=$2 AND data->>'epoch'=$3 ORDER BY seq DESC LIMIT 1`, job.ID, jsonNumber(job.Generation), jsonNumber(job.LeaseEpoch)).Scan(&renewal)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {
@@ -244,7 +245,7 @@ func leaseFailureResult(ctx context.Context, tx *sql.Tx, job *Job, failures int)
 	}
 	var rejection []byte
 	err = tx.QueryRowContext(ctx, `SELECT data->'diagnostic' FROM job_events WHERE job_id=$1 AND kind='report_rejected' AND data->'diagnostic'->>'generation'=$2 ORDER BY (data->'diagnostic'->>'lastAt')::timestamptz DESC,seq DESC LIMIT 1`, job.ID, jsonNumber(job.Generation)).Scan(&rejection)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err == nil {

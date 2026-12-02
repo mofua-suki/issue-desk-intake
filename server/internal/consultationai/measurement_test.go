@@ -589,7 +589,7 @@ func TestMeasurementHoldGuidanceMatchesReleaseEligibility(t *testing.T) {
 		reason string
 		resume bool
 	}{
-		{"input_invalid", false}, {"authentication", false}, {"usage_limit", false}, {"rate_limit", false}, {"unknown", true}, {"", true},
+		{"input_invalid", true}, {"authentication", false}, {"usage_limit", false}, {"rate_limit", false}, {"unknown", true}, {"", true},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			hold := Record{"reason": "missing", "originalFailure": "execution", "diagnostic": Record{"kind": "exit_nonzero", "failureReason": tc.reason}}
@@ -604,6 +604,22 @@ func TestMeasurementHoldGuidanceMatchesReleaseEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestMeasurementHoldDisplaysOnlyKnownStartupFailure(t *testing.T) {
+	diagnostic := Record{"kind": "exit_nonzero", "id": "d1", "stage": "exit", "failureReason": "unknown", "startupFailure": "schema"}
+	hold := Record{"reason": "missing", "originalFailure": "execution", "diagnostic": diagnostic}
+	message := measurementHoldFailure(hold, nil).Error()
+	for _, want := range []string{"診断ID d1", "Codexが回答スキーマを読み込めなかった", "相談へ返信すると再開します"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("missing %q in %s", want, message)
+		}
+	}
+	diagnostic["startupFailure"] = "SECRET"
+	message = measurementHoldFailure(hold, nil).Error()
+	if strings.Contains(message, "SECRET") || strings.Contains(message, "起動時の診断") {
+		t.Fatal(message)
 	}
 }
 

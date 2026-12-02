@@ -74,7 +74,7 @@ func (s *Service) finalize(ctx context.Context, d, answer Record, m *materials) 
 		answer["ready"] = false
 	}
 	if scope := fleet.Object(answer["changeScope"]); scope != nil {
-		if answer["ready"] != true && scope["known"] == true && len(fleet.Elements(scope["paths"])) == 0 {
+		if answer["ready"] != true && scope["known"] == true && scope["none"] != true && len(fleet.Elements(scope["paths"])) == 0 {
 			scope["known"] = false
 		}
 		if err := validateScope(scope); err != nil {

@@ -105,6 +105,13 @@ func prepareCompletionPlan(d, answer Record) {
 		after = completionplan.PendingAfter(d["messages"], d["completionReconfirmationAfter"])
 	}
 	presented, receipt, explicit := completionplan.PresentedAfter(previous, d["messages"], after)
+	// A message used to resolve an independent question cannot also confirm a
+	// plan. Persist a new boundary so filing and later turns cannot reuse it.
+	questionAnswer := explicit && resolvedByMessage(d, answer, receipt.MessageID)
+	if questionAnswer {
+		explicit = false
+		after = len(fleet.Elements(d["messages"]))
+	}
 	if pending != "" && receipt.Fingerprint != pending {
 		explicit = false
 	}
@@ -127,7 +134,7 @@ func prepareCompletionPlan(d, answer Record) {
 		comparison.Changes = append(comparison.Changes, "savedPlan.format")
 	}
 	answer["completionComparison"] = comparison
-	reconfirm := pending != "" || !comparison.Equivalent
+	reconfirm := pending != "" || !comparison.Equivalent || questionAnswer
 	confirmed := false
 	if explicit && (comparison.PresentedReplyCompatible || comparison.Equivalent) {
 		confirmed, reconfirm = true, false
@@ -192,7 +199,9 @@ func prepareCompletionPlan(d, answer Record) {
 		// a row without a presentation.
 		dropCompletionApprovalQuestions(answer, question)
 		controllerQuestion(answer, question, completionQuestionReason)
-		if completionReplyNeedsCorrection(d, answer) {
+		if reconfirm {
+			answer["reply"] = "修正した計画を提示します。\n\n" + p.Section()
+		} else if completionReplyNeedsCorrection(d, answer) {
 			reconcileCompletionReply(answer)
 		} else {
 			answer["reply"] = strings.TrimSpace(fleet.Text(answer["reply"]) + "\n\n" + question)

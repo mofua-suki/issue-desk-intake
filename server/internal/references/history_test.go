@@ -1,6 +1,7 @@
 package references
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -137,5 +138,37 @@ func TestHistoryCountsBodiesAndSourcesWithinBudgets(t *testing.T) {
 	}
 	if total > 6000 {
 		t.Fatal(total)
+	}
+}
+
+func TestLongReferenceHistoryEvidence(t *testing.T) {
+	comments := []Record{}
+	for i := 1; i <= 12; i++ {
+		comments = append(comments, historyComment(i, fmt.Sprintf("検討経過 %d を確認しました", i)))
+	}
+	comments[11]["user"] = Record{"id": float64(3), "login": "reviewer"}
+	comments[11]["updated_at"] = "2026-11-08T00:00:00Z"
+	comments = append(comments, historyComment(101, "周期の短縮は取り下げます"), historyComment(102, "即時反映を維持します"))
+	text, ok := HistoryFromRecords(Record{"closeReason": "仕様変更"}, comments, nil)
+	if !ok || len([]rune(text)) > 1500 {
+		t.Fatal(text, ok)
+	}
+	for i := 1; i <= 12; i++ {
+		if !strings.Contains(text, fmt.Sprintf("検討経過 %d を確認しました", i)) || !strings.Contains(text, fmt.Sprintf("ID=%d ", i)) {
+			t.Fatal(i, text)
+		}
+	}
+	for _, value := range []string{"周期の短縮は取り下げます", "即時反映を維持します", "ID=101", "ID=102", "T1=2026-11-02T20:59:50Z", "T2=2026-11-07T00:00:00Z", `U1="fixture-author" (ID=2)`, `U2="reviewer" (ID=3)`, "T3=2026-11-08T00:00:00Z", "ID=12 作成=T1 更新=T3 投稿者=U2"} {
+		if !strings.Contains(text, value) {
+			t.Fatal(value, text)
+		}
+	}
+	limited := LimitHistories([]Record{{"desk": 12, "history": text}})
+	if limited[0]["historyUnread"] == true || limited[0]["history"] != text {
+		t.Fatal(limited)
+	}
+	delete(comments[12], "created_at")
+	if text, ok = HistoryFromRecords(Record{"closeReason": "仕様変更"}, comments, nil); ok {
+		t.Fatal("出典の欠けた経緯を完全と扱った", text)
 	}
 }

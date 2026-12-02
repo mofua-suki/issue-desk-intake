@@ -14,11 +14,20 @@
 
 返されたid、round、acknowledgedAt、stateを対象に応じて確認する。確認済みにすることと原因修正・再開は別。受付側の見張りの期限切れ通知など、消すAPIがないものを消したと報告しない。
 
+## 相談の停止
+
+中止対象の相談UUIDを GET `/api/drafts/<id>` で読み、revision・status・actions・親子・起票状況を照合する。対象不明や読取失敗では送らない。停止は取り下げと異なり記録を残す。未起票の `thinking`（実行中・待機中・再試行待ち）には、最新revisionと新規UUIDのoperationId、1〜500文字のreasonを保存し、POST `/api/drafts/<id>/stop` に `{"operationId":"<UUID>","revision":<最新revision>,"reason":"<理由>"}` を送る。別IDの相談子は別対象として指示範囲を確認する。
+
+成功は停止の保存と取消要求であり実行終了の確認ではない。再GETの状態とactionsで実終了を確認する。409や応答不明では保存した同じoperationId・revision・reason・送信元と現在の記録を照合し、同一操作の照合が必要なら同じ内容を使う。新IDで無条件に再送しない。明示的な再開まで読取だけとし、遅着回答や通知から返信・再試行を送らない。
+
+起票受付済み（`auto_ready` の `submissionRequest` 等）・起票中・結果不明ではfinishや別IDの起票を送らず、保存した送信IDとGETの状態・起票結果、必要なら対象リポジトリを照合する。分割時は親子と既存Issueを照合し、確認できた指示対象のIssueだけを [Issueの停止手順](../../issue-desk-issue-control/refs/api-operations.md#停止再開担当変更) で停止する。未確認なら読取を続け、対象外へ広げない。
+
 ## 相談の終了・破棄・TODOへ戻す
 
-対象UUIDをGET `/api/drafts/<id>` で読み、親子・処理中・起票済み・後続の有無と利用者の意図を確認する。instructionAtは実際の指示の会話日時（オフセット付きISO 8601、実在し未来でない日時）。利用者の実行時刻やAIの判断で埋めない。
+別経路で済んだ・取り下げられた・不要になった自分の相談は、その回に対象UUIDをGET `/api/drafts/<id>` で読み、親子・処理中・起票済み・後続の有無と利用者の意図を確認する。instructionAtは実際の指示の会話日時（オフセット付きISO 8601、実在し未来でない日時）で、不要・取り下げの発言があればその日時を使う。利用者の実行時刻、AIの判断時刻や判断根拠の記録日時で埋めない。指示日時を満たせないときはPCトークンで送らず、未完了として扱う。
 
-- 記録を残して起票せず終える: POST `/api/drafts/<id>/finish`、本文 `{"instructionAt":"<指示日時>"}`。未起票の下書きや終了可能な保存済み調査の相談が対象。結論が「起票しない」・調査終了等と記録から確認できる場合だけ。分割の親子・AI処理中・起票中・起票済みは受付が断る。
+- 記録を残して起票せず終える: POST `/api/drafts/<id>/finish`、本文 `{"instructionAt":"<指示日時>"}`。未起票の下書きや終了可能な保存済み調査の相談が対象。結論が「起票しない」・調査終了等と記録から確認できる場合だけ。起票中・起票済みの通常の相談や結果不明は受付が断る。分割家族は親子の状態を読み、処理中や終了できない状態なら待つ。起票済みの子があり、親子が処理中でなく、対象が起票結果・調査Issueのない終了可能な未起票の子なら個別finishできる。全子が起票済みか起票せず終了済みになれば親も終了する。
+- 分割の子がすべて起票済み・終了済み・不要になったら親のfinishを確認する。親のfinishは条件を満たす未起票の子も終えるため、まだ必要な内容があれば別の依頼として出し直す。実行前後に親子と起票済みIssueを照合し、Issueが保持されていることを確認する。終了後はGETで結果を確認し、`scripts/desk-alerts.ts` または同じ受付API一覧で対象の要対応が解消したか確かめる。読取失敗や残存を解消済みとしない。Issue自体の終了は [Issueの終了手順](../../issue-desk-issue-control/refs/close-issue.md) に従う。
 - TODOへ戻す: POST `/api/drafts/<id>/todo`、本文 `{"instructionAt":"<指示日時>","reason":"<必要時の理由>"}`。迷ったときの退避先。元の相談状態と返されたTODOのidを照合する。
 - 相談を破棄する: DELETE `/api/drafts/<id>?instructionAt=<URLエンコードした指示日時>&reason=<必要時の理由>`。元に戻せないため、対象を特定した利用者の指示、または同じ内容が起票済み/TODO済みと記録で確かめた場合だけ行う。本文JSONをDELETEへ送る形式ではない。終了・TODOへの退避と混同しない。
 
@@ -52,4 +61,4 @@ kindはinstall / rollback / pin / follow。install・pinのtagは発行履歴に
 {"project":"owner/repo","number":12,"commentId":34,"instructionAt":"2026-11-13T10:00:00+09:00"}
 ```
 
-numberとcommentIdは正の安全な整数。現在の拒否理由・対象PC・checkedAtと指示日時を照合する。未完了queued/ackedは同じ指示を再利用するが、failed/doneは採用記録がない場合に置換できるので、結果不明時に無条件再送しない。返されたcommandId・targetHost・statusを保存する。doneは監視のoutboxへ積まれた意味で、起票完了ではない。相談・依頼の一覧と元Issueで起票結果を確認する。詳細は [後続案の設計](../../../docs/followup-proposals.md#reposting-rejected-proposals) を読む。
+numberとcommentIdは正の安全な整数。現在の拒否理由・対象PC・checkedAtと指示日時を照合する。未完了queued/ackedは同じ指示を再利用するが、failed/doneは採用記録がない場合に置換できるので、結果不明時に無条件再送しない。返されたcommandId・targetHost・statusを保存する。doneは監視のoutboxへ積まれた意味で、起票完了ではない。相談・依頼の一覧と元Issueで起票結果を確認する。詳細は mofua-suki/issue-desk-intake の `docs/followup-proposals.md` を読む。

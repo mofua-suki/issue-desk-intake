@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/usage"
 	"net/url"
@@ -48,7 +49,7 @@ func (s *Service) removeTopicLink(ctx context.Context, id string, data Object, a
 	for _, p := range [][2]string{{id, other}, {other, id}} {
 		var raw string
 		e = tx.QueryRowContext(ctx, bindSQL(`SELECT json FROM drafts WHERE id=?`), p[0]).Scan(&raw)
-		if e == sql.ErrNoRows {
+		if errors.Is(e, sql.ErrNoRows) {
 			continue
 		}
 		if e != nil {

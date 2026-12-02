@@ -83,6 +83,18 @@ func scopeDeclaration(v any) Record {
 	if !ok {
 		return unknown("宣言の形式を読めません")
 	}
+	if none, exists := r["none"]; exists {
+		flag, valid := none.(bool)
+		if !valid {
+			return unknown("変更なしの宣言を読めません")
+		}
+		if flag {
+			if !known || len(fleet.Elements(r["paths"])) != 0 {
+				return unknown("変更なしの宣言が矛盾しています")
+			}
+			return Record{"known": true, "none": true, "paths": []any{}, "reason": ""}
+		}
+	}
 	if !known {
 		if reason == "" {
 			reason = "受付AIが範囲を特定できないと判断しました"
@@ -124,7 +136,10 @@ func scopeSection(scope Record) string {
 	}
 	lines := []string{}
 	var markerValue Record
-	if scope["known"] == true {
+	if scope["known"] == true && scope["none"] == true {
+		lines = append(lines, "- 変更ファイルなし")
+		markerValue = Record{"v": 1, "none": true}
+	} else if scope["known"] == true {
 		for _, v := range fleet.Elements(scope["paths"]) {
 			p := fleet.Text(v)
 			suffix := ""
@@ -316,6 +331,11 @@ func Prepare(ctx context.Context, c BuildConfig, d Record) (Prepared, error) {
 	job := jobs.NewJob{Repo: repo, Title: title(d), Kind: "normal", Priority: priority, Scope: paths, ScopeSource: source, Provider: &provider, View: map[string]any{"workType": normalizedWork(d["workType"]), "draft": d["id"]}}
 	dependencies := jobDependencies(repo, fields)
 	job.View["dependsOnIssues"] = dependencies
+	// 本文の「見込みの大きさ」と同じ値をジョブにも残す。統計（見込みと実績の比較）はジョブの estimate を読み、
+	// 本文から読み戻すのは復旧の経路（JobFromIssue）だけのため。
+	if lines, files, ok := estimate(d["estimate"]); ok {
+		job.View["estimate"] = Record{"lines": lines, "files": files}
+	}
 	if tier != nil {
 		level := fleet.Text(tier["level"])
 		job.Tier = &level
@@ -418,8 +438,9 @@ func referenceSections(c BuildConfig, d Record, reference string) []string {
 // settingsMarker returns the settings recorded in the issue marker and the job priority.
 func settingsMarker(d Record, provider string, tier Record) (Record, int) {
 	markerValue := Record{"provider": provider}
-	if d["consultationProvider"] == "claude" {
-		markerValue["consultationProvider"] = "claude"
+	switch consultationProvider := fleet.Text(d["consultationProvider"]); consultationProvider {
+	case "claude", "antigravity":
+		markerValue["consultationProvider"] = consultationProvider
 	}
 	priority := 0
 	if d["priority"] == "high" || d["priority"] == "normal" {

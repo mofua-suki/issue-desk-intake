@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
@@ -239,7 +240,7 @@ func (s *Store) readTransferLocal(ctx context.Context, table, id string) (map[st
 	}
 	var raw string
 	err := s.options.AppDB.QueryRowContext(ctx, query, id).Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {

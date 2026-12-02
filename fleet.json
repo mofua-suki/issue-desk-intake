@@ -46,6 +46,10 @@
             "sh",
             "scripts/verify.sh"
           ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
+          ],
           "autoMerge": true,
           "autoDeploy": false
         }
@@ -123,7 +127,7 @@
       "antigravity": {
         "command": "/opt/agent-tools/bin/agy",
         "settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
-        "model": "gemini-3.8-flash-high"
+        "model": "gemini-4-neon-high"
       },
       "environment": {
         "platform": "linux",
@@ -174,6 +178,10 @@
           "testCommand": [
             "sh",
             "scripts/verify.sh"
+          ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
           ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
@@ -319,7 +327,7 @@
       "antigravity": {
         "command": "/opt/agent-tools/bin/agy",
         "settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
-        "model": "gemini-3.8-flash-high"
+        "model": "gemini-4-neon-high"
       },
       "environment": {
         "platform": "linux",
@@ -400,6 +408,10 @@
           "testCommand": [
             "sh",
             "scripts/verify.sh"
+          ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
           ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
@@ -488,7 +500,7 @@
       "antigravity": {
         "command": "/opt/agent-tools/bin/agy",
         "settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
-        "model": "gemini-3.8-flash-high"
+        "model": "gemini-4-neon-high"
       },
       "environment": {
         "platform": "linux",
@@ -514,7 +526,7 @@
           "displayName": "demo-image-rating",
           "description": "ローカル画像の分類と好みの学習・選別。",
           "autoMerge": true,
-          "autoDeploy": false,
+          "autoDeploy": true,
           "testCommand": [
             ".venv/bin/python",
             "-m",
@@ -569,6 +581,10 @@
           "testCommand": [
             "sh",
             "scripts/verify.sh"
+          ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
           ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
@@ -654,7 +670,7 @@
       "antigravity": {
         "command": "/opt/agent-tools/bin/agy",
         "settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
-        "model": "gemini-3.8-flash-high"
+        "model": "gemini-4-neon-high"
       },
       "environment": {
         "platform": "linux",
@@ -736,6 +752,10 @@
             "sh",
             "scripts/verify.sh"
           ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
+          ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
             "reviewBy": "2026-12-12",
@@ -820,7 +840,7 @@
       "antigravity": {
         "command": "/opt/agent-tools/bin/agy",
         "settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
-        "model": "gemini-3.8-flash-high"
+        "model": "gemini-4-neon-high"
       },
       "environment": {
         "platform": "linux",
@@ -871,6 +891,10 @@
           "testCommand": [
             "sh",
             "scripts/verify.sh"
+          ],
+          "formatCommand": [
+            "sh",
+            "scripts/format.sh"
           ],
           "testTimeoutSeconds": 1800,
           "testTimeoutReview": {
@@ -1016,7 +1040,7 @@
       "antigravity": {
         "command": "/opt/agent-tools/bin/agy",
         "settingsFile": "/home/node/.gemini/antigravity-cli/settings.json",
-        "model": "gemini-3.8-flash-high"
+        "model": "gemini-4-neon-high"
       },
       "environment": {
         "platform": "linux",
@@ -1066,8 +1090,8 @@
           ],
           "testCommand": [
             "sh",
-            "scripts/verify-apple.sh",
-            "ios"
+            "-c",
+            "sh scripts/verify-apple.sh ios && sh scripts/verify-apple.sh alarmkit"
           ]
         }
       ]

@@ -24,6 +24,7 @@ func applyModels(config map[string]any, value any) error {
 	}
 	review["provider"] = "opposite"
 	if value == nil {
+		selectSingleReviewer(config, review)
 		return nil
 	}
 	models, err := normalizeModels(value)
@@ -32,6 +33,9 @@ func applyModels(config map[string]any, value any) error {
 	}
 	if !known(models, "model", "claudeModel", "reasoningEffort", "codexEquivalents", "implementation", "intake", "review", "priority", "antigravity") {
 		return errors.New("モデル設定に未対応の項目があります")
+	}
+	if selected := Object(models["review"])["provider"]; selected != nil {
+		review["provider"] = selected
 	}
 	for _, rawPath := range sharedPaths {
 		if strings.HasPrefix(rawPath, "review.tiers.") && Object(Object(models["review"])["tiers"]) == nil {
@@ -78,7 +82,21 @@ func applyModels(config map[string]any, value any) error {
 			target[key] = Clone(found)
 		}
 	}
+	selectSingleReviewer(config, review)
 	return nil
+}
+
+func selectSingleReviewer(config, review map[string]any) {
+	if review["provider"] != "opposite" {
+		return
+	}
+	codex, claude := Text(config["codex"]) != "", Text(config["claude"]) != ""
+	if codex && !claude {
+		review["provider"] = "codex"
+	}
+	if claude && !codex {
+		review["provider"] = "claude"
+	}
 }
 
 // ApplyModels applies the shared model settings and fixed provider policy.

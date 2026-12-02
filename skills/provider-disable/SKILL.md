@@ -1,6 +1,6 @@
 ---
 name: provider-disable
-description: 利用者が実行先（Codex・Claude）の一時的な無効の設定・取消、またはその状態の確認を求めたときに使う。片方の実行先の全工程を他方へ移す操作で、設定と取消は利用者の指示があるときだけ行う。
+description: 利用者が実行先（Codex・Claude・Antigravity）の一時的な無効の設定・取消、またはその状態の確認を求めたときに使う。設定と取消は利用者の指示があるときだけ行う。
 ---
 
 <!-- skill-standard: 1 -->
@@ -9,7 +9,7 @@ description: 利用者が実行先（Codex・Claude）の一時的な無効の�
 
 # 実行先の一時的な無効
 
-「Codex が切れたから Claude にして」などの利用者の指示で、片方の実行先（`codex` か `claude`）を期限付きで無効にし、その実行先の全工程を他方へ移す。専用のScriptは無く、受付APIを既存の窓口から呼ぶ。その他の運用管理は [issue-desk-admin](../issue-desk-admin/SKILL.md) に従う。
+「Codex が切れたから Claude にして」などの利用者の指示で、`codex`・`claude`・`antigravity` を期限付きで無効にする。Codex・Claude の工程は他方へ移る。Antigravity は受付のモデル解決で Codex（Codex も無効なら Claude）へ切り替わり、実装の配布では Antigravity 指定のジョブを見送る。専用のScriptは無く、受付APIを既存の窓口から呼ぶ。その他の運用管理は [issue-desk-admin](../issue-desk-admin/SKILL.md) に従う。
 
 例が0以外で終わったとき（4xx・5xx・通信失敗・窓口自身の失敗）と、応答を検査できなかったときは、成功と扱わず、同じ要求を再送しない。そこで停止し、例が標準エラーへ出した拒否理由（`status`・`body`）と未確認の点を利用者に報告する。理由を見直すために同じ例を流し直さない。403は窓口のトークンに運用の代行が許されていない拒否で、権限を追加しない、認証を切り替えない、別の経路で迂回しない。利用者には、受付画面でそのトークンに運用の代行を許すか、受付画面で操作するかを伝える。
 
@@ -27,7 +27,7 @@ description: 利用者が実行先（Codex・Claude）の一時的な無効の�
 
 | 入力 | 必須 | 既定 | 制約 |
 | --- | --- | --- | --- |
-| 実行先（経路の `{provider}`） | 設定・取消で必須 | なし | `codex` か `claude`。無効にする側を指定する |
+| 実行先（経路の `{provider}`） | 設定・取消で必須 | なし | `codex`・`claude`・`antigravity` のうち無効にする側を指定する |
 | `until`（設定の本文） | 任意 | 受付が受け取った時点から24時間 | オフセット付きISO日時。受付時点より未来で7日以内 |
 | `reason`（設定の本文） | 任意 | なし | 200 UTF-16コード単位以内、制御文字なし |
 
@@ -178,9 +178,9 @@ console.log(JSON.stringify(v,null,2))' "$code"
 
 一覧・設定・取消の応答は同じ形の一覧を含む。設定・取消の後は、応答（結果が不明なら一覧の読み直し）で次を確かめて報告する。
 
-- `disables`: 有効な無効設定の配列。`codex`・`claude` それぞれについて、行があれば無効で、`provider`・`until`（期限）・`setAt`（設定時刻）・`by`（設定者）・`reason`（理由。無ければ欠ける）を読む。行が無い実行先は無効の設定が無い。
+- `disables`: 有効な無効設定の配列。`codex`・`claude`・`antigravity` それぞれについて、行があれば無効で、`provider`・`until`（期限）・`setAt`（設定時刻）・`by`（設定者）・`reason`（理由。無ければ欠ける）を読む。行が無い実行先は無効の設定が無い。
 - `defaultUntil`: 今の時点で期限を省略した場合の期限。`maxDays`・`maxUntil`: 期限の上限（7日）。
-- `providers`: 両実行先の準備状態。`ready` が false なら `reason` に理由がある。
+- `providers`: 実行先の準備状態。`ready` が false なら `reason` に理由がある。
 - 設定の応答の `set` は今回保存された内容（`provider`・`until`・`setAt`・`by`・`reason`）。取消の応答の `cancelled` は上の節のとおり読む。
 - 窓口の出力の `redacted` が true のときは、応答の一部が伏せられている。例は標準エラーへ `redacted=true` と出す。伏せられた値（`[REDACTED]`）は未確認とする。
 - 例が0以外で終わった、項目が欠けている、型が違うときは、無効の設定が無いとも設定できたとも報告しない。
@@ -189,9 +189,9 @@ console.log(JSON.stringify(v,null,2))' "$code"
 
 受付は次を400で断る。断られたら理由をそのまま利用者に伝え、値を変えて通そうとしない。
 
-- 両方の実行先を同時に無効にする要求。他方が無効の間は設定できない。
-- 移す先の実行先の準備ができていないとき。一覧の `providers` で `ready` と `reason` を読んで伝える。
-- 期限が過去・7日超・オフセットの無い日時・実在しない日時、理由が200 UTF-16コード単位超・制御文字入り、実行先が `codex`・`claude` 以外。
+- Codex・Claude を同時に無効にする要求。他方が無効の間は設定できない。
+- Codex・Claude の一方を無効にするとき、他方の準備ができていない場合。Antigravity を無効にするときは、Codex・Claude がともに無効の場合、または代替先の Codex（Codex が無効なら Claude）の準備ができていない場合。一覧の `providers` で `ready` と `reason` を読んで伝える。
+- 期限が過去・7日超・オフセットの無い日時・実在しない日時、理由が200 UTF-16コード単位超・制御文字入り、実行先が `codex`・`claude`・`antigravity` 以外。
 
 移す方向を変える（例: Codex を無効にしていたのを、Claude を無効にする側へ変える）のは、利用者がその指示をしたときだけ。先に他方の取消を送り、応答の `cancelled` が真偽値で、`disables` から他方が消えたことを確かめてから設定を送る。取消の結果が未確認なら設定を送らない。
 

@@ -33,7 +33,7 @@ export function remoteBase(value, { internal = false } = {}) {
   return u.origin + u.pathname.replace(/\/+$/, '');
 }
 
-// The file name of the default token file of the setting (the same value as shared/src/intake-remote.mjs).
+// The file name of the default token file of the setting.
 export const remoteTokenName = 'intake-client-token';
 
 // A file URL as a local path without node:url, and the path helpers needed without node:path.

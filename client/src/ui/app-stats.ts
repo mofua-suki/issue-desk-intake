@@ -210,7 +210,7 @@ function usageResult(r: StatsReport) {
     ...periods.flatMap(([label, p]) => usageDetailResult(label, p)),
   ];
 }
-// AIの使用量の表の列（Issue #745。集計は shared/src/usage-weights.mjs、定義は docs/ai-usage.md『Aggregation』）。
+// AIの使用量の表の列（Issue #745。集計は server/internal/statistics/usage.go）。
 // 記録の入力をキャッシュでない入力へ揃えた4つの内訳と、重み付きの量・費用の目安。Issue単位の時間の流れ・手戻りの内訳の表は
 // 記録の値のまま（client/src/ui/request-list.js の usageHeaders・usageCells）。
 const weightedUsageHeaders = [
@@ -286,7 +286,7 @@ function weightedUsageTotalText(p: UsagePeriod) {
       '、',
     )}${p.omittedIssues ? `（Issue上位の表の外に ${p.omittedIssues}件）` : ''}`;
 }
-// 利用量の見直し（Issue #591。集計は server/src/usage-review-stats.mjs、定義は docs/usage-review.md）。usageReview の無い応答
+// 利用量の見直し（Issue #591。集計は server/internal/statistics/usage_review.go）。usageReview の無い応答
 // （更新前の受付）では出さない。回ごとに実行先（claude・codex）の2行。Claude はドル、Codex は重み付きの量（Issue #745）で、
 // 合算しない。
 const usageReviewVerdictNames: Record<string, string> = {
@@ -322,7 +322,7 @@ const usageReviewNotes = [
     '実行先ごとに、減った量が見直しの費用に届かなければ「元が取れていない」（ちょうど同じなら元が取れた。費用の記録が無い実行先は費用0として、マージ後に増えていれば元が取れていない）。1つでもあれば回の判定も同じで、要対応に出します。費用・前・後のどれかで不明が件数の半分を超える実行先、前の期間の全体に記録が無い回は「判定不能」です。仕事量（Issue件数）の違いも使用量に表れるため、総量の減少だけで効果とは断定しません。判定しても頻度・しきい値・設定は自動では変えません。',
   ],
 ];
-// Codex の値は重み付きの量で、server/src/usage-review-stats.mjs の判定の理由と同じ「（重み付き）」を添える（unit=false は単位を省く）。
+// Codex の値は重み付きの量なので「（重み付き）」を添える（unit=false は単位を省く）。
 const reviewAmount = (p: string, v: number, unit = true) =>
   typeof v !== 'number'
     ? '不明'
@@ -369,7 +369,7 @@ function usageReviewCells(r: UsageReviewRound, p: string) {
       ? `前 ${reviewTime(c.before.from)}〜${reviewTime(c.before.to)}（${c.before.days}日）／後 ${reviewTime(c.after.from)}〜${reviewTime(c.after.to)}（${c.after.days.toFixed(1)}日）`
       : '—',
     cmp
-      ? `${reviewAmount(p, cmp.before.perDay, false)} → ${reviewAmount(p, cmp.after.perDay, false)}（差 ${reviewAmount(p, cmp.diffPerDay, false)}）${p === 'codex' ? '（重み付き）' : ''}${r.verdict.result === 'waiting' ? `。取得済み: 前 ${cmp.before.count}件／後 ${cmp.after.count}件` : ''}`
+      ? `${reviewAmount(p, cmp.before.perDay, false)} → ${reviewAmount(p, cmp.after.perDay, false)}（差 ${reviewAmount(p, cmp.diffPerDay, false)}）${p !== 'claude' ? '（重み付き）' : ''}${r.verdict.result === 'waiting' ? `。取得済み: 前 ${cmp.before.count}件／後 ${cmp.after.count}件` : ''}`
       : '—',
     cmp && r.verdict.result !== 'waiting' ? reviewAmount(p, cmp.saved) : '—',
     `${usageReviewVerdictNames[verdict.result] || verdict.result}（${verdict.reason}）`,
@@ -386,9 +386,17 @@ function usageReviewResult(r: StatsReport) {
       ? [
           statsTable(
             usageReviewHeaders,
-            rounds.flatMap((x) =>
-              ['claude', 'codex'].map((p) => usageReviewCells(x, p)),
-            ),
+            rounds.flatMap((x) => {
+              const providers = ['claude', 'codex'];
+              if (
+                (x.cost?.antigravity?.count ?? 0) > 0 ||
+                (x.comparison?.providers?.antigravity?.before?.count ?? 0) >
+                  0 ||
+                (x.comparison?.providers?.antigravity?.after?.count ?? 0) > 0
+              )
+                providers.push('antigravity');
+              return providers.map((p) => usageReviewCells(x, p));
+            }),
             'usage-review',
           ),
           el(

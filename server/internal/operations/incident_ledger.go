@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
@@ -25,7 +26,7 @@ func (s *Service) mutateIncidents(ctx context.Context, change func(*[]any) error
 	var raw string
 	e = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='incident-deadline' AND(expires_at IS NULL OR expires_at>$1)FOR UPDATE", s.now()).Scan(&raw)
 	rows := []any{}
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
 	if e == nil {

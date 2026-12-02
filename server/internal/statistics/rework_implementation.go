@@ -13,8 +13,10 @@ import (
 
 type implementationRows struct {
 	jobs, events, usage []AccountRecord
-	unreadable          map[string]bool
-	skipped             int
+	// screenRetries are the retries sent from the intake screen (see addImplementationLimit).
+	screenRetries []AccountRecord
+	unreadable    map[string]bool
+	skipped       int
 }
 
 func readImplementationRows(ctx context.Context, tx *sql.Tx, repositories []string, all bool) (implementationRows, error) {
@@ -24,9 +26,17 @@ func readImplementationRows(ctx context.Context, tx *sql.Tx, repositories []stri
 	if e != nil {
 		return data, e
 	}
-	events, e := readJSONRows(ctx, tx, `SELECT row_to_json(e) FROM job_events e JOIN jobs j ON j.id=e.job_id WHERE ($2 OR j.repo=ANY($1::text[])) AND e.kind IN ('leased','state','lease_expired') ORDER BY e.at,e.seq`, repositories, all)
+	read, e := readJSONRows(ctx, tx, `SELECT row_to_json(e) FROM job_events e JOIN jobs j ON j.id=e.job_id WHERE ($2 OR j.repo=ANY($1::text[])) AND (e.kind IN ('leased','state','lease_expired') OR e.kind='control' AND e.data->>'action'='retry' AND e.data->>'by'='issue-screen') ORDER BY e.at,e.seq`, repositories, all)
 	if e != nil {
 		return data, e
+	}
+	events, screenRetries := []AccountRecord{}, []AccountRecord{}
+	for _, event := range read {
+		if event["kind"] == "control" {
+			screenRetries = append(screenRetries, event)
+		} else {
+			events = append(events, event)
+		}
 	}
 	stored, e := tx.QueryContext(ctx, `SELECT u.repo,u.issue,u.json FROM usage_rows u LEFT JOIN jobs j ON j.repo=u.repo AND j.issue=u.issue WHERE u.repo IS NOT NULL AND ($2 OR u.repo=ANY($1::text[])) AND (j.id IS NOT NULL OR u.issue IS NULL) ORDER BY u.at,u.key`, repositories, all)
 	if e != nil {
@@ -55,7 +65,7 @@ func readImplementationRows(ctx context.Context, tx *sql.Tx, repositories []stri
 	if e != nil {
 		return data, e
 	}
-	data = implementationRows{jobs: jobs, events: events, usage: rows, unreadable: unreadable, skipped: skipped}
+	data = implementationRows{jobs: jobs, events: events, screenRetries: screenRetries, usage: rows, unreadable: unreadable, skipped: skipped}
 	return data, nil
 }
 func readImplementationBreakdown(ctx context.Context, tx *sql.Tx, repositories []string, period Period, now time.Time) (AccountRecord, error) {

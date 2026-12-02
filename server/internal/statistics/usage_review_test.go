@@ -28,10 +28,19 @@ func TestUsageReviewPeriodsAndUnknownCounts(t *testing.T) {
 		t.Fatal(result, before, after)
 	}
 	round["treatmentIssues"] = []any{map[string]any{"mergedAt": iso(now.Add(-4 * 24 * time.Hour))}}
-	rows := []map[string]any{{"provider": "claude", "costUsd": float64(2)}, {"provider": "claude", "costUsd": nil}, {"provider": "codex", "inputTokens": nil}}
+	rows := []map[string]any{
+		{"provider": "claude", "costUsd": float64(2)},
+		{"provider": "claude", "costUsd": nil},
+		{"provider": "codex", "inputTokens": nil},
+		{"provider": "antigravity", "source": "worker", "inputTokens": float64(100), "cacheReadTokens": float64(40), "outputTokens": float64(2)},
+		{"provider": "antigravity", "source": "worker", "inputTokens": float64(100), "outputTokens": float64(2)},
+	}
 	tally := tallyReview(rows, nil)
 	if fleet.Object(tally["claude"])["value"] != float64(2) || fleet.Object(tally["claude"])["unknown"] != 1 || fleet.Object(tally["codex"])["value"] != nil {
 		t.Fatal(tally)
+	}
+	if agy := fleet.Object(tally["antigravity"]); agy["count"] != 2 || agy["unknown"] != 1 || agy["value"] != float64(114) || tally["otherCount"] != 0 {
+		t.Fatalf("antigravity review tally: %#v", tally)
 	}
 	cost := tallyReview(nil, nil)
 	_, verdict, _ := reviewJudge(round, nil, cost, nil, now, time.Time{})
@@ -41,6 +50,15 @@ func TestUsageReviewPeriodsAndUnknownCounts(t *testing.T) {
 	_, verdict, _ = reviewJudge(round, nil, cost, nil, now, now.Add(-12*24*time.Hour))
 	if verdict["result"] != "recouped" {
 		t.Fatal(verdict)
+	}
+	agyCost := tallyReview([]map[string]any{{"provider": "antigravity", "source": "intake", "inputTokens": float64(50), "cacheReadTokens": float64(0), "outputTokens": float64(0)}}, nil)
+	agyHistory := []map[string]any{
+		{"at": iso(now.Add(-6 * 24 * time.Hour)), "provider": "antigravity", "source": "worker", "inputTokens": float64(70), "cacheReadTokens": float64(0), "outputTokens": float64(0)},
+		{"at": iso(now.Add(-2 * 24 * time.Hour)), "provider": "antigravity", "source": "worker", "inputTokens": float64(80), "cacheReadTokens": float64(0), "outputTokens": float64(0)},
+	}
+	_, verdict, _ = reviewJudge(round, agyHistory, agyCost, nil, now, now.Add(-12*24*time.Hour))
+	if verdict["result"] != "not_recouped" || fleet.Object(fleet.Object(verdict["providers"])["antigravity"])["result"] != "not_recouped" {
+		t.Fatalf("antigravity review verdict: %#v", verdict)
 	}
 }
 

@@ -35,7 +35,7 @@ node scripts/desk-alerts.ts --url <受付のURL> --token-file <トークンの�
 
 ## 要対応の確認済み・クローズ依頼の判断・相談の取り下げ・TODO
 
-利用者の判断を受けて送る操作は、正本 [chat-instructions.md](../../chat-instructions.md) の箇条 (b)「根拠が変わったとき」を参照する。
+利用者の判断を受けて送る操作は、[user-interaction](../user-interaction/SKILL.md) の「判断の根拠と変更」を参照する。
 
 要対応の確認済み、相談の終了・破棄・TODOへの退避、TODO削除、hostdの指示、拒否された後続案の投稿し直しは [手動運用手順](refs/manual-operations.md) に従う。本文・状態・指示日時・revision等を照合し、利用者の指示か記録と決まりで対処できるときだけ送る。結果不明を成功とせず、403を別認証へ切り替えて回避しない。
 
@@ -61,6 +61,6 @@ PC単位の停止・再開・状態確認と再起動前後の条件は [host-dr
 
 元Issueを閉じても残る `rejected`・`scan_excluded` の後続案は、利用者の指示、または記録から対処不要と説明できるときだけ [desk-attentionの後続案整理手順](../desk-attention/refs/proposal-dismissal.md) で整理する。元Issue・コメントを削除せず理由を保存する。採用済み・起票中の案は対象外で、既存の相談の終了手順を使う。
 
-接続・本文指紋の照合・理由付き破棄・同一ID再送は desk-attention Skillの後続案整理手順に従う。指示より新しい本文や採用との競合は拒否されるので回避して送らない。詳細は [後続案の設計](../../docs/followup-proposals.md) を参照する。
+接続・本文指紋の照合・理由付き破棄・同一ID再送は desk-attention Skillの後続案整理手順に従う。指示より新しい本文や採用との競合は拒否されるので回避して送らない。詳細は mofua-suki/issue-desk-intake の `docs/followup-proposals.md` を参照する。
 
 - 利用者が対象の終了を明示したときだけ、NASでは `sh ~/.issue-desk/desk-pc operation`、Ubuntuでは `~/.issue-desk/desk operation` でPOST `/api/desk-cleanup/inspect` に対象を送って照合する。終了はPOST `/api/desk-cleanup/close` に照合で返った同じ `target` と `fingerprint`、理由 `reason`、利用者の指示原文 `userStatement` を送る。運用代行トークンが必要で、一時キーは使えない。既存の通知や状態を自動で消さず、原因修正・再開と区別する。対象形式、照合例、409と終了記録はdocs/chat-operations.md「明示終了API」。

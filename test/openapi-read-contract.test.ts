@@ -594,3 +594,17 @@ test('相談終了は検討中の受理と起票開始後の競合を公開す�
     );
   }
 });
+
+test('稼働実績の読取は運用代行を要する（実装の RequireDelegation と同じ）', () => {
+  for (const document of [spec, combinedSpec()])
+    for (const path of [
+      '/api/stats',
+      '/api/stats/overview',
+      '/api/stats/rework',
+    ])
+      assert.equal(
+        document.paths[path].get['x-issue-desk-delegate'],
+        true,
+        path,
+      );
+});

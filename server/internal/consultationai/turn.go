@@ -7,7 +7,9 @@ import (
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/models"
 	"issue-desk-intake/server/internal/usage"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"issue-desk-intake/server/internal/ai"
@@ -84,8 +86,14 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			err = finishErr
 		}
 	}()
+	defer func() {
+		if err == nil && result != nil && mistakenHistoryQuestion(d, result) {
+			result = nil
+			err = &ai.Failure{Kind: "reply_check", Message: "参照番号の照合に反する経緯質問を訂正できませんでした"}
+		}
+	}()
 	stage = "資料の読取"
-	m, err := s.prepareMaterials(ctx, d, config, session)
+	m, err := s.prepareMaterials(ctx, d, config, session, reads)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +105,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 	if err := reads.drain(ctx, m); err != nil {
 		return nil, err
 	}
+	restoreCompactRequests(reads, m)
 	stage = "回答スキーマの読取"
 	schemaSource := filepath.Join(s.options.SchemaDir, "intake.schema.json")
 	schema, schemaRaw, cleanupSchema, err := turnResponseSchema(s.options.RuntimeDir, schemaSource, false)
@@ -110,6 +119,20 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 	compact := false
 	repairs := map[string]int{}
 	previousExecutionProblem := ""
+	completionReadinessRechecked := false
+	questionlessRetries := int(fleet.Number(reads.value["questionlessRetries"]))
+	retryInput := questionlessInput(d)
+	priorRetryInput, retryInputSaved := reads.value["questionlessRetryInput"].(string)
+	if questionlessRetries > 0 && (retryInputSaved && priorRetryInput != retryInput || !retryInputSaved && reads.newInput()) {
+		questionlessRetries = 0
+		delete(reads.value, "questionlessRetries")
+		delete(reads.value, "questionlessRetryInput")
+		// 同じ発言での再開用に保存した回答も、次の発言には使わない。
+		reads.value["answerPending"] = false
+		if err := reads.save(ctx); err != nil {
+			return nil, err
+		}
+	}
 	final := false
 	lenientFinal := false
 	overlapUnread := false
@@ -133,7 +156,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			return s.stopBudget(ctx, d, budget)
 		}
 		if !taken {
-			return endAnswer(d, Record(fleet.Object(reads.value["lastReply"]))), nil
+			return s.finishReadAnswer(ctx, d, Record(fleet.Object(reads.value["lastReply"])))
 		}
 		final = true
 		overlapUnread = m.finishOverlapList(ctx)
@@ -146,8 +169,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 		if err := budget.check(); err != nil {
 			return s.stopBudget(ctx, d, budget)
 		}
-		contextData, shown, bodies := m.data(compact)
-		m.addDeliveredBodies(session, bodies)
+		contextData, shown, bodies := m.data(compact, session)
 		remaining := readRoundsLeft(m, final)
 		turnExtra := extra
 		callSchema, callSchemaRaw := schema, schemaRaw
@@ -172,6 +194,9 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			return nil, err
 		}
 		full := prompt(inputDraft, contextData, budget.prompt(), remaining, imageMeta, turnExtra)
+		if compact {
+			full = compactFit(inputDraft, contextData, shown, bodies, budget.prompt(), remaining, imageMeta, turnExtra, config, string(callSchemaRaw), m)
+		}
 		if !compact && nearInput(config, full, string(callSchemaRaw)) {
 			compact = true
 			extra += "\n" + compactNotice()
@@ -212,7 +237,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 					if err := reads.end(ctx); err != nil {
 						return nil, err
 					}
-					return endAnswer(d, Record(fleet.Object(reads.value["lastReply"]))), nil
+					return s.finishReadAnswer(ctx, d, Record(fleet.Object(reads.value["lastReply"])))
 				}
 				if errors.As(callErr, &failure) && failure.DeskCode == "CONSULTATION_BUDGET_REACHED" {
 					return s.stopBudget(ctx, d, budget)
@@ -226,10 +251,16 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			stage = "回答の保存"
 			answer = normalized
 			logSplitDependencies(fleet.Text(d["id"]), answer)
+			if compact {
+				m.rememberOmitted(shown)
+			} else {
+				m.omitted = nil
+			}
 			if err := s.rememberAnswer(ctx, d, m, session, reads, shown, bodies, answer); err != nil {
 				return nil, err
 			}
 		}
+		m.rerequested = nil
 		stage = "回答の検査"
 		checked = answer
 		consultations.MarkSplitCancellation(answer)
@@ -253,7 +284,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 				return nil, err
 			}
 			if step.result != nil {
-				return step.result, nil
+				return s.finishReadAnswer(ctx, d, step.result)
 			}
 			trigger, repair, extra = step.trigger, step.repair, step.extra
 			if step.final {
@@ -261,6 +292,8 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			}
 			continue
 		}
+		reconcileQuestionState(d, answer)
+		captureDeclaredIndependentQuestions(answer)
 		if len(fleet.Elements(answer["splitIssues"])) > 25 {
 			if ok, e := s.repair(ctx, d, config, repairs, "split_over_limit"); e != nil {
 				return nil, e
@@ -280,7 +313,8 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			extra = "実装担当への引継ぎ資料を取得しました。本文と版を確認してください。"
 			continue
 		}
-		executionProblem := s.executionPlanProblem(ctx, d, answer, m)
+		executionDetail := s.executionPlanProblem(ctx, d, answer, m)
+		executionProblem := executionDetail.text
 		completionProblem := completionPlanProblem(d, answer)
 		if executionProblem != "" || completionProblem != "" {
 			var corrections []string
@@ -313,14 +347,38 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			// 両方を直すときは、先に検査する実行計画の種類で記録する。
 			repair = repairDetail{kind: "completion_plan"}
 			if executionProblem != "" {
-				repair = repairDetail{kind: "execution_plan"}
+				repair = repairDetail{kind: "execution_plan", field: executionDetail.code}
 			}
 			extra = strings.Join(corrections, "\n")
 			continue
 		}
+		needsReadinessRecheck := completionReadinessNeedsRecheck(d, answer)
+		if needsReadinessRecheck && !completionReadinessRechecked && (!questionlessEligible(d, answer) || questionlessRetries < 2) {
+			if ok, e := s.repairWithinBudget(ctx, d, config, repairs, "completion_readiness", budget, reads, final); e != nil {
+				return nil, e
+			} else if ok {
+				if questionlessEligible(d, answer) {
+					questionlessRetries++
+					if err := reads.saveQuestionlessRetry(ctx, questionlessRetries, retryInput); err != nil {
+						return nil, err
+					}
+				}
+				completionReadinessRechecked = true
+				trigger = "format_repair"
+				repair = repairDetail{kind: "completion_readiness"}
+				extra = completionReadinessNotice(answer)
+				continue
+			}
+		}
+		heldAfterRecheck := completionReadinessRechecked && answer["ready"] != true
 		finishCompletionReply := prepareCompletionReply(d, answer)
+		restoreOutstandingQuestions(answer)
+		if needsReadinessRecheck || heldAfterRecheck {
+			// A receipt does not identify why the model held this answer.
+			answer["ready"] = false
+		}
 		holdNewProject(answer)
-		problem := reviewEvidenceProblem(d, answer, m, shown, bodies, session)
+		problem := reviewEvidenceProblem(d, answer, m, bodies, savedEvidenceReviewDelivery(reads, m, session))
 		if problem != "" {
 			if ok, e := s.repair(ctx, d, config, repairs, "reviewed_unconfirmed"); e != nil {
 				return nil, e
@@ -389,6 +447,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			}
 			controllerQuestion(answer, acceptanceQuestion(problems), acceptanceReason(problems))
 		}
+		sizeReadyBefore := answer["ready"] == true
 		if again, e := reads.checkIntakeSize(ctx, d, answer, config, final, m.state.Rounds); e != nil {
 			return nil, e
 		} else if again {
@@ -399,6 +458,7 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			extra = fleet.Text(fleet.Object(reads.value["intakeSize"])["notice"])
 			continue
 		}
+		sizeStopped := sizeReadyBefore && answer["ready"] != true
 		if again, e := reads.checkHeavyReason(ctx, d, answer, final, m.state.Rounds); e != nil {
 			return nil, e
 		} else if again {
@@ -413,9 +473,44 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 		if final && overlapUnread && answer["ready"] != true && len(fleet.Elements(answer["questions"])) == 0 {
 			controllerQuestion(answer, overlapUnreadQuestion, "読取枠の終了後も重なり候補の続きを取得できませんでした")
 		}
+		if mistakenHistoryQuestion(d, answer) {
+			if ok, e := s.repairWithinBudget(ctx, d, config, repairs, "reference_identity", budget, reads, final); e != nil {
+				return nil, e
+			} else if ok {
+				trigger = "format_repair"
+				extra = "参照の共通番号とリポジトリ番号を保存済みの対応に照らして区別し、経緯を再判断してください。"
+				continue
+			}
+			return nil, &ai.Failure{Kind: "reply_check", Message: "参照番号の照合に反する経緯質問を訂正できませんでした"}
+		}
 		holdUnreadHistory(d, answer)
 		if err := s.crossApproval(ctx, d, answer, m); err != nil {
-			return nil, &ai.Failure{Kind: "reply_check", Message: err.Error()}
+			var scopeErr *groupScopeError
+			if !errors.As(err, &scopeErr) {
+				return nil, &ai.Failure{Kind: "reply_check", Message: err.Error()}
+			}
+			if ok, e := s.repairWithinBudget(ctx, d, config, repairs, "change_scope", budget, reads, final); e != nil {
+				return nil, e
+			} else if ok {
+				trigger = "format_repair"
+				repair = repairDetail{kind: "change_scope"}
+				extra = err.Error() + "。変更しないなら「除外: 条件」を scopes に書き、reason に理由を書いてください。"
+				continue
+			}
+			controllerQuestion(answer, scopeErr.project+"を除外してよいですか、それとも案に加えますか？", err.Error())
+		}
+		recoveryEligible := !sizeStopped && questionlessEligible(d, answer)
+		if recoveryEligible && questionlessRetries < 2 && finalCallRoomLeft(budget) {
+			questionlessRetries++
+			if err := reads.saveQuestionlessRetry(ctx, questionlessRetries, retryInput); err != nil {
+				return nil, err
+			}
+			trigger = "automatic_continuation"
+			extra = questionlessRecoveryNotice
+			continue
+		}
+		if questionlessRetries > 0 && !sizeStopped && !questionlessRecoveryStopped(d, answer) {
+			holdUnconfirmedRecoveryPlan(d, answer)
 		}
 		if err := s.finalize(ctx, d, answer, m); err != nil {
 			var scopeErr *scopeFormatError
@@ -435,10 +530,20 @@ func (s *Service) Turn(ctx context.Context, original Record) (result Record, err
 			controllerQuestion(answer, acceptanceQuestion(problems), acceptanceReason(problems))
 		}
 		finishCompletionReply()
+		if (questionlessRetries > 0 || recoveryEligible) && !sizeStopped && !questionlessRecoveryStopped(d, answer) {
+			if err := s.suggestQuestionlessDuplicates(ctx, d, answer); err != nil {
+				return nil, err
+			}
+		}
 		clarifyIncompleteReply(answer)
 		ensureQuestion(d, answer, questionlessQuestion, "回答が起票可でも質問でもありませんでした")
+		captureQuestionState(answer)
 		stage = "代理回答"
-		return s.proxy(ctx, d, answer, config, m, settings, len(images) > 0)
+		proxied, proxyErr := s.proxy(ctx, d, answer, config, m, settings, len(images) > 0)
+		if proxyErr == nil {
+			captureQuestionState(proxied)
+		}
+		return proxied, proxyErr
 	}
 }
 
@@ -476,7 +581,7 @@ func (s *Service) turnSession(ctx context.Context, d Record, config map[string]a
 
 // readStep is how the turn goes on after the answer asked for more materials.
 type readStep struct {
-	// result is the answer that ends the turn. When it is nil, the turn calls the AI again.
+	// result is the answer to pass to finishReadAnswer. When it is nil, the turn calls the AI again.
 	result  Record
 	trigger string
 	repair  repairDetail
@@ -499,7 +604,7 @@ func finalAnswerStep(ctx context.Context, m *materials, reason string) readStep 
 // repeated requests, ends the read rounds at their limit, or reads the fresh requests.
 func (s *Service) answerReadRequests(ctx context.Context, d Record, config map[string]any, reads *readBudget, m *materials, repairs map[string]int, answer Record, requested []any, final bool) (readStep, error) {
 	if final {
-		return readStep{result: endAnswer(d, answer)}, nil
+		return readStep{result: answer}, nil
 	}
 	if len(requested) > 12 {
 		return readStep{}, errors.New("一度の追加資料要求が12件を超えています")
@@ -510,7 +615,7 @@ func (s *Service) answerReadRequests(ctx context.Context, d Record, config map[s
 			return readStep{}, e
 		}
 	}
-	fresh, e := m.fresh(valid)
+	fresh, e := m.fresh(valid, true)
 	if e != nil {
 		return readStep{}, e
 	}
@@ -525,7 +630,7 @@ func (s *Service) answerReadRequests(ctx context.Context, d Record, config map[s
 		}
 		answer = Record(fleet.Object(fleet.Clone(answer)))
 		answer["reply"] = strings.TrimSpace(fleet.Text(answer["reply"])) + "\n資料要求の訂正を完了できませんでした: " + problem
-		return readStep{result: endAnswer(d, answer)}, nil
+		return readStep{result: answer}, nil
 	}
 	if len(fresh) == 0 {
 		if ok, e := s.repair(ctx, d, config, repairs, "repeated_read"); e != nil {
@@ -536,7 +641,7 @@ func (s *Service) answerReadRequests(ctx context.Context, d Record, config map[s
 		if reads.remaining() > 1 {
 			return finalAnswerStep(ctx, m, "同じ資料要求が直したあとも反復されました。"), nil
 		}
-		return readStep{result: endAnswer(d, answer)}, nil
+		return readStep{result: answer}, nil
 	}
 	if reads.ending() || m.state.Rounds >= 6 {
 		if err := reads.end(ctx); err != nil {
@@ -547,7 +652,7 @@ func (s *Service) answerReadRequests(ctx context.Context, d Record, config map[s
 			return readStep{}, e
 		}
 		if !take {
-			return readStep{result: endAnswer(d, answer)}, nil
+			return readStep{result: answer}, nil
 		}
 		return readStep{final: true, overlapUnread: m.finishOverlapList(ctx), trigger: "automatic_continuation", extra: "追加確認を終了します。保存済みの根拠で作れる下書きと残る未確認を具体化してください。"}, nil
 	}
@@ -582,7 +687,6 @@ func (s *Service) rememberAnswer(ctx context.Context, d Record, m *materials, se
 		return err
 	}
 	m.addDeliveredBodies(session, bodies)
-	m.addEvidenceShown(shown, bodies)
 	session.Context = m.identity()
 	key := fullOpenRequestsKey(m.state.Projects[fleet.Text(d["project"])])
 	if shown[key] {
@@ -599,7 +703,26 @@ func (s *Service) rememberAnswer(ctx context.Context, d Record, m *materials, se
 	} else {
 		delete(reads.value, "answerOpenRequestsKey")
 	}
+	delivery := m.evidenceReviewDelivery(shown, session)
+	reads.value["answerEvidenceDelivered"] = slices.Sorted(maps.Keys(delivery.keys))
+	reads.captureCompactRequests(m, answer)
 	return reads.remember(ctx, answer)
+}
+
+func savedEvidenceReviewDelivery(reads *readBudget, m *materials, session *sessionState) evidenceDelivery {
+	keys, saved := reads.value["answerEvidenceDelivered"]
+	if !saved {
+		// Old pending answers have delivery history but no proof of the combination
+		// delivered to a particular answer.
+		delivery := m.evidenceReviewDelivery(nil, session)
+		delivery.allowCombined = false
+		return delivery
+	}
+	delivered := map[string]bool{}
+	for _, key := range fleet.List(keys) {
+		delivered[fleet.Text(key)] = true
+	}
+	return evidenceDelivery{keys: delivered, allowCombined: true}
 }
 
 // splitReadRequests separates well-formed read requests from the problems of the malformed ones.
@@ -647,7 +770,11 @@ func (s *Service) resetSession(ctx context.Context, d Record, session *sessionSt
 		logSessionReset(d, reason)
 		session.ResetReason = reason
 	}
-	return s.dropSession(ctx, d, session)
+	if err := s.dropSession(ctx, d, session); err != nil {
+		return err
+	}
+	session.Sent = nil
+	return nil
 }
 
 // switchRaisedTier restarts the session on the settings of the raised difficulty.
@@ -689,16 +816,16 @@ func (r *readBudget) readRound(ctx context.Context, m *materials, fresh []any) e
 
 // executionPlanProblem checks the execution plan against the materials and then the
 // capabilities of the implementation environments.
-func (s *Service) executionPlanProblem(ctx context.Context, d, answer Record, m *materials) string {
+func (s *Service) executionPlanProblem(ctx context.Context, d, answer Record, m *materials) planProblem {
 	materialAnswer := copyRecord(answer)
 	if fleet.Text(materialAnswer["project"]) == "" {
 		materialAnswer["project"] = d["project"]
 	}
-	planProblem := executionPlanWithMaterialsProblem(materialAnswer, m)
-	if planProblem == "" {
-		planProblem = s.executionPlanCapabilityProblem(ctx, d, answer)
+	problem := executionPlanWithMaterialsProblemDetail(materialAnswer, m)
+	if problem.text == "" {
+		problem = planProblem{"capability", s.executionPlanCapabilityProblem(ctx, d, answer)}
 	}
-	return planProblem
+	return problem
 }
 
 // prepareCompletionReply prepares the completion plan, resolves the completion questions the
@@ -712,10 +839,11 @@ func prepareCompletionReply(d, answer Record) func() {
 
 // reviewEvidenceProblem checks that the files the answer reviewed and the evidence ranges it
 // cites were actually delivered.
-func reviewEvidenceProblem(d, answer Record, m *materials, shown, bodies map[string]bool, session *sessionState) string {
+func reviewEvidenceProblem(d, answer Record, m *materials, bodies map[string]bool, delivery evidenceDelivery) string {
+	m.addEvidenceShown(delivery.keys, bodies)
 	problem := reviewedProblem(d, answer, bodies)
 	if problem == "" {
-		problem = m.evidenceRangeProblem(d, answer, shown, session)
+		problem = m.evidenceRangeProblem(d, answer, delivery)
 	}
 	return problem
 }
@@ -740,10 +868,22 @@ func (m *materials) countRound(ctx context.Context) error {
 	return m.persist(ctx)
 }
 
+func (s *Service) finishReadAnswer(ctx context.Context, d, answer Record) (Record, error) {
+	eligible := questionlessEligible(d, answer) && (answer != nil || !hasQuestion(d["questions"]))
+	answer = endAnswer(d, answer)
+	if eligible {
+		if err := s.suggestQuestionlessDuplicates(ctx, d, answer); err != nil {
+			return nil, err
+		}
+	}
+	return answer, nil
+}
+
 func endAnswer(d, answer Record) Record {
 	if answer == nil {
 		answer = Record{"title": d["title"], "body": d["body"], "questions": d["questions"]}
 	}
+	reconcileQuestionState(d, answer)
 	consultations.MarkSplitCancellation(answer)
 	holdNewProject(answer)
 	answer["ready"] = false
@@ -752,11 +892,12 @@ func endAnswer(d, answer Record) Record {
 	answer["reply"] = strings.TrimSpace(fleet.Text(answer["reply"]) + "\n追加資料の確認枠を終了しました。確認できない事項は保存済みの下書きに残し、同じ要求を繰り返しません。")
 	// 質問の無いまま終えると相談が止まり（stopQuestionlessOutcome）、依頼者は何を渡せば進むか分からない。
 	ensureQuestion(d, answer, endQuestion(unread), "追加資料の確認枠が終了し、起票に足りない確認事項が残っています")
+	captureQuestionState(answer)
 	return answer
 }
 
 // questionlessQuestion asks the requester for what a not-ready answer left unsaid.
-const questionlessQuestion = "受付AIは起票できるかを確定できず、質問も返しませんでした。足りない確認事項（資料のパスと行範囲、前提の訂正など）を回答するか、保存済みの本文のまま起票してよいかを回答してください。"
+const questionlessQuestion = "起票可否を判断する根拠と未確定事項が特定できていません。受付担当が保存済みの本文・回答と関連資料を照合し、不足する根拠と判断担当者を特定してください。依頼者はその確認結果に基づき、必要な判断をしてください。"
 
 // ensureQuestion keeps a not-ready answer actionable: the draft the engine would stop for
 // lack of questions (stopQuestionlessOutcome) gets one controller question instead. Drafts
@@ -813,18 +954,21 @@ func describeReadRequests(value any) []string {
 // endQuestion asks the requester for what the closed read rounds could not cover.
 func endQuestion(unread []string) string {
 	if len(unread) > 0 {
-		return "追加資料の確認枠を終えたため、次の資料を読めていません: " + strings.Join(unread, "、") + "。該当箇所の本文を回答に貼るか、読まずに保存済みの根拠で起票してよいかを回答してください。"
+		return "追加資料の確認枠を終えたため、次の資料を読めていません: " + strings.Join(unread, "、") + "。受付担当が保存済みの本文・回答と照合して不足する根拠を確認し、依頼者は確認結果に基づき読取と起票の可否を判断してください。"
 	}
-	return "追加資料の確認枠を終えましたが、起票に足りない確認事項を特定できませんでした。補う資料（パスと行範囲）を回答するか、保存済みの本文のまま起票してよいかを回答してください。"
+	return "追加資料の確認枠を終えましたが、起票に足りない根拠と未確定事項を特定できませんでした。受付担当が保存済みの本文・回答と関連資料を照合し、不足する根拠と判断担当者を特定してください。依頼者は確認結果に基づき必要な判断をしてください。"
 }
 
 // prepareMaterials restores the carried materials, reads the initial documents of every
 // project in the consultation and drops the resumable session when the materials changed.
-func (s *Service) prepareMaterials(ctx context.Context, d Record, config map[string]any, session *sessionState) (*materials, error) {
+func (s *Service) prepareMaterials(ctx context.Context, d Record, config map[string]any, session *sessionState, readStates ...*readBudget) (*materials, error) {
 	freshMaterials := fleet.Object(d["progress"]) == nil && fleet.Object(d["carriedContext"]) == nil
 	m, err := s.newMaterials(d, config)
 	if err != nil {
 		return nil, err
+	}
+	if len(readStates) > 0 {
+		loadCompactRequests(readStates[0], m)
 	}
 	if err := s.restoreCarried(ctx, d, m, session); err != nil {
 		return nil, err

@@ -1,5 +1,5 @@
 {
-  "remote": "gitea-nas:mofua-suki/issue-desk-worker.git",
+  "remote": "example-git:mofua-suki/issue-desk-worker.git",
   "branch": "trunk",
   "flavor": "-python",
   "pushRegistry": "127.0.0.1:5000",

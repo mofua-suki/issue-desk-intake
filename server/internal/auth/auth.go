@@ -4,8 +4,10 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -98,6 +100,16 @@ func New(config Config, store Store) (*Authenticator, error) {
 func Hash(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:])
+}
+
+// NewPCToken returns a fresh PC token value (idk_ and 32 random bytes). Only its
+// Hash is stored; the value is shown once to whoever issued it.
+func NewPCToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "idk_" + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 var tokenPattern = regexp.MustCompile(`^id[kh]_[A-Za-z0-9_-]{43}$`)

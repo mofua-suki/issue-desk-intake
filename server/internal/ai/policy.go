@@ -27,10 +27,11 @@ func toml(value any) string {
 }
 
 type Security struct {
-	RuntimeDir      string
-	ApplicationDir  string
-	TokenFiles      []string
-	ToolExecutables []string
+	RuntimeDir        string
+	ApplicationDir    string
+	TokenFiles        []string
+	ProtectedReadDirs []string
+	ToolExecutables   []string
 }
 
 func policy(config Security, workspace string, dataOnly bool) []string {
@@ -61,6 +62,12 @@ func policy(config Security, workspace string, dataOnly bool) []string {
 		filesystem[config.ApplicationDir] = "deny"
 	}
 	filesystem[workspace] = "read"
+	for _, dir := range config.ProtectedReadDirs {
+		if filepath.IsAbs(dir) {
+			filesystem[filepath.Clean(dir)] = "deny"
+		}
+	}
+	removeRedundantTokenDenials(filesystem, config.TokenFiles)
 	// This governs model tools, not the CLI's own subscription transport.
 	profile := map[string]any{"extends": ":read-only", "filesystem": filesystem, "network": map[string]any{"enabled": !dataOnly, "domains": map[string]any{}}}
 	values := map[string]any{"approval_policy": "never", "default_permissions": "gitea-worker", "web_search": "disabled", "features.network_proxy": false, "features.multi_agent": false, "features.apps": false, "features.plugins": false, "features.hooks": false, "features.computer_use": false, "features.browser_use": false, "features.in_app_browser": false, "features.workspace_dependencies": false, "features.skill_search": false, "features.skip_host_skill_discovery": true, "features.unbounded_connection_retries": false, "features.shell_tool": false, "features.unified_exec": false, "features.code_mode_host": false, "features.image_generation": false, "features.view_image": false}
@@ -76,21 +83,54 @@ func policy(config Security, workspace string, dataOnly bool) []string {
 	return append(args, "-c", "permissions="+toml(map[string]any{"gitea-worker": profile}))
 }
 
+// bubblewrap cannot prepare a nested deny mount inside a read-only deny mount.
+func removeRedundantTokenDenials(filesystem map[string]any, tokenFiles []string) {
+	for _, file := range tokenFiles {
+		dir := filepath.Dir(file)
+		if !filepath.IsAbs(dir) || filesystem[dir] != "deny" {
+			continue
+		}
+		// Root deny is a default, and platform read roots can still apply.
+		for parent := filepath.Dir(dir); parent != string(filepath.Separator); parent = filepath.Dir(parent) {
+			if access, exists := filesystem[parent]; exists {
+				// A nearer explicit read still needs the token directory denied.
+				if access == "deny" {
+					delete(filesystem, dir)
+				}
+				break
+			}
+		}
+	}
+}
+
+// Claude Code reserves a single leading slash for paths relative to the settings source.
+func claudeDenyTree(tool, dir string) string {
+	if filepath.IsAbs(dir) {
+		dir = "/" + filepath.Clean(dir)
+	}
+	return tool + "(" + dir + "/**)"
+}
+
 func ClaudeSettings(config Security, workspace string) map[string]any {
 	deny := []string{}
 	for _, name := range []string{"HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"} {
 		if value := os.Getenv(name); value != "" {
-			deny = append(deny, "Read("+filepath.Clean(value)+"/**)", "Edit("+filepath.Clean(value)+"/**)", "Write("+filepath.Clean(value)+"/**)")
+			deny = append(deny, claudeDenyTree("Read", filepath.Clean(value)), claudeDenyTree("Edit", filepath.Clean(value)), claudeDenyTree("Write", filepath.Clean(value)))
 		}
 	}
 	for _, file := range config.TokenFiles {
 		if file != "" {
-			deny = append(deny, "Read("+filepath.Dir(file)+"/**)")
+			deny = append(deny, claudeDenyTree("Read", filepath.Dir(file)))
 		}
 	}
 	for _, dir := range []string{filepath.Join(config.RuntimeDir, "control"), filepath.Join(config.RuntimeDir, "state"), config.ApplicationDir} {
 		if dir != "" {
-			deny = append(deny, "Read("+dir+"/**)")
+			deny = append(deny, claudeDenyTree("Read", dir))
+		}
+	}
+	for _, dir := range config.ProtectedReadDirs {
+		if filepath.IsAbs(dir) {
+			deny = append(deny, claudeDenyTree("Read", dir))
 		}
 	}
 	return map[string]any{"permissions": map[string]any{"deny": deny, "allow": []string{"Read(" + workspace + "/**)", "Glob(" + workspace + "/**)", "Grep(" + workspace + "/**)"}}, "env": map[string]any{}}

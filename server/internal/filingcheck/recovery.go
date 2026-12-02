@@ -3,6 +3,7 @@ package filingcheck
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/consultations"
 	"issue-desk-intake/server/internal/fleet"
@@ -90,7 +91,7 @@ func (s *Service) numberSystem(ctx context.Context, d Record, dependencies []any
 		var repo string
 		var issue int64
 		err := db.QueryRowContext(ctx, bindSQL("SELECT project,gitea FROM desk_numbers WHERE number=?"), n).Scan(&repo, &issue)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {

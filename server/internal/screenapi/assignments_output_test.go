@@ -23,6 +23,9 @@ func (heartbeatConn) Prepare(string) (driver.Stmt, error) { panic("unexpected pr
 func (heartbeatConn) Close() error                        { return nil }
 func (heartbeatConn) Begin() (driver.Tx, error)           { panic("unexpected transaction") }
 func (heartbeatConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if query == "SELECT host, heartbeat_at, ready, capabilities, drain, intake_hold FROM hosts" || query == "SELECT value, expires_at FROM settings WHERE key='providerDisable.antigravity'" {
+		return heartbeatRows{}, nil
+	}
 	if query != "SELECT heartbeat_at FROM hosts WHERE host=$1" {
 		panic(query)
 	}

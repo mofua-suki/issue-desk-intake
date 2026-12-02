@@ -44,7 +44,7 @@ func TestSlowIncidentFilingRecovery(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := 0; i < 2; i++ {
 			wg.Add(1)
-			go func() { defer wg.Done(); _, _ = s.fileSlowIncidentMode(ctx, intent, valid, false) }()
+			go func() { defer wg.Done(); _, _ = s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil) }()
 		}
 		wg.Wait()
 		if api.posts != 1 {
@@ -54,7 +54,7 @@ func TestSlowIncidentFilingRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		issue, err := restarted.fileSlowIncidentMode(ctx, intent, valid, false)
+		issue, err := restarted.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil)
 		if err != nil || issue == nil || api.posts != 1 {
 			t.Fatalf("issue=%v err=%v posts=%d", issue, err, api.posts)
 		}
@@ -62,47 +62,47 @@ func TestSlowIncidentFilingRecovery(t *testing.T) {
 	t.Run("lost response and missing issue", func(t *testing.T) {
 		s, api := fixture(t)
 		api.uncertain, api.lose = true, true
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil {
 			t.Fatal("expected unknown outcome")
 		}
 		restarted, err := New(ctx, s.options)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = restarted.fileSlowIncidentMode(ctx, intent, valid, false); err == nil || api.posts != 1 {
+		if _, err = restarted.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil || api.posts != 1 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
 	t.Run("lost response and found issue", func(t *testing.T) {
 		s, api := fixture(t)
 		api.uncertain = true
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil {
 			t.Fatal("expected unknown outcome")
 		}
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err != nil || api.posts != 1 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err != nil || api.posts != 1 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
 	t.Run("foreign marker cannot reconcile", func(t *testing.T) {
 		s, api := fixture(t)
 		api.uncertain, api.lose = true, true
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil {
 			t.Fatal("expected unknown outcome")
 		}
 		api.issues = []map[string]any{{"number": int64(99), "body": "<!-- issue-desk:" + slowIncidentID(intent.IncidentID, intent.Cause) + " -->", "user": map[string]any{"id": int64(11)}}}
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil || api.posts != 1 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil || api.posts != 1 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
 	t.Run("duplicate markers cannot reconcile", func(t *testing.T) {
 		s, api := fixture(t)
 		api.uncertain, api.lose = true, true
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil {
 			t.Fatal("expected unknown outcome")
 		}
 		body := "<!-- issue-desk:" + slowIncidentID(intent.IncidentID, intent.Cause) + " -->"
 		api.issues = []map[string]any{{"number": int64(1), "body": body, "user": map[string]any{"id": int64(10)}}, {"number": int64(2), "body": body, "user": map[string]any{"id": int64(10)}}}
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil || api.posts != 1 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil || api.posts != 1 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
@@ -111,7 +111,7 @@ func TestSlowIncidentFilingRecovery(t *testing.T) {
 		if _, err := s.options.Records.DB.ExecContext(ctx, `ALTER TABLE slow_incident_filings ADD CONSTRAINT reject_result CHECK (json NOT LIKE '%issueNumber%')`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil || api.posts != 1 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil || api.posts != 1 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 		if _, err := s.options.Records.DB.ExecContext(ctx, "ALTER TABLE slow_incident_filings DROP CONSTRAINT reject_result"); err != nil {
@@ -121,7 +121,7 @@ func TestSlowIncidentFilingRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = restarted.fileSlowIncidentMode(ctx, intent, valid, false); err != nil || api.posts != 1 {
+		if _, err = restarted.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err != nil || api.posts != 1 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
@@ -130,7 +130,7 @@ func TestSlowIncidentFilingRecovery(t *testing.T) {
 		if _, err := s.options.Records.DB.ExecContext(ctx, "ALTER TABLE slow_incident_filings ADD CONSTRAINT reject_intent CHECK (false)"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.fileSlowIncidentMode(ctx, intent, valid, false); err == nil || api.posts != 0 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, valid, "file", nil, nil); err == nil || api.posts != 0 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
@@ -141,7 +141,7 @@ func TestSlowIncidentFilingValidationRequired(t *testing.T) {
 	intent := slowIncidentIntent{IncidentID: "incident", Cause: "defect", Project: "owner/app", Prepared: Prepared{Title: "delay", Body: "body"}}
 	t.Run("missing", func(t *testing.T) {
 		s, api := fixture(t)
-		if _, err := s.fileSlowIncidentMode(ctx, intent, nil, false); err == nil || api.posts != 0 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, nil, "file", nil, nil); err == nil || api.posts != 0 {
 			t.Fatalf("err=%v posts=%d", err, api.posts)
 		}
 	})
@@ -155,14 +155,14 @@ func TestSlowIncidentFilingValidationRequired(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := s.fileSlowIncidentMode(ctx, intent, validate, false); err == nil || calls != 2 || api.posts != 0 {
+		if _, err := s.fileSlowIncidentAttempt(ctx, intent, validate, "file", nil, nil); err == nil || calls != 2 || api.posts != 0 {
 			t.Fatalf("err=%v calls=%d posts=%d", err, calls, api.posts)
 		}
 		restarted, err := New(ctx, s.options)
 		if err != nil {
 			t.Fatal(err)
 		}
-		issue, err := restarted.fileSlowIncidentMode(ctx, intent, validate, false)
+		issue, err := restarted.fileSlowIncidentAttempt(ctx, intent, validate, "file", nil, nil)
 		if err != nil || issue == nil || calls != 5 || api.posts != 1 {
 			t.Fatalf("issue=%v err=%v calls=%d posts=%d", issue, err, calls, api.posts)
 		}

@@ -19,7 +19,7 @@ func HistoryQuestion(desks []int64) string {
 	for _, n := range desks {
 		names = append(names, fmt.Sprint(n))
 	}
-	return "共通番号" + strings.Join(names, "、") + "の経緯（閉じた理由・失敗の理由・独立レビューの指摘・後続の判断や追加指示）を全て読み取れませんでした。全コメントと本文の受入条件を照合し、取り下げ・差し替え・維持を含む最新の判断とその出典を返信で教えてください。"
+	return "共通番号" + strings.Join(names, "、") + "の経緯（閉じた理由・失敗の理由・独立レビューの指摘・後続の判断や追加指示）を全て読み取れませんでした。確認担当者は全コメントと本文の受入条件を照合し、取得できなかった箇所、取り下げ・差し替え・維持を含む最新の判断とその出典、担当者と再確認方法を返信で教えてください。"
 }
 func UnreadHistoryDesks(d Record) []int64 {
 	users := []Record{}
@@ -104,6 +104,12 @@ func HistoryFromRecords(detail Record, comments []Record, trusted func(Record) b
 		}
 	}
 	text := HistoryText(strings.Join(lines, "\n"), math.MaxInt)
+	if len([]rune(text)) > 1500 && len(ordered) > 0 {
+		compact := HistoryText(strings.Join(append(lines[:len(lines)-len(ordered)-1], compactHistoryComments(ordered)...), "\n"), math.MaxInt)
+		if len([]rune(compact)) < len([]rune(text)) {
+			text = compact
+		}
+	}
 	return HistoryText(text, 1500), complete && len([]rune(text)) <= 1500
 }
 
@@ -111,6 +117,11 @@ type historyEntry struct {
 	id      int64
 	created time.Time
 	text    string
+	updated time.Time
+	login   string
+	uid     int64
+	body    string
+	review  bool
 }
 
 // historyComments formats the comments as reference data in creation order.
@@ -166,7 +177,7 @@ func historyComments(comments []Record, trusted func(Record) bool) (ordered []hi
 		}
 		text := fmt.Sprintf("- %s ID=%.0f 作成=%s 更新=%s 投稿者=%s (ID=%.0f)\n%s", kind, id,
 			created.Format(time.RFC3339Nano), updated.Format(time.RFC3339Nano), login, uid, body)
-		ordered = append(ordered, historyEntry{int64(id), created, text})
+		ordered = append(ordered, historyEntry{int64(id), created, text, updated, login, int64(uid), body, kind == "独立レビュー"})
 	}
 	if malformed && !validState {
 		return nil, "", false, false

@@ -66,7 +66,7 @@ func (s *Service) Answer(ctx context.Context, request map[string]any) (map[strin
 	if provider == "" {
 		provider = "codex"
 	}
-	if provider != "codex" && provider != "claude" {
+	if provider != "codex" && provider != "claude" && provider != "antigravity" {
 		return nil, errors.New("相談の実行先が不正です")
 	}
 	id, err := newID()

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 共有DB（compose.yaml の issue-desk-db。docs/shared-db.md）のバックアップ。NAS 本体の systemd タイマー
+# 共有DB（compose.yaml の issue-desk-db。README.md『保存と認証』）のバックアップ。NAS 本体の systemd タイマー
 # （deploy/nas/issue-desk-db-backup.timer、毎日 03:40 JST）が実行する。
 #
 # DB のコンテナの中で pg_dump -Fc（独自形式。pg_restore で戻す）を実行し、出力を配置先の runtime/db-backups/
@@ -24,11 +24,45 @@ DB_NAME=issue_desk
 
 say() { echo "$(date -Is) $*"; }
 
-running=$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null) || running=''
-if [ "$running" != true ]; then
-  say "[db-backup:skipped:not-running] 共有DBのコンテナ（$CONTAINER）が動いていないため、バックアップしません"
-  exit 0
+if ! containers=$(docker ps -a --no-trunc --format '{{.ID}} {{.Names}} {{.State}}'); then
+  say "[db-backup:failed] Docker のコンテナ照会に失敗しました（$CONTAINER）"
+  exit 1
 fi
+state=absent
+id_state=absent
+id_matches=0
+while IFS=' ' read -r id name candidate; do
+  if [ "$name" = "$CONTAINER" ]; then
+    state=$candidate
+    break
+  fi
+  case "$id" in
+    "$CONTAINER"*)
+      id_state=$candidate
+      id_matches=$((id_matches + 1))
+      ;;
+  esac
+done <<EOF
+$containers
+EOF
+if [ "$state" = absent ]; then
+  if [ "$id_matches" -gt 1 ]; then
+    say "[db-backup:failed] 共有DBのコンテナIDが複数に一致します（$CONTAINER）"
+    exit 1
+  fi
+  state=$id_state
+fi
+case "$state" in
+  running) ;;
+  absent|created|exited|dead)
+    say "[db-backup:skipped:not-running] 共有DBのコンテナ（$CONTAINER）が動いていないため、バックアップしません"
+    exit 0
+    ;;
+  *)
+    say "[db-backup:failed] 共有DBのコンテナ（$CONTAINER）の状態ではバックアップできません: $state"
+    exit 1
+    ;;
+esac
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"

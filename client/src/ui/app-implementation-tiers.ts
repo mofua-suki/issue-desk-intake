@@ -1,8 +1,7 @@
 // 実装の難易度の表示（Issue #489。Issue画面の実行先の欄は Issue #2419 で削った）。相談画面の起票時の判定、稼働実績の「相談の難易度と結末」の列。
 // client/src/ui/app.js の一部で、単独のモジュールではない。受付は client/scripts/build.ts の順に app.js とつないだ
 // 1つのモジュールとして /app.js を配信する。難易度は server/internal/filing/tier.go（Issue #487）、引き上げは
-// shared/src/tier-escalation.mjs（Issue #488）、稼働実績の値は server/src/implementation-tier-report.mjs。
-// 表示名は監視（issue-desk-worker）の shared/src/implementation-tiers.mjs の implementationTierNames・implementationTierSourceNames と同じ。
+// 監視（issue-desk-worker）の記録（Issue #488）、稼働実績の値は server/internal/statistics/tier_usage.go の tierImplementation。
 const implementationTierLabels: Record<string, string> = {
   light: '低',
   standard: '中',

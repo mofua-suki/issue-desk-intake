@@ -43,7 +43,7 @@ function poll(fn: () => void | Promise<void>, ms = 5000) {
     hurry();
   }
 }
-// 受付からの即時通知（SSE。GET /api/events。docs/live-updates.md）。通知は読み直す対象の種類と識別子だけ。
+// 受付からの即時通知（SSE。GET /api/events。server/internal/live）。通知は読み直す対象の種類と識別子だけ。
 // 表示中の画面に関係するときは、その画面の次の定期取得を前倒しする。取得・描き直し・入力中の保護（sync の判定・
 // holdReason）は定期取得そのものなので変わらない。続けて届いた通知は1回の取得にまとめる。
 // 一覧の定期取得は接続確認中だけ30秒、それ以外は15秒。Issueの詳細は接続確認中だけ30秒、それ以外は10秒（issuePollMs）。

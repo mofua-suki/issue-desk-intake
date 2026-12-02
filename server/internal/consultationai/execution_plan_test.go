@@ -2,6 +2,7 @@ package consultationai
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"issue-desk-intake/server/internal/ai"
 	"issue-desk-intake/server/internal/fleet"
@@ -10,10 +11,77 @@ import (
 	"testing"
 )
 
+func TestExecutionPlanNoChangesGuidancePassesResponseSchema(t *testing.T) {
+	answer := gateReply()
+	requirement := fleet.Object(fleet.Elements(fleet.Object(answer["executionPlan"])["requirements"])[0])
+	requirement["owner"], requirement["evidenceKind"] = "controller", "external_check"
+	problem := executionPlanProblem(answer)
+	start, end := strings.Index(problem, "{"), strings.LastIndex(problem, "}")
+	if start < 0 || end < start {
+		t.Fatalf("変更なし宣言の案内がない: %s", problem)
+	}
+	var scope Record
+	if err := json.Unmarshal([]byte(problem[start:end+1]), &scope); err != nil {
+		t.Fatal(err)
+	}
+	answer["changeScope"] = scope
+	schema, err := ai.Compile("../../schemas/intake.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validated, err := ai.Validate(schema, marshal(answer))
+	if err != nil {
+		t.Fatalf("案内に従った回答がスキーマを通らない: %v", err)
+	}
+	accepted := fleet.Object(validated["changeScope"])
+	if err := validateScope(accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted["known"] != true || accepted["none"] != true || len(fleet.Elements(accepted["paths"])) != 0 {
+		t.Fatalf("変更なしとして受理されない: %v", accepted)
+	}
+	if problem := executionPlanProblem(validated); problem != "" {
+		t.Fatalf("変更なしの計画が拒否された: %s", problem)
+	}
+}
+
+func TestExecutionPlanSplitChildFixedTest(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		scope       Record
+		fixed       bool
+		wantProblem bool
+	}{
+		{"child_without_fixed_test", Record{"known": true, "paths": []any{"docs/api.md"}}, false, true},
+		{"child_without_files", Record{"known": false, "paths": []any{}}, false, false},
+		{"child_with_empty_paths", Record{"known": true, "paths": []any{}}, false, false},
+		{"child_with_fixed_test", Record{"known": true, "paths": []any{"docs/api.md"}}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := workplan.Requirement{ID: "check", Criterion: "確認", Owner: "controller", Phase: "verification", Method: "確認", Expected: "成功", EvidenceKind: "external_check", Children: []int{1}}
+			if tc.fixed {
+				r.Owner, r.EvidenceKind = "implementer", "fixed_test"
+			}
+			plan := &workplan.Plan{Version: 1, Requirements: []workplan.Requirement{r}}
+			answer := Record{"ready": true, "body": "## 受入条件\n- 確認", "executionPlan": plan.Record(), "splitIssues": []any{Record{"acceptance": []any{"確認"}, "changeScope": tc.scope}}}
+			got := executionPlanProblem(answer)
+			if tc.wantProblem {
+				if !strings.HasPrefix(got, "分割案1:") || !strings.Contains(got, "fixed_test") {
+					t.Fatalf("problem=%q", got)
+				}
+			} else if got != "" {
+				t.Fatalf("unexpected problem=%q", got)
+			}
+		})
+	}
+}
+
 func TestExternalSyntheticFixedSuiteClassification(t *testing.T) {
-	verify := Document{Project: "owner/app", Path: "scripts/verify.sh", Request: ReadRequest{Mode: "full"}, Text: "root_test() { \"$NODE\" --test --test-concurrency=4 test/*.test.ts; }\nstage root-test root_test"}
+	// 今の scripts/verify.sh と同じく、root-test 段は対象一覧の root 行のテストを流す。
+	verify := Document{Project: "owner/app", Path: "scripts/verify.sh", Request: ReadRequest{Mode: "full"}, Text: "root_test() { \"$NODE\" --test --test-concurrency=4 $ROOT_TEST_TARGETS; }\nstage root-test root_test"}
+	targets := Document{Project: "owner/app", Path: "scripts/verify-node-test-targets.list", Request: ReadRequest{Mode: "full"}, Text: "client test/*.test.ts\nroot test/*.test.ts\n"}
 	testDoc := Document{Project: "owner/app", Path: "test/example.test.ts", Request: ReadRequest{Mode: "full"}, Text: "synthetic test"}
-	m := &materials{state: contextState{Projects: map[string]*projectState{"owner/app": {Reads: []Document{verify, testDoc}}}, Delivered: map[string]bool{documentKey(verify): true, documentKey(testDoc): true}}}
+	m := &materials{state: contextState{Projects: map[string]*projectState{"owner/app": {Reads: []Document{verify, targets, testDoc}}}, Delivered: map[string]bool{documentKey(verify): true, documentKey(targets): true, documentKey(testDoc): true}}}
 	for _, tc := range []struct {
 		name, extra            string
 		split, delivered, want bool
@@ -22,9 +90,15 @@ func TestExternalSyntheticFixedSuiteClassification(t *testing.T) {
 		{"本番", "本番でも確認", false, true, false}, {"別環境", "別環境で確認", true, true, false},
 		{"未取得資料", "未取得資料と照合", false, true, false}, {"独立レビュー", "独立レビューを行う", false, true, false},
 		{"個別承認", "個別承認を得る", true, true, false}, {"未配信", "", false, false, false},
+		{"対象一覧が未配信", "", false, true, false}, {"対象一覧に無いテスト", "", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m.state.Delivered[documentKey(verify)] = tc.delivered
+			m.state.Delivered[documentKey(targets)] = tc.name != "対象一覧が未配信"
+			m.state.Projects["owner/app"].Reads[1].Text = "root test/*.test.ts\n"
+			if tc.name == "対象一覧に無いテスト" {
+				m.state.Projects["owner/app"].Reads[1].Text = "root test/other-*.test.ts\n"
+			}
 			criterion := "確認: `node --test test/example.test.ts` → 期待: 合成データのテスト成功 " + tc.extra
 			r := workplan.Requirement{ID: "synthetic", Criterion: criterion, Owner: "controller", Phase: "verification", Method: "node --test test/example.test.ts", Expected: "合成データのテスト成功 " + tc.extra, EvidenceKind: "external_check"}
 			fixed := workplan.Requirement{ID: "implementation", Criterion: "実装の検証", Owner: "implementer", Phase: "verification", Method: "go test", Expected: "成功", EvidenceKind: "fixed_test"}

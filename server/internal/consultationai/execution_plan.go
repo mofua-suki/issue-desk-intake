@@ -19,35 +19,43 @@ func executionPlanAcceptanceList(answer Record) string {
 	return "\n本文の受入条件（そのまま写してください）:\n- " + strings.Join(conditions, "\n- ")
 }
 
-func executionPlanProblem(answer Record) string {
+// executionPlanProblem は、受付AIの回答の実行計画の問題を受付AIへ返す文で返す。問題が無ければ空。
+func executionPlanProblem(answer Record) string { return executionPlanProblemDetail(answer).text }
+
+// planProblem は実行計画の検査の結果。code は形式修復の使用量の行（repairField）に残す理由の符号で、
+// どの検査で直しを求めたかを集計できるようにする（使える符号は usage の schema.json の
+// executionPlanRepairFields）。text は受付AIへ返す直しの指示。
+type planProblem struct{ code, text string }
+
+func executionPlanProblemDetail(answer Record) planProblem {
 	if answer["ready"] != true {
-		return ""
+		return planProblem{}
 	}
 	value, present := answer["executionPlan"]
 	if !present {
-		return ""
+		return planProblem{}
 	}
 	plan, err := workplan.Parse(value)
 	if err != nil {
-		return err.Error()
+		return planProblem{"planInvalid", err.Error()}
 	}
 	if plan == nil {
-		return "受入条件ごとの実行主体・工程・確認手段・期待結果をexecutionPlanへ記録してください"
+		return planProblem{"planMissing", "受入条件ごとの実行主体・工程・確認手段・期待結果をexecutionPlanへ記録してください"}
 	}
 	children := fleet.Elements(answer["splitIssues"])
 	if len(children) == 0 {
 		if err := plan.Covers(workplan.Conditions(fleet.Text(answer["body"]))); err != nil {
-			return err.Error()
+			return planProblem{"acceptanceCoverage", err.Error()}
 		}
 		if problem := implementationEvidenceProblem(plan, answer["changeScope"]); problem != "" {
-			return problem
+			return planProblem{"fixedTestMissing", problem}
 		}
 	} else {
 		if err := plan.Covers(workplan.Conditions(fleet.Text(answer["body"]))); err != nil {
-			return err.Error()
+			return planProblem{"acceptanceCoverage", err.Error()}
 		}
 		if err := plan.ValidateChildren(len(children)); err != nil {
-			return err.Error()
+			return planProblem{"splitChildren", err.Error()}
 		}
 		for i, raw := range children {
 			conditions := []string{}
@@ -55,11 +63,14 @@ func executionPlanProblem(answer Record) string {
 				conditions = append(conditions, fleet.Text(condition))
 			}
 			if err := plan.ForChild(i + 1).Covers(conditions); err != nil {
-				return fmt.Sprintf("分割案%d: %s", i+1, err)
+				return planProblem{"acceptanceCoverage", fmt.Sprintf("分割案%d: %s", i+1, err)}
+			}
+			if problem := implementationEvidenceProblem(plan.ForChild(i+1), fleet.Object(raw)["changeScope"]); problem != "" {
+				return planProblem{"fixedTestMissing", fmt.Sprintf("分割案%d: %s", i+1, problem)}
 			}
 		}
 	}
-	return ""
+	return planProblem{}
 }
 
 // implementationEvidenceProblem は、変更するファイルを宣言しながら固定テストの受入条件が無い計画を見つける。
@@ -76,21 +87,25 @@ func implementationEvidenceProblem(plan *workplan.Plan, scope any) string {
 			return ""
 		}
 	}
-	return fmt.Sprintf("変更範囲に%d件のファイルがありますが、固定テスト（fixed_test）の受入条件がありません。この計画ではWorkerが実装AIを呼ばず、ファイルは変わりません。変更を確かめる受入条件を固定テストにするか、ファイルを変えない依頼ならchangeScopeを{\"known\":false,\"paths\":[]}にしてください", paths)
+	return fmt.Sprintf("変更範囲に%d件のファイルがありますが、固定テスト（fixed_test）の受入条件がありません。この計画ではWorkerが実装AIを呼ばず、ファイルは変わりません。変更を確かめる受入条件を固定テストにするか、ファイルを変えない依頼ならchangeScopeを{\"known\":true,\"none\":true,\"paths\":[],\"reason\":\"\"}にしてください", paths)
 }
 
 func executionPlanWithMaterialsProblem(answer Record, m *materials) string {
-	if problem := executionPlanProblem(answer); problem != "" {
+	return executionPlanWithMaterialsProblemDetail(answer, m).text
+}
+
+func executionPlanWithMaterialsProblemDetail(answer Record, m *materials) planProblem {
+	if problem := executionPlanProblemDetail(answer); problem.text != "" {
 		return problem
 	}
 	plan, err := workplan.Parse(answer["executionPlan"])
 	if err != nil || plan == nil || answer["ready"] != true {
-		return ""
+		return planProblem{}
 	}
 	root := fleet.Text(answer["project"])
-	check := func(repo, label string, p *workplan.Plan) string {
+	check := func(repo, label string, p *workplan.Plan) planProblem {
 		if problem := fixedSuiteClassificationProblem(repo, label, p, m); problem != "" {
-			return problem
+			return planProblem{"suiteClass", problem}
 		}
 		for _, r := range p.Requirements {
 			if r.EvidenceKind == "external_check" {
@@ -136,11 +151,11 @@ func executionPlanWithMaterialsProblem(answer Record, m *materials) string {
 					found = found || (doc.Project == target && executionInputAvailable(input, target, doc, m.state.Delivered))
 				}
 				if !found {
-					return fmt.Sprintf("%s条件%sの必要資料をまだ配信していません: リポジトリ%s、%s。inputsは起票前に必要な既存資料のパス・範囲です。既存資料ならreadFilesで該当範囲を読み、または取得するコントローラーの条件へ分けてください。変更後の実装・差分やテスト結果など実装後の確認対象ならinputsから外してmethodとexpectedに記し、起票前に必要な既存資料は残してください", label, r.ID, target, input)
+					return planProblem{"inputNotDelivered", fmt.Sprintf("%s条件%sの必要資料をまだ配信していません: リポジトリ%s、%s。inputsは起票前に必要な既存資料のパス・範囲です。既存資料ならreadFilesで該当範囲を読んでください。依頼先リポジトリの既定枝にある資料は実装担当が作業ツリーで読めるので、コントローラーの配信の条件にしないでください。コントローラーの条件へ分けるのは、readFilesで読めない資料（許可外のリポジトリ・実機・本番の記録など）だけです。変更後の実装・差分やテスト結果など実装後の確認対象ならinputsから外してmethodとexpectedに記し、起票前に必要な既存資料は残してください", label, r.ID, target, input)}
 				}
 			}
 		}
-		return ""
+		return planProblem{}
 	}
 	children := fleet.Elements(answer["splitIssues"])
 	if len(children) == 0 {
@@ -151,11 +166,11 @@ func executionPlanWithMaterialsProblem(answer Record, m *materials) string {
 		if repo == "" {
 			repo = root
 		}
-		if problem := check(repo, fmt.Sprintf("分割案%dの", i+1), plan.ForChild(i+1)); problem != "" {
+		if problem := check(repo, fmt.Sprintf("分割案%dの", i+1), plan.ForChild(i+1)); problem.text != "" {
 			return problem
 		}
 	}
-	return ""
+	return planProblem{}
 }
 
 var executionMultipleRanges = regexp.MustCompile(`:([0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)+)\s*$`)

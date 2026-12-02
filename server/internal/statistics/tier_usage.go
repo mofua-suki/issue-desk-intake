@@ -92,6 +92,26 @@ func combinedOutcome(draftRows, issueRows []map[string]any, shared int) any {
 	all := append(append([]map[string]any{}, draftRows...), issueRows...)
 	out := outcomeTotals(all)
 	out["includesConsultation"], out["consultationShared"] = len(draftRows) > 0, shared
+	var agyCacheRead float64
+	agyCount, agyCacheReadUnknown := 0, 0
+	for _, r := range all {
+		if fleet.Text(r["provider"]) != "antigravity" {
+			continue
+		}
+		agyCount++
+		if n, ok := r["cacheReadTokens"].(float64); ok {
+			agyCacheRead += n
+		} else {
+			agyCacheReadUnknown++
+		}
+	}
+	if agyCount > 0 {
+		if agyCacheReadUnknown == 0 {
+			out["antigravityCacheReadTokens"] = agyCacheRead
+		} else {
+			out["antigravityCacheReadTokens"] = nil
+		}
+	}
 	return out
 }
 func tierJudged(row map[string]any) (string, any) {
@@ -100,10 +120,11 @@ func tierJudged(row map[string]any) (string, any) {
 		return "", nil
 	}
 	ps := fleet.List(c["providers"])
-	claude, codex := len(ps) > 0, false
+	claude, tokens, antigravity := len(ps) > 0, false, false
 	for _, p := range ps {
 		claude = claude && p == "claude"
-		codex = codex || p == "codex"
+		tokens = tokens || p == "codex" || p == "antigravity"
+		antigravity = antigravity || p == "antigravity"
 	}
 	unknown := fleet.Object(c["unknown"])
 	if claude {
@@ -112,11 +133,25 @@ func tierJudged(row map[string]any) (string, any) {
 		}
 		return "cost", nil
 	}
-	if codex {
-		if c["inputTokens"] != nil && c["outputTokens"] != nil && fleet.Number(unknown["inputTokens"]) == 0 && fleet.Number(unknown["outputTokens"]) == 0 {
-			return "tokens", fleet.Number(c["inputTokens"]) + fleet.Number(c["outputTokens"])
+	if tokens {
+		if c["inputTokens"] == nil || c["outputTokens"] == nil || fleet.Number(unknown["inputTokens"]) != 0 || fleet.Number(unknown["outputTokens"]) != 0 {
+			return "tokens", nil
 		}
-		return "tokens", nil
+		total := fleet.Number(c["inputTokens"]) + fleet.Number(c["outputTokens"])
+		if antigravity {
+			if raw, exists := c["antigravityCacheReadTokens"]; exists {
+				n, ok := raw.(float64)
+				if !ok {
+					return "tokens", nil
+				}
+				return "tokens", total + n
+			}
+			if len(ps) == 1 && c["cacheReadTokens"] != nil && fleet.Number(unknown["cacheReadTokens"]) == 0 {
+				return "tokens", total + fleet.Number(c["cacheReadTokens"])
+			}
+			return "tokens", nil
+		}
+		return "tokens", total
 	}
 	return "", nil
 }

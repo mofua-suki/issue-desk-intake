@@ -37,7 +37,7 @@ description: 複数の変更・運用操作を提案・実行する前に、依�
 PRがマージされた時刻と、必要なPC・稼働先でその版が動き効果が出る時刻を分けて見積もる。変更ごとに対象SHA、稼働版、反映経路、待ちの起点、条件と根拠資料を記録する。
 
 - NASの監視は、ホスト側のsystemdタイマーが `deploy/nas/update.sh` を実行して更新する。コンテナは自分を更新しない。heartbeat の `busy` がある間はNAS watcherの入れ替えだけを見送る。受付が有効な構成では、受付の更新とclientイメージの発行は進める。起動確認と巻き戻しは `deploy/nas/update.sh` に従う。
-- 各PCのclientイメージはNASから配布され、PCのホスト側の hostd が更新する。マージしたワーカーによる自己配置を前提にしない。チャット用Skill等のホスト配布はNASの更新処理とUbuntu PCの `issue-desk-rc-update.timer`（rc-update）を区別し、[チャットの運用](../../docs/chat-operations.md) に従う。
+- 各PCのclientイメージはNASから配布され、PCのホスト側の hostd が更新する。マージしたワーカーによる自己配置を前提にしない。チャット用Skill等のホスト配布はNASの更新処理とUbuntu PCの `issue-desk-rc-update.timer`（rc-update）を区別し、mofua-suki/issue-desk-intake の `docs/chat-operations.md` に従う。
 - CLI・Node・pnpm はイメージで固定し、起動後の待ちは置かない。版は `deploy/versions.json` で固定する。
 - 起動時刻、設定値、公開待ちの状態や稼働版が未確認なら時刻を断定しない。「条件を満たした次の確認後」など条件付きの見込みと、未確認の根拠を日本時間で示す。
 

@@ -76,7 +76,12 @@ import type {
   WorkPeriod,
   CacheAggregate,
 } from './stats-types.js';
-import type { Host, HostHold, HostsResponse } from './host-types.js';
+import type {
+  Host,
+  HostHold,
+  HostIntakeHoldReason,
+  HostsResponse,
+} from './host-types.js';
 import type { ProjectConsultation } from './project-types.js';
 import type {
   PCToken,
@@ -218,7 +223,7 @@ import {
 } from './request-list.js';
 import { updateWatcher } from './ui-update.js';
 // 受付画面の入口。import・画面の状態（下の let）・起動（boot）だけを持つ。役割ごとのファイル（client/src/ui/app-*.js。
-// Issue #456・#457、docs/components.md）へ分けた部分は、受付が /app.js を配信するときに、このファイルの最後の
+// Issue #456・#457。結合順は client/scripts/app-parts.json）へ分けた部分は、受付が /app.js を配信するときに、このファイルの最後の
 // boot(); の前へ client/scripts/build.ts の順でつなぐ。全体で1つのモジュールになり、どのファイルも同じスコープの
 // 状態・関数・import を共有する。
 // 共通部品は client/src/ui/app-parts.js、入力欄の部品は client/src/ui/app-inputs.js、本文の簡易Markdownは client/src/ui/app-markdown.js、

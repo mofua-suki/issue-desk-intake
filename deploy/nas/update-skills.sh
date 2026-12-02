@@ -1,33 +1,14 @@
-# NASの更新処理からsourceし、chat-deploy.jsonで指定したSkill・常設指示・フックを配る。
-# 内容が違うときだけ原子的に置き換え、配布先だけにあるファイルは消さない。
+# NASの更新処理からsourceし、chat-deploy.jsonで指定したSkill・フックを配り、共通設定に残る常設指示の目印の範囲を消す。
+# 内容が違うときだけ原子的に置き換え、管理外のファイルは消さない。
 # NASのNode launcherは受付イメージのNodeを使う。UbuntuはホストNode24を使う。Server本体は起動しない。
 # say・plan・NL・DIR・DRY_RUNを受け取る。失敗は固定の理由で報告し更新の終了状態を変えない。
 
 SKILLS_LIST=chat-deploy.json
+. "$DIR/deploy/nas/update-skills-record.sh"
 
 # 文字列 $1 の先頭の空白を除いた値を SK_TRIM に入れる。
 skills_trim() {
   SK_TRIM=${1#"${1%%[![:space:]]*}"}
-}
-
-# 項目の中身（sk_item）からキー $1 の文字列の値を SK_FIELD に入れる。無い・文字列でなければ 1。
-skills_field() {
-  case "$sk_item" in
-  *"\"$1\""*) ;;
-  *) return 1 ;;
-  esac
-  skills_trim "${sk_item#*\"$1\"}"
-  case "$SK_TRIM" in
-  :*) ;;
-  *) return 1 ;;
-  esac
-  skills_trim "${SK_TRIM#:}"
-  case "$SK_TRIM" in
-  \"*\"*) ;;
-  *) return 1 ;;
-  esac
-  SK_FIELD=${SK_TRIM#\"}
-  SK_FIELD=${SK_FIELD%%\"*}
 }
 
 # 名前（フォルダー名・種類）が英数字で始まり、英数字・.・_・- だけなら 0。
@@ -41,44 +22,58 @@ skills_name_ok() {
 # $1（一覧の JSON）の targets の各項目を「kind name」の1行ずつ SK_ITEMS へ入れる。形が正しくなければ 1。
 skills_items() {
   SK_ITEMS=''
-  case "$1" in
-  *'"targets"'*) ;;
-  *) return 1 ;;
-  esac
-  skills_trim "${1#*\"targets\"}"
-  case "$SK_TRIM" in
-  :*) ;;
-  *) return 1 ;;
-  esac
-  skills_trim "${SK_TRIM#:}"
-  case "$SK_TRIM" in
-  \[*\]*) ;;
-  *) return 1 ;;
-  esac
-  sk_rest=${SK_TRIM#\[}
-  sk_rest=${sk_rest%%\]*}
+  skills_trim "$1"; sk_json=$SK_TRIM
+  case "$sk_json" in \{*) sk_json=${sk_json#\{};; *) return 1;; esac
+  skills_trim "$sk_json"; sk_json=$SK_TRIM
+  case "$sk_json" in '"targets"'*) sk_json=${sk_json#'"targets"'};; *) return 1;; esac
+  skills_trim "$sk_json"; sk_json=$SK_TRIM
+  case "$sk_json" in :*) sk_json=${sk_json#:};; *) return 1;; esac
+  skills_trim "$sk_json"; sk_json=$SK_TRIM
+  case "$sk_json" in \[*) sk_json=${sk_json#\[};; *) return 1;; esac
+  sk_more=0
   while :; do
-    skills_trim "$sk_rest"
-    sk_rest=$SK_TRIM
-    [ -n "$sk_rest" ] || return 0
-    case "$sk_rest" in
-    \{*\}*) ;;
-    *) return 1 ;;
+    skills_trim "$sk_json"; sk_json=$SK_TRIM
+    case "$sk_json" in
+      \]*) [ "$sk_more" = 0 ] || return 1; sk_json=${sk_json#\]}; break;;
+      \{*) sk_json=${sk_json#\{};; *) return 1;;
     esac
-    sk_item=${sk_rest#\{}
-    sk_item=${sk_item%%\}*}
-    skills_trim "${sk_rest#*\}}"
-    case "$SK_TRIM" in
-    ,*) sk_rest=${SK_TRIM#,} ;;
-    '') sk_rest='' ;;
-    *) return 1 ;;
+    sk_kind=''; sk_name=''; sk_fields=0
+    while :; do
+      skills_trim "$sk_json"; sk_json=$SK_TRIM
+      case "$sk_json" in
+        '"kind"'*) sk_key=kind; sk_json=${sk_json#'"kind"'};;
+        '"name"'*) sk_key=name; sk_json=${sk_json#'"name"'};;
+        *) return 1;;
+      esac
+      skills_trim "$sk_json"; sk_json=$SK_TRIM
+      case "$sk_json" in :*) sk_json=${sk_json#:};; *) return 1;; esac
+      skills_trim "$sk_json"; sk_json=$SK_TRIM
+      case "$sk_json" in \"*\"*) sk_json=${sk_json#\"};; *) return 1;; esac
+      sk_value=${sk_json%%\"*}; sk_json=${sk_json#*\"}
+      skills_name_ok "$sk_value" || return 1
+      case "$sk_key" in
+        kind) [ -z "$sk_kind" ] || return 1; sk_kind=$sk_value;;
+        name) [ -z "$sk_name" ] || return 1; sk_name=$sk_value;;
+      esac
+      sk_fields=$((sk_fields + 1))
+      skills_trim "$sk_json"; sk_json=$SK_TRIM
+      case "$sk_json" in
+        ,*) [ "$sk_fields" -lt 2 ] || return 1; sk_json=${sk_json#,};;
+        \}*) sk_json=${sk_json#\}}; break;; *) return 1;;
+      esac
+    done
+    [ -n "$sk_kind" ] && [ -n "$sk_name" ] || return 1
+    SK_ITEMS=$SK_ITEMS$sk_kind' '$sk_name$NL
+    skills_trim "$sk_json"; sk_json=$SK_TRIM
+    case "$sk_json" in
+      ,*) sk_json=${sk_json#,}; sk_more=1;;
+      \]*) sk_more=0;; *) return 1;;
     esac
-    skills_field kind || return 1
-    sk_kind=$SK_FIELD
-    skills_field name || return 1
-    skills_name_ok "$sk_kind" && skills_name_ok "$SK_FIELD" || return 1
-    SK_ITEMS=$SK_ITEMS$sk_kind' '$SK_FIELD$NL
   done
+  skills_trim "$sk_json"; sk_json=$SK_TRIM
+  case "$sk_json" in \}*) sk_json=${sk_json#\}};; *) return 1;; esac
+  skills_trim "$sk_json"
+  [ -z "$SK_TRIM" ]
 }
 
 # フォルダー $1 の下のファイルの相対パスを1行ずつ SW_FILES に足す（$2 は途中の相対パス。リンクはたどらない）。
@@ -305,7 +300,11 @@ skills_listed() {
     done
   fi
   if [ "$DRY_RUN" = 1 ]; then
-    plan "予定（最後に）: $SKILLS_LIST の Skill を $HOME/.claude/skills・$HOME/.codex/skills へ配り、$HOME/.issue-desk/node を置き、scripts/chat-stop-hook.ts を $HOME/.claude/hooks/chat-stop-hook.ts へ配り、scripts/guard-gitea.sh を $HOME/.claude/hooks/guard-gitea.sh へ配り、$CI_SOURCE を $HOME/.claude/CLAUDE.md・$HOME/.codex/AGENTS.md の目印の範囲へ配る（内容が同じなら書かない）${SK_ERROR:+。今の一覧では配れません: $SK_ERROR}${SK_SKIPPED:+。飛ばす項目: $SK_SKIPPED}"
+    plan "予定（最後に）: $SKILLS_LIST の Skill を $HOME/.claude/skills・$HOME/.codex/skills へ配り、$HOME/.issue-desk/node を置き、scripts/chat-stop-hook.ts を $HOME/.claude/hooks/chat-stop-hook.ts へ配り、scripts/guard-gitea.sh を $HOME/.claude/hooks/guard-gitea.sh へ配り、$HOME/.claude/CLAUDE.md・$HOME/.codex/AGENTS.md に残る常設の指示の目印の範囲があれば消す${SK_ERROR:+。今の一覧では配れません: $SK_ERROR}${SK_SKIPPED:+。飛ばす項目: $SK_SKIPPED}"
+    if [ -z "$SK_ERROR" ]; then
+      skills_destination "$HOME/.claude/skills"
+      skills_destination "$HOME/.codex/skills"
+    fi
     return 0
   fi
   SK_CREATED=0
@@ -314,13 +313,14 @@ skills_listed() {
   SK_ORPHANS=''
   sk_count=0
   if [ -z "$SK_ERROR" ]; then
+    sk_count=0
     sk_rest=$SK_NAMES
     while [ -n "$sk_rest" ]; do
-      sk_name=${sk_rest%%"$NL"*}
       sk_rest=${sk_rest#*"$NL"}
       sk_count=$((sk_count + 1))
-      skills_copy "$sk_name" "$HOME/.claude/skills/$sk_name" && skills_copy "$sk_name" "$HOME/.codex/skills/$sk_name" || break
     done
+    skills_destination "$HOME/.claude/skills" || :
+    skills_destination "$HOME/.codex/skills" || :
   fi
   if [ -n "$SK_ERROR" ]; then
     say "[update:skills-failed] Skill を配れませんでした: $SK_ERROR"

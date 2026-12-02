@@ -2,12 +2,13 @@ package consultationai
 
 import (
 	"issue-desk-intake/server/internal/consultations"
+	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
 )
 
 // conversationInput keeps the persisted conversation intact and rejects an oversized projection.
 func conversationInput(d Record) (Record, bool, error) {
-	projection, err := consultations.ProjectConversation(fleet.Elements(d["messages"]), 80000)
+	projection, err := consultations.ProjectConversation(fleet.Elements(d["messages"]), contract.ConversationLimit)
 	if err != nil {
 		return nil, false, err
 	}

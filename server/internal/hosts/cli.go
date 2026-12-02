@@ -11,7 +11,7 @@ var cliSemver = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][
 
 func ValidCLIVersions(value any) bool {
 	rows, ok := value.([]any)
-	if !ok || len(rows) > 2 {
+	if !ok || len(rows) > 3 {
 		return false
 	}
 	seen := map[string]bool{}
@@ -22,7 +22,7 @@ func ValidCLIVersions(value any) bool {
 	for _, raw := range rows {
 		r := fleet.Object(raw)
 		cli := fleet.Text(r["cli"])
-		if (cli != "codex" && cli != "claude") || seen[cli] || !validText(r["expected"], 100) || !integer(r["at"], 1, 8.64e15) {
+		if (cli != "codex" && cli != "claude" && cli != "antigravity") || seen[cli] || !validText(r["expected"], 100) || !integer(r["at"], 1, 8.64e15) {
 			return false
 		}
 		seen[cli] = true

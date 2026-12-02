@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -82,4 +84,100 @@ func TestCodexSchemaTransportKeepsLocalUniqueValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Codex strict output rejects the whole call with invalid_json_schema when an
+// object schema leaves a property out of required or allows extra properties.
+// The transport copy of every shipped schema must satisfy both rules.
+func TestShippedSchemasSatisfyCodexStrictOutput(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "schemas", "*.schema.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("schemas: %v %d", err, len(files))
+	}
+	for _, file := range files {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport, err := writeCodexSchema(t.TempDir(), raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := os.ReadFile(transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]any
+			if err = json.Unmarshal(encoded, &document); err != nil {
+				t.Fatal(err)
+			}
+			for _, problem := range codexStrictProblems(document, "#") {
+				t.Error(problem)
+			}
+		})
+	}
+}
+
+func TestCodexSchemaRequiresOptionalPropertyOnlyInTransport(t *testing.T) {
+	source := `{"type":"object","additionalProperties":false,"required":["a"],"properties":{"a":{"type":"string"},"none":{"type":"boolean"}}}`
+	var original map[string]any
+	if err := json.Unmarshal([]byte(source), &original); err != nil {
+		t.Fatal(err)
+	}
+	if problems := codexStrictProblems(original, "#"); len(problems) != 1 {
+		t.Fatalf("original problems = %v", problems)
+	}
+	codexSchema(original)
+	if problems := codexStrictProblems(original, "#"); len(problems) != 0 {
+		t.Fatalf("transport problems = %v", problems)
+	}
+	required := original["required"].([]any)
+	if len(required) != 2 || required[0] != "a" || required[1] != "none" {
+		t.Fatalf("required = %v", required)
+	}
+	file := filepath.Join(t.TempDir(), "schema.json")
+	if err := os.WriteFile(file, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := Compile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Validate(schema, []byte(`{"a":"ok"}`)); err != nil {
+		t.Fatalf("original schema must keep none optional: %v", err)
+	}
+}
+
+func codexStrictProblems(node any, path string) []string {
+	problems := []string{}
+	switch value := node.(type) {
+	case map[string]any:
+		if properties, ok := value["properties"].(map[string]any); ok {
+			required := map[string]bool{}
+			if list, ok := value["required"].([]any); ok {
+				for _, name := range list {
+					if text, ok := name.(string); ok {
+						required[text] = true
+					}
+				}
+			}
+			for name := range properties {
+				if !required[name] {
+					problems = append(problems, fmt.Sprintf("%s: property %q is not in required", path, name))
+				}
+			}
+			if value["additionalProperties"] != false {
+				problems = append(problems, fmt.Sprintf("%s: additionalProperties must be false", path))
+			}
+		}
+		for key, child := range value {
+			problems = append(problems, codexStrictProblems(child, path+"/"+key)...)
+		}
+	case []any:
+		for i, child := range value {
+			problems = append(problems, codexStrictProblems(child, fmt.Sprintf("%s/%d", path, i))...)
+		}
+	}
+	return problems
 }

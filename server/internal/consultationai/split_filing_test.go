@@ -2,6 +2,7 @@ package consultationai
 
 import (
 	"context"
+	"database/sql"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
 	"testing"
@@ -41,5 +42,34 @@ func TestSplitChildrenDefinitionsReachFiledIssue(t *testing.T) {
 		if start < 0 || end <= start || !strings.Contains(p.Body[start:end], want) || strings.Contains(p.Body, other) {
 			t.Fatal(p.Body)
 		}
+	}
+}
+
+func TestSplitChildrenDoesNotRecreateDiscardedChild(t *testing.T) {
+	ctx := context.Background()
+	s, parent := testService(t, nil)
+	parts := []string{"first", "second"}
+	result, err := s.SplitChildren(ctx, parent, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := fleet.Text(fleet.Elements(result["consultationChildren"])[0])
+	child, found, err := s.options.Records.Get(ctx, "drafts", id)
+	if err != nil || !found {
+		t.Fatalf("child: %v %v", found, err)
+	}
+	_, err = s.options.Records.Change(ctx, "drafts", id, func(tx *sql.Tx, d Record) (Record, error) {
+		_, err := tx.ExecContext(ctx, "INSERT INTO draft_withdrawals(draft,operation,at,created_at,via,parent) VALUES($1,'discard',$2,$3,'screen',$4)", id, "2026-11-01T00:00:00Z", d["createdAt"], parent["id"])
+		return nil, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SplitChildren(ctx, parent, parts); err != nil {
+		t.Fatal(err)
+	}
+	_, found, err = s.options.Records.Get(ctx, "drafts", id)
+	if err != nil || found {
+		t.Fatalf("discarded child recreated: %v %v; original=%v", found, err, child["id"])
 	}
 }

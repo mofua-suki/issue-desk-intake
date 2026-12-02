@@ -8,10 +8,10 @@
 
 保存だけを頼まれたときは、この2段階で終え、相談や起票を始めない。自分のTODOの作成・本文保存POSTは既存PCトークンで使え、運用代行の追加許可は要らない。他所有者の保存と、GETの詳細・一覧には運用代行を許したトークンが必要。本文のIssue番号を照合した後、送信前に小文字UUIDを2つ作る。1つはTODO ID、もう1つは本文保存の送信IDで、対象・作成body・保存bodyとともに作業ツリーの `.tmp/` へ記録する。既存のTODOを編集するときは新規作成を使わない。
 
-1. POST `/api/todos` のbodyを保存する。projectは許可された `owner/repo`、providerは相談開始後の実装先で既定codex。consultationProviderは相談元で、Codexならcodex、Claudeならclaude。省略した値も再送時に変えない。
+1. POST `/api/todos` のbodyを保存する。projectは許可された `owner/repo`、providerは相談開始後の実装先で、利用者の指定がなければ `antigravity` を明示する（APIで省略したときはcodex）。consultationProviderは相談元で、Codexならcodex、Claudeならclaude。省略した値も再送時に変えない。
 
 ```json
-{"id":"初回に固定したTODO UUID","project":"owner/repo","provider":"codex","consultationProvider":"codex"}
+{"id":"初回に固定したTODO UUID","project":"owner/repo","provider":"antigravity","consultationProvider":"codex"}
 ```
 
 ```sh
@@ -78,7 +78,7 @@ sh ~/.issue-desk/desk-pc get --path /api/todos/<TODO ID>
 printf '%s' '{"revision":<読んだ版>,"consultationProvider":"codex","tier":"light"}' | sh ~/.issue-desk/desk-pc operation --method POST --path /api/todos/<TODO ID>/start --body-file -
 ```
 
-Ubuntuではそれぞれ `~/.issue-desk/desk get`、`~/.issue-desk/desk operation` を使う。NASでproject絞り込みを行うときも `sh ~/.issue-desk/desk-pc get` を使う。`tier` は相談の難易度（light・standard・heavy）で必須。依頼の難しさで依頼元が選ぶ（[基準](tier-and-splitting.md)。通常は `light`）。無いと400（`TIER_REQUIRED`）。`consultationProvider` は相談元で、Codexのチャットでは `codex`、Claudeでは `claude`。`provider` は独立した実装先で、指定するときはPOST本文に `"provider":"codex"` または `"provider":"claude"` を追加する。
+Ubuntuではそれぞれ `~/.issue-desk/desk get`、`~/.issue-desk/desk operation` を使う。NASでproject絞り込みを行うときも `sh ~/.issue-desk/desk-pc get` を使う。`tier` は相談の難易度（light・standard・heavy）で必須。依頼の難しさで依頼元が選ぶ（[基準](tier-and-splitting.md)。通常は `light`）。無いと400（`TIER_REQUIRED`）。`consultationProvider` は相談元で、Codexのチャットでは `codex`、Claudeでは `claude`。`provider` は独立した実装先で、利用者がCodexまたはClaudeを指定したときはPOST本文に `"provider":"codex"` または `"provider":"claude"` を追加する（指定がなければ作成時の値のまま）。
 
 開始は非同期で、応答 `body.id` は下書きID。続きの回答と、結果が不明なときの送り直し前の確認は、NASでも一時キー窓口を使う。
 

@@ -130,3 +130,25 @@ func TestPushGoneKeepsConcurrentReplacementAndRejectsRedirect(t *testing.T) {
 		t.Fatalf("redirect calls=%d result=%+v", calls, result)
 	}
 }
+
+// 画面の外から送るスマホ通知の失敗は、原因をログに1行残す。失敗の数しか残らず、届かない原因を
+// 確かめられなかったため。通知の形式の不正も同じく残す。
+func TestNotifyPhoneLoggedRecordsFailureCause(t *testing.T) {
+	f := newFixture(t)
+	code, value := f.call("POST", "/api/push/subscriptions", "screen", pushInput(t, "https://fcm.googleapis.com/test-push"))
+	status(t, code, 200, value)
+	var lines []string
+	log := func(line string) { lines = append(lines, line) }
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	})}
+	result := NotifyPhoneLogged(context.Background(), f.directory, PhoneNotice{Title: "試験", Body: "本文", URL: "/"}, client, log)
+	if result.Failed != 1 || result.Subscriptions != 1 || len(lines) != 1 || !strings.Contains(lines[0], "Web Pushの送信に失敗しました") {
+		t.Fatalf("result=%+v lines=%q", result, lines)
+	}
+	lines = nil
+	result = NotifyPhoneLogged(context.Background(), f.directory, PhoneNotice{Title: "試験", Body: strings.Repeat("長", 301), URL: "/"}, client, log)
+	if result.Failed != 1 || len(lines) != 1 || !strings.Contains(lines[0], "通知を送れません") {
+		t.Fatalf("result=%+v lines=%q", result, lines)
+	}
+}

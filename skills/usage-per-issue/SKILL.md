@@ -11,7 +11,7 @@ description: NASの依頼別使用量レポートを期間やリポジトリを�
 
 ## 実行前
 
-- 利用者の依頼と、実行環境での直接Go管理CLIの実行許可を確認する。NASのチャットでは許可の付与 `nas-claude-rule`／`usage-per-issue` が、ホストから `sh ~/Workspace/issue-desk-worker/deploy/nas/intake.sh exec -T /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app usage-per-issue report --from …` を呼ぶ形だけを許す（`deploy/nas/permission-grant-rules.json`）。許可が確認できなければ実行せず、その理由を伝える。認証や権限を変更したり、別経路で回避したりしない。
+- 利用者の依頼と、実行環境での直接Go管理CLIの実行許可を確認する。NASのチャットでは許可の付与 `nas-claude-rule`／`usage-per-issue` が、ホストから `sh ~/Workspace/issue-desk-intake/deploy/nas/intake.sh exec -T /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app usage-per-issue report --from …` を呼ぶ形だけを許す（`deploy/nas/permission-grant-rules.json`）。許可が確認できなければ実行せず、その理由を伝える。認証や権限を変更したり、別経路で回避したりしない。
 - NASの受付で、共有DB接続環境とアプリ用PostgreSQLへの接続が既に整っている環境で実行する。設定値、トークン、資格情報を表示・報告しない。取得結果も必要な範囲だけ共有する。
 - この操作は読み取りであり送信IDを使う更新操作を含まない。403、409、通信失敗、DB読取失敗や不明な結果は成功として報告しない。
 
@@ -23,17 +23,16 @@ NAS受付コンテナ内の `/usr/local/bin/intake` を直接使う。以下はC
 /usr/local/bin/intake admin --config /state/config.local.json --application-dir /app usage-per-issue report --from 2026-11-01 --to 2026-11-30 --repo owner/repo --format json --population all
 ```
 
-| 元Scriptの引数 | 直接CLIでの扱い |
+| 引数 | 扱い |
 | --- | --- |
 | `--from`、`--to` | 必須、既定値なし。実在する `YYYY-MM-DD`。日本時間の開始日から終了日を含め1〜92日。逆順や範囲外はエラー。 |
 | `--repo` | 任意、省略時は全リポジトリ。指定時は `owner/repo` 形式。 |
 | `--format` | 任意。`table`、`json`、`both` のいずれか。既定は `both`（表の後にJSON）。 |
 | `--population` | 任意。`merged`（既定）または `all`。`all` はJSONに未マージを含む `detail` を追加し、表や通常の集計対象を変えない。 |
-| `--config` | 任意。元Scriptは `ISSUE_DESK_CONFIG`、未設定または空なら `/state/config.local.json` を使う。直接CLIでは `admin` の直後、サブコマンドより前に指定し、省略時は `config.local.json`。 |
-| `--sqlite` | 元Scriptは値を受け付けCLIへ転送するが、現行CLIには定義がなく拒否される。指定しない。 |
-| `--help` | 元Scriptでは単独指定時だけ使い方を表示して終了する。CLIのレポート引数として利用できない。ここに記した引数を参照する。 |
+| `--config` | `admin` の直後、サブコマンドより前に指定する。省略時は `config.local.json`。NASでは `/state/config.local.json`。 |
+| `--application-dir` | `admin` の直後に指定する。省略時はカレントディレクトリ。NASでは `/app`。 |
 
-レポート引数はそれぞれ高々1回指定する。未知の引数、重複、値の欠落、不正な形式や余分な引数はエラー。元Scriptも値が必要な引数を重複なく受け付ける。直接CLIには `--application-dir` を `admin` のオプションとして指定し、省略時はカレントディレクトリになる。
+`--sqlite`・`--help` などここに無い引数はレポート引数として受け付けない。レポート引数はそれぞれ高々1回指定する。未知の引数、重複、値の欠落、不正な形式や余分な引数はエラー。
 
 全リポジトリの表だけを見る例:
 

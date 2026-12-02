@@ -168,3 +168,34 @@ func TestAllPersistedPromptPartsAppearInStatistics(t *testing.T) {
 		t.Fatalf("input budget omitted prompt parts: %v", measured)
 	}
 }
+
+// 形式修復の集計は、実行計画の直しを直しを求めた検査ごとに分け、受け付けない符号は種類だけで数える。
+// どの検査が形式修復を多く起こしているかを統計から読めるようにするため。
+func TestFormatRepairsGroupExecutionPlanByFailedCheck(t *testing.T) {
+	row := func(field any) map[string]any {
+		return map[string]any{"source": "intake", "draft": "d", "repo": "o/r", "step": usage.DraftStep, "at": "2026-11-01T01:00:00Z", "provider": "claude", "inputTokens": float64(10), "outputTokens": float64(1), "callTrigger": "format_repair", "repairKind": "execution_plan", "repairField": field}
+	}
+	s := Service{}
+	extras := s.usageExtras([]map[string]any{row("acceptanceCoverage"), row("acceptanceCoverage"), row("inputNotDelivered"), row("title"), row(nil)})
+	counts := map[any]any{}
+	for _, raw := range extras["repairs"].([]any) {
+		repair := fleet.Object(raw)
+		counts[repair["repairField"]] = repair["rows"]
+	}
+	if !reflect.DeepEqual(counts, map[any]any{"acceptanceCoverage": 2, "inputNotDelivered": 1, nil: 2}) {
+		t.Fatalf("repairs=%v", extras["repairs"])
+	}
+}
+
+func TestUncachedInputSummarySupportsAntigravityAndKeepsMissingUnknown(t *testing.T) {
+	rows := []map[string]any{
+		{"source": "intake", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(20), "cacheReadTokens": float64(80)},
+		{"source": "worker", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(10), "cacheReadTokens": float64(90)},
+		{"source": "worker", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(10)},
+		{"source": "other", "step": usage.ConsultationStep, "provider": "antigravity", "inputTokens": float64(10), "cacheReadTokens": float64(10)},
+	}
+	got := uncachedInputSummary(rows)
+	if got["count"] != 4 || got["unknown"] != 2 || got["uncachedInputTokens"] != float64(30) || got["cacheReadTokens"] != float64(170) || got["cacheWriteTokens"] != float64(0) || got["ratio"] != float64(0.15) {
+		t.Fatalf("antigravity uncachedInputSummary = %#v", got)
+	}
+}

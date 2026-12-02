@@ -233,7 +233,7 @@ func TestWaitsHistoryReadScaling(t *testing.T) {
 		q := Query{Project: "o/r", Before: Period{at, at.Add(100 * time.Second)}, After: Period{at.Add(100 * time.Second), at.Add(200 * time.Second)}}
 		work := &statisticsWork{}
 		ctx := context.WithValue(context.Background(), statisticsWorkKey{}, work)
-		value, err := (&Service{Assignments: a}).calculateWaits(ctx, q, all, false)
+		value, err := (&Service{Assignments: a}).calculateWaits(ctx, q, all)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +347,7 @@ func TestWaitsStageTimeoutLogging(t *testing.T) {
 					result = jobs
 				}
 			} else {
-				result, err = svc.calculateWaits(ctx, Query{}, map[int64]*waitJob{}, false)
+				result, err = svc.calculateWaits(ctx, Query{}, map[int64]*waitJob{})
 			}
 			if result != nil || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("partial result=%v err=%v", result, err)
@@ -377,7 +377,7 @@ func TestWaitsSameTimeEventsRespectRecordedOrder(t *testing.T) {
 			all := map[int64]*waitJob{1: {ID: 1, Repo: "o/r", Filed: at, Scope: []string{"a/"}, Events: []event{{At: at.Add(10 * time.Second), Kind: "leased", Host: "nas"}}}, 2: {ID: 2, Repo: "other/r", Filed: at, Scope: []string{"b/"}, Events: events}}
 			a := &fleet.Assignments{Implementers: map[string][]string{"o/r": {"nas"}}, Hosts: map[string]*fleet.Host{"nas": {Max: 1}}}
 			period := Period{at, at.Add(time.Minute)}
-			result, err := (&Service{Assignments: a}).calculateWaits(context.Background(), Query{Project: "o/r", Before: period, After: period}, all, false)
+			result, err := (&Service{Assignments: a}).calculateWaits(context.Background(), Query{Project: "o/r", Before: period, After: period}, all)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -387,5 +387,49 @@ func TestWaitsSameTimeEventsRespectRecordedOrder(t *testing.T) {
 				t.Fatal(start)
 			}
 		})
+	}
+}
+
+func TestWaitsAfterRequeue(t *testing.T) {
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	j := &waitJob{ID: 1, Repo: "o/r", Filed: at, Events: []event{
+		{Job: 1, Kind: "leased", Host: "nas", At: at.Add(time.Minute), Data: map[string]any{}},
+		{Job: 1, Kind: "requeued", At: at.Add(2 * time.Minute), Data: map[string]any{}},
+		{Job: 1, Kind: "leased", Host: "nas", At: at.Add(5 * time.Minute), Data: map[string]any{}},
+	}}
+	p := Period{at, at.Add(10 * time.Minute)}
+	s := &Service{}
+	result, err := s.calculateWaits(context.Background(), Query{Before: p, After: p}, map[int64]*waitJob{1: j})
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := fleet.Object(fleet.Object(result)["after"])
+	first, again := fleet.Object(after["startWait"]), fleet.Object(after["startWaitAfterRequeue"])
+	if first["count"] != 1 || first["medianMs"] != float64(60000) || again["count"] != 1 || again["medianMs"] != float64(180000) || again["p90Ms"] != float64(180000) {
+		t.Fatal(after)
+	}
+}
+
+func TestWaitsAfterPermissionApproval(t *testing.T) {
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	all := map[int64]*waitJob{}
+	for id, resume := range map[int64]bool{1: true, 2: false} {
+		all[id] = &waitJob{ID: id, Repo: "o/r", Filed: at, Events: []event{
+			{Job: id, Kind: "leased", Host: "nas", At: at.Add(time.Minute)},
+			{Job: id, Kind: "state", At: at.Add(2 * time.Minute), Data: map[string]any{"to": "held", "holdReason": "review_held"}},
+			{Job: id, Kind: "permission_approval", At: at.Add(3 * time.Minute), Data: map[string]any{"resumePublication": resume}},
+			{Job: id, Kind: "leased", Host: "nas", At: at.Add(6 * time.Minute)},
+		}}
+	}
+	p := Period{at, at.Add(10 * time.Minute)}
+	result, err := (&Service{}).calculateWaits(context.Background(), Query{Before: p, After: p}, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, period := range []string{"before", "after"} {
+		again := fleet.Object(fleet.Object(fleet.Object(result)[period])["startWaitAfterRequeue"])
+		if again["count"] != 1 || again["medianMs"] != float64(180000) || again["p90Ms"] != float64(180000) {
+			t.Fatalf("%s: %v", period, again)
+		}
 	}
 }

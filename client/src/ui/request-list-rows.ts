@@ -55,7 +55,7 @@ export function tierRows(tier?: TierRecord, overrides?: ModelOverride[]) {
     ...extra,
   ];
 }
-// --- 新しいプロジェクトの相談（server/src/project-intake.mjs） ---------------------------------------------------
+// --- 新しいプロジェクトの相談（server/internal/projects） ---------------------------------------------------
 // 状態の表示名。依頼の相談の状態（states）とは別の一覧で、同じ名前（waiting など）でも意味が違う。
 export const projectStatusNames: Record<string, string> = {
   draft: '相談中',
@@ -86,8 +86,8 @@ export const projectGuidance: Record<string, string> = {
   registered:
     'リポジトリを作成し、受付の対象に登録しました。最初の分割案を起票します（起票したIssueは定義の画面から開けます）。',
 };
-// 登録の後の分割案の起票（server/src/project-creation.mjs の filingStatuses）の表示名。
-// host_waiting は NAS 配置の担当待ち（server/src/project-creation-nas.mjs）。
+// 登録の後の分割案の起票（server/internal/projects/filing.go）の表示名。
+// host_waiting は NAS 配置の担当待ち（server/internal/projects）。
 export const projectFilingNames: Record<string, string> = {
   filing: '起票中',
   filed: '起票済み',
@@ -98,7 +98,7 @@ export const projectFilingNames: Record<string, string> = {
 export const projectIssueLabel = (
   i: Partial<Pick<DraftIssue, 'desk' | 'number'>>,
 ) => `${i.desk ? `#${i.desk}` : '共通番号未確定'}（Gitea番号 ${i.number}）`;
-// リポジトリ作成の段階（server/src/project-creation.mjs の creationSteps と同じ順）と表示名。
+// リポジトリ作成の段階（server/internal/projects/creation.go）と表示名。
 export const projectCreationSteps = [
   ['created', 'リポジトリの作成'],
   ['committed', '初期コミット'],

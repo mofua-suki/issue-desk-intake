@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/contract"
 	"issue-desk-intake/server/internal/fleet"
@@ -24,6 +25,7 @@ import (
 
 type Service struct {
 	urgentCache         *urgentIssueCache
+	systemTree          *systemTreeCache
 	UrgentLookupTimeout time.Duration
 	UrgentCacheTTL      time.Duration
 	reworkCache         *timedcache.Cache[[]any]
@@ -80,14 +82,14 @@ func (s *Service) Lease(ctx context.Context, sender string, body map[string]any)
 	var raw string
 	e = conn.QueryRowContext(ctx, bindSQL("SELECT json FROM settings WHERE id='ops-watch-lease'")).Scan(&raw)
 	previous := map[string]any{}
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return nil, e
 	}
 	if e == nil && json.Unmarshal([]byte(raw), &previous) != nil {
 		return nil, contract.NewProblem(503, "保存済みの予約を読み取れません。", "")
 	}
 	at := s.now()
-	held, p := leaseHeld(previous, e == sql.ErrNoRows, sender, primary, at)
+	held, p := leaseHeld(previous, errors.Is(e, sql.ErrNoRows), sender, primary, at)
 	if p != nil {
 		return nil, p
 	}
