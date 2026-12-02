@@ -1,0 +1,33 @@
+{
+  'paths': {
+    '/api/failure-patterns': {
+      'get': {
+        'operationId': 'failurePatternList',
+        'description': '失敗パターンをID順に取得する。運用の代行を許したPC別トークンのみ。',
+        'x-issue-desk-delegate': true,
+        'security': [{'pcToken': []}],
+        'parameters': [
+          {'in': 'query', 'name': 'kind', 'schema': {'type': 'string'}},
+          {'in': 'query', 'name': 'project', 'schema': {'type': 'string'}},
+          {'in': 'query', 'name': 'limit', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 200, 'default': 100}},
+          {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1}}
+        ],
+        'responses': {
+          '200': {'description': '絞り込んだ記録と件数。', 'content': {'application/json': {'schema': {'type': 'object', 'required': ['items', 'total', 'page', 'limit', 'hasMore'], 'properties': {'items': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': true}}, 'total': {'type': 'integer'}, 'page': {'type': 'integer'}, 'limit': {'type': 'integer'}, 'hasMore': {'type': 'boolean'}}}}}},
+          '400': {'description': '入力が不正。'}, '401': {'description': '認証が無効。'}, '403': {'description': '運用代行の許可が無い。'}
+        }
+      },
+      'post': {
+        'operationId': 'failurePatternAdd',
+        'description': '同一IDの再送は既存の記録を返す。日時とPCはサーバーが記録する。運用の代行を許したPC別トークンのみ。',
+        'x-issue-desk-delegate': true,
+        'security': [{'pcToken': []}],
+        'parameters': [],
+        'requestBody': {'required': true, 'content': {'application/json': {'schema': {'type': 'object', 'required': ['id', 'kind', 'what', 'cause', 'next', 'evidence'], 'properties': {
+          'id': {'type': 'string', 'pattern': '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}, 'kind': {'type': 'string', 'pattern': '^[a-z][a-z0-9-]{0,99}$'}, 'project': {'type': 'string', 'description': '任意のowner/repo。省略時は空文字。'}, 'what': {'type': 'string', 'minLength': 1, 'maxLength': 16000}, 'cause': {'type': 'string', 'minLength': 1, 'maxLength': 16000}, 'next': {'type': 'string', 'minLength': 1, 'maxLength': 16000}, 'evidence': {'type': 'string', 'minLength': 1, 'maxLength': 16000}
+        }}}}},
+        'responses': {'200': {'description': 'recordと新規作成かを示すcreated。'}, '400': {'description': '入力が不正。'}, '401': {'description': '認証が無効。'}, '403': {'description': '運用代行の許可が無い。'}}
+      }
+    }
+  }
+}

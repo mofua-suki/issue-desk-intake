@@ -237,11 +237,20 @@ func (s *Service) normal(ctx context.Context, d Record, reconcile bool) (Record,
 		if err = s.checkNewPost(ctx, d); err != nil {
 			return s.failure(ctx, d, err)
 		}
+		var projectID int64
+		d, projectID, err = s.prepareGameProject(ctx, d, prepared)
+		if err != nil {
+			return nil, err
+		}
+		payload := issuePayload(prepared)
+		if projectID > 0 {
+			payload["projects"] = []int64{projectID}
+		}
 		d, err = s.change(ctx, d, func(next Record) { rememberPreparedPost(next, prepared) })
 		if err != nil {
 			return nil, err
 		}
-		issue, err = s.options.API.CreateIssue(ctx, repo, issuePayload(prepared))
+		issue, err = s.options.API.CreateIssue(ctx, repo, payload)
 		if err != nil {
 			return s.postFailure(ctx, d, err)
 		}

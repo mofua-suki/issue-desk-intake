@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"issue-desk-intake/server/internal/fleet"
 )
@@ -20,7 +21,7 @@ func (s *Service) closeBaseline(ctx context.Context) (Object, error) {
 
 	var raw string
 	e := s.o.AppDB.QueryRowContext(ctx, bindSQL(`SELECT json FROM settings WHERE id=?`), closeBaselineKey).Scan(&raw)
-	if e == sql.ErrNoRows {
+	if errors.Is(e, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if e != nil {
@@ -112,7 +113,7 @@ func (s *Service) forgetCloseReason(ctx context.Context, repo string, n int64) e
 	}
 	var raw string
 	e = tx.QueryRowContext(ctx, bindSQL(`SELECT json FROM settings WHERE id=?`), closeBaselineKey).Scan(&raw)
-	if e != nil && e != sql.ErrNoRows {
+	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
 	if e == nil {

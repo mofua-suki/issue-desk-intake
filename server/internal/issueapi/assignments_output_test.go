@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/testutil"
@@ -78,20 +79,70 @@ func TestShippedAssignmentsHome(t *testing.T) {
 }
 
 func TestCloseOwnerUsesAssignmentRepresentativePostgres(t *testing.T) {
-	f := newFixture(t)
-	input := Object{"id": "55555555-5555-4555-8555-555555555555", "project": "owner/repo", "number": 1, "reason": "resolved", "description": "対応済み", "comment": "終了"}
 	for _, tc := range []struct {
-		name         string
-		repositories map[string]any
-	}{{"other host", map[string]any{"owner/repo": "other"}}, {"no mapping", map[string]any{}}} {
+		name, actor, host string
+		allowed           bool
+	}{
+		{"nas other host", "nas", "other", false},
+		{"nas no mapping", "nas", "", false},
+		{"other nas host", "other", "nas", false},
+		{"other no mapping", "other", "", false},
+		{"other own host", "other", "other", true},
+		{"delegate other host", "delegate", "nas", true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			input := Object{"id": "55555555-5555-4555-8555-555555555555", "project": "owner/repo", "number": 1, "reason": "resolved", "description": "対応済み", "comment": "終了"}
 			assignments := fixtureAssignments(t)
-			assignments["repositories"] = tc.repositories
+			repositories := map[string]any{}
+			if tc.host != "" {
+				repositories["owner/repo"] = tc.host
+			}
+			assignments["repositories"] = repositories
 			f.options.Config["assignments"] = assignments
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			f.options.Answer = func(ctx context.Context, _ Object) (Object, error) {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+				return Object{"decision": "decline"}, nil
+			}
 			f.restart()
-			code, value := f.call("POST", "/api/issues/close", "nas", input)
-			if code != 403 {
-				t.Fatalf("close without ownership: %d %v", code, value)
+			defer close(release)
+			code, value := f.call("POST", "/api/issues/close", tc.actor, input)
+			wantCode := 403
+			if tc.allowed {
+				wantCode = 200
+			}
+			if code != wantCode {
+				t.Fatalf("close: got %d %v, want %d", code, value, wantCode)
+			}
+			if tc.allowed {
+				select {
+				case <-entered:
+				case <-time.After(30 * time.Second):
+					t.Fatal("review callback was not reached")
+				}
+			}
+			var count int
+			if err := f.app.DB().QueryRowContext(f.ctx, "SELECT count(*) FROM close_requests WHERE id = ?", input["id"]).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			wantCount := 0
+			if tc.allowed {
+				wantCount = 1
+			}
+			if count != wantCount {
+				t.Fatalf("saved requests: got %d, want %d", count, wantCount)
+			}
+			if tc.allowed {
+				record, err := f.s.read(f.ctx, "close_requests", fleet.Text(input["id"]))
+				if err != nil || record["status"] != "reviewing" {
+					t.Fatalf("reviewing request: %v, %v", record, err)
+				}
 			}
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"issue-desk-intake/server/internal/appsql"
 	"issue-desk-intake/server/internal/fleet"
 	"strings"
 	"time"
@@ -30,12 +31,21 @@ func (s *Service) SplitChildren(ctx context.Context, parent Record, parts []stri
 		if !uuid.MatchString(id) {
 			return nil, errors.New("子相談のIDが不正です")
 		}
-		_, err := s.options.Records.Change(ctx, "drafts", id, func(_ *sql.Tx, current Record) (Record, error) {
+		_, err := s.options.Records.Change(ctx, "drafts", id, func(tx *sql.Tx, current Record) (Record, error) {
 			if current != nil {
 				if fleet.Text(current["parentConsultation"]) != fleet.Text(parent["id"]) || current["project"] != parent["project"] || current["owner"] != parent["owner"] {
 					return nil, errors.New("子相談のIDが別の依頼で使用されています")
 				}
 				return current, nil
+			}
+			// A resumed split must not recreate a child explicitly discarded by its user.
+			var operation string
+			err := tx.QueryRowContext(ctx, (appsql.Active{}).MustBind("SELECT operation FROM draft_withdrawals WHERE draft=? ORDER BY sequence DESC LIMIT 1"), id).Scan(&operation)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil && operation == "discard" {
+				return nil, nil
 			}
 			messageID, err := newID()
 			if err != nil {
@@ -119,7 +129,7 @@ func childConsultation(parent Record, id, part, messageID, at string) Record {
 		}
 	}
 	child := Record{"id": id, "parentConsultation": parent["id"], "consultationDepth": int(fleet.Number(parent["consultationDepth"])) + 1, "status": "thinking", "ready": false, "queued": true, "revision": 0, "createdAt": at, "updatedAt": at, "waitStartedAt": at, "waitSource": "accepted", "questions": []any{}, "messages": messages, "title": "", "body": "", "imageSourceId": parent["id"]}
-	for _, key := range []string{"project", "provider", "consultationProvider", "owner", "tier", "requestedTier", "requestedImplementationTier", "priority", "prioritySource", "replaceIssues", "completionPlanVersion", "completionPlan", "completionApproval", "completionProposal", "completionComparison", "completionReconfirmation"} {
+	for _, key := range []string{"project", "provider", "consultationProvider", "owner", "tier", "requestedTier", "requestedImplementationTier", "priority", "prioritySource", "replaceIssues", "completionPlanVersion", "completionPlan", "completionApproval", "completionProposal", "completionComparison", "completionReconfirmation", "questionState"} {
 		if value, exists := parent[key]; exists {
 			child[key] = value
 		}

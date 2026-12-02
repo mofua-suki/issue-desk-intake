@@ -20,7 +20,7 @@ if [[ $action == set ]]; then
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   stty -echo < /dev/tty || exit 1
-  printf 'Claude APIキー（取消しはCtrl-D）: ' >&2
+  printf 'Claude APIキー（貼り付けて Enter。中止は Ctrl+C）: ' >&2
   # Periodically return to the shell so a signal arriving just before read
   # blocks cannot leave a pending trap waiting indefinitely. Preserve partial
   # input across timeouts; there is no deadline for the user to enter the key.

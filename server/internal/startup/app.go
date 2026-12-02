@@ -38,6 +38,8 @@ import (
 
 // App owns resources opened only after the shared writer lease is acquired.
 type App struct {
+	// retryRunLimit is the run limit the retry API read at startup, shared with the statistics.
+	retryRunLimit         int64
 	RuntimeMeasurements   *operations.RuntimeMeasurements
 	RepositoryReads       *operations.RepositoryReads
 	AIFailures            *operations.AIFailures
@@ -53,6 +55,7 @@ type App struct {
 	Models                *models.Service
 	Runner                *ai.Runner
 	providers             providerCache
+	antigravityStatus     *ai.Availability
 	Gate                  *runtimegate.Gate
 	gateMu                sync.RWMutex
 	AI                    *consultationai.Service
@@ -116,6 +119,7 @@ func OpenApp(ctx context.Context, config *Config, db *sql.DB, revision string, l
 		a.Close()
 		return nil, err
 	}
+	a.provisionStrategyOfficerToken(ctx)
 	return a, nil
 }
 
@@ -193,7 +197,15 @@ func OpenBusinessApp(ctx context.Context, config *Config, db *sql.DB, revision s
 	}
 	a.Models = &models.Service{DB: db}
 	a.Drift = &hostdrift.Service{DB: db, CompatLimit: 3}
-	a.Runner = &ai.Runner{Codex: config.Codex, Claude: config.Claude, Security: ai.Security{RuntimeDir: config.RuntimeDir, ApplicationDir: config.ApplicationDir, TokenFiles: []string{token, fleet.Text(config.Values["tokenFile"]), fleet.Text(config.Values["workerTokenFile"])}}}
+	a.Runner = &ai.Runner{
+		Codex: config.Codex, Claude: config.Claude, Antigravity: config.Antigravity,
+		AntigravityLock: "/data/agy/.intake.lock",
+		Security: ai.Security{
+			RuntimeDir: config.RuntimeDir, ApplicationDir: config.ApplicationDir,
+			TokenFiles:        []string{token, fleet.Text(config.Values["tokenFile"]), fleet.Text(config.Values["workerTokenFile"]), "/data/agy/antigravity-cli/antigravity-oauth-token", strategyOfficerCredentialFile(config)},
+			ProtectedReadDirs: []string{"/data/agy", "/dev/shm/issue-desk-antigravity"},
+		},
+	}
 	a.Runner.ObserveLimits = a.recordLimits
 	if err = a.initializeObservability(); err != nil {
 		return nil, err

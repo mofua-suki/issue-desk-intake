@@ -264,7 +264,7 @@ test('macOSではplistのパスからサービス名を求め、既存登録の�
 
   const commands = {
     uname: 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac',
-    hostname: 'echo user-MacBook-Pro',
+    hostname: 'echo user-macbook-pro',
     id: 'echo 501',
     launchctl: `
       case "$1" in

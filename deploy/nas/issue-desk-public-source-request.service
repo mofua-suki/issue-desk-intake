@@ -1,0 +1,13 @@
+[Unit]
+Description=公開要求を処理する
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PUBLIC_SOURCE_REQUESTS_DIR=/var/lib/issue-desk-public-source/state/requests
+Environment=PUBLIC_SOURCE_RESULTS_DIR=/var/lib/issue-desk-public-source/state/results
+EnvironmentFile=__HOME__/.config/issue-desk/public-source-preparation.env
+EnvironmentFile=-__HOME__/.config/issue-desk/public-source-sending.env
+ExecStart=__HOME__/.local/bin/node __DIR__/scripts/handle-public-source-requests.cjs

@@ -33,11 +33,13 @@ RUN node scripts/typecheck.ts && node scripts/build.ts
 
 FROM node:26.13.1-bookworm-slim AS intake
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libatomic1 \
+    && apt-get install -y --no-install-recommends bubblewrap ca-certificates libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app /data/codex /data/claude /state \
+    && mkdir -p /app /data/agy /data/codex /data/claude /state \
     && chown -R node:node /app /data /state
 COPY --from=runtime-tools /opt/agent-tools /opt/agent-tools
+# Keep Bubblewrap private to Antigravity so Codex keeps its own sandbox selection.
+RUN mv /usr/bin/bwrap /opt/agent-tools/lib/antigravity/bwrap
 COPY --from=server-build /out/intake /usr/local/bin/intake
 COPY --from=client-build --chown=node:node /build/client/dist /app/client/dist
 COPY --chown=node:node api/openapi.json /app/api/openapi.json
@@ -49,12 +51,18 @@ COPY --chown=node:node shared/src/ /app/shared/src/
 COPY --chown=node:node deploy/versions.json /app/deploy/versions.json
 COPY --chown=node:node deploy/nas/chat-local.ts /app/deploy/nas/chat-local.ts
 COPY --chown=node:node deploy/nas/intake-settings.json /app/deploy/nas/intake-settings.json
+COPY --chmod=755 deploy/nas/antigravity-intake.sh /usr/local/bin/intake-antigravity
+COPY --chown=node:node deploy/nas/antigravity-intake-settings.json /app/deploy/nas/antigravity-intake-settings.json
 COPY --chown=node:node deploy/nas/intake-entrypoint.sh /usr/local/bin/intake-entrypoint
 USER node
 WORKDIR /app
 ENV PATH=/opt/agent-tools/bin:$PATH CODEX_HOME=/data/codex CLAUDE_CONFIG_DIR=/data/claude \
-    ISSUE_DESK_CLAUDE=/opt/agent-tools/bin/claude DISABLE_AUTOUPDATER=1 TZ=Asia/Tokyo
-RUN test "$(codex --version)" = "codex-cli $(node -p 'require("/app/deploy/versions.json").codex')"
+    ISSUE_DESK_INTAKE_ANTIGRAVITY=/usr/local/bin/intake-antigravity ISSUE_DESK_CLAUDE=/opt/agent-tools/bin/claude DISABLE_AUTOUPDATER=1 TZ=Asia/Tokyo
+RUN test "$(codex --version)" = "codex-cli $(node -p 'require("/app/deploy/versions.json").codex')" \
+    && test "$(agy --version)" = "$(node -p 'require("/app/deploy/versions.json").antigravity')" \
+    && ! command -v bwrap \
+    && test ! -e /usr/bin/bwrap \
+    && /opt/agent-tools/lib/antigravity/bwrap --version
 ARG ISSUE_DESK_REVISION
 ENV ISSUE_DESK_REVISION=${ISSUE_DESK_REVISION}
 ENTRYPOINT ["sh", "/usr/local/bin/intake-entrypoint"]

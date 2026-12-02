@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,11 @@ import {
 } from './codex-issue-watch-classification.ts';
 import { classifyWatchOutcome } from './codex-issue-watch-outcome.ts';
 import { deliver } from './codex-issue-watch-deliver.ts';
+import {
+  fallbackNotice,
+  sendNotice,
+  type Notice,
+} from './codex-issue-watch-notice.ts';
 import { recordWatchResponse } from './codex-issue-watch-record.ts';
 import {
   dispatchWatchLocal,
@@ -31,7 +36,7 @@ type Receipt = {
   sendId: string;
   threadId: string;
   host: string;
-  receiptState: 'unreconciled';
+  receiptState: 'unreconciled' | 'reconciled';
 };
 type IssueRef = { project: string; number: number };
 type Details = {
@@ -41,13 +46,6 @@ type Details = {
   issue?: IssueRef;
 };
 type WorkResponse = Parameters<typeof classifyWatchTargets>[1];
-type Notice = {
-  kind: 'ops-watch';
-  id: string;
-  text: string;
-  reason: string;
-  issues: { repo: string; number: number }[];
-};
 type Checkpoint = {
   event: string;
   id: string;
@@ -79,6 +77,8 @@ type Runtime = {
   dispatch: typeof dispatchWatchLocal;
   deliver: Parameters<typeof dispatchWatchLocal>[3]['deliver'];
   notice: (notice: Notice) => Promise<void>;
+  // retire は、すべて終わった受領を次の巡回から外す（記録を reconciled にする）。
+  retire?: (receipt: Receipt) => void;
   stateDirectory: string;
 };
 type Identity = Parameters<typeof dispatchWatchLocal>[1];
@@ -94,13 +94,18 @@ const issueRoute = (issue: IssueRef) =>
   });
 const workRoute = '/api/list?view=work';
 
-function validReceipt(record: any, host: string): record is Receipt {
+function validReceipt(
+  record: any,
+  host: string,
+  includeReconciled = false,
+): record is Receipt {
   return (
     object(record) &&
     uuid.test(record.sendId) &&
     uuid.test(record.threadId) &&
     record.host === host &&
-    record.receiptState === 'unreconciled'
+    (record.receiptState === 'unreconciled' ||
+      (includeReconciled && record.receiptState === 'reconciled'))
   );
 }
 
@@ -329,36 +334,6 @@ async function checkResponse(
   return false;
 }
 
-function notifyFallback(
-  runtime: Runtime,
-  identity: Identity,
-  item: Details,
-  delivered: boolean,
-) {
-  const id = delivered
-    ? hash(identity.notificationId + ':unanswered')
-        .slice(0, 32)
-        .replace(
-          /^(........)(....)(....)(....)(............)$/,
-          '$1-$2-$3-$4-$5',
-        )
-    : identity.notificationId;
-  return runtime.notice({
-    kind: 'ops-watch',
-    id,
-    text:
-      (delivered
-        ? 'Codexの元会話で対処を確認できません。'
-        : 'Codexの起票元の会話へ追跡通知を配信できません。') +
-      ' 対象 ' +
-      identity.targetId,
-    reason: '受付で原因と必要な対処を確認してください。',
-    issues: item.issue
-      ? [{ repo: item.issue.project, number: item.issue.number }]
-      : [],
-  });
-}
-
 function eventKey(
   group: string,
   work: { reason: string; nextActor: string; nextAction: string },
@@ -416,8 +391,19 @@ export async function poll(runtime: Runtime) {
         },
       );
       counts.unconfirmed += unconfirmed;
+      // 受領のすべての対象が終わったか（下書きは起票済みか起票なしで終了、Issue はマージか取り下げ）。
+      // 終わった受領を外さないと、巡回が同じ終了済みの対象を毎分読み続ける。
+      let finished = unconfirmed === 0 && items.length > 0;
       for (const item of items) {
-        if (runtime.now() >= deadline) break;
+        if (item.target.type === 'draft' && !draftFinished(item.detail))
+          finished = false;
+        if (item.target.type === 'issue' && !outcome(item)) finished = false;
+      }
+      for (const item of items) {
+        if (runtime.now() >= deadline) {
+          finished = false;
+          break;
+        }
         const key = receipt.sendId + '/' + targetKey(item.target);
         const previous = runtime.load(key);
         const terminal = outcome(item);
@@ -531,15 +517,20 @@ export async function poll(runtime: Runtime) {
             checkpoint.startedAt,
           );
           if (!handled && runtime.now() - deliveredAt >= 10 * 60 * 1000)
-            await notifyFallback(runtime, identity, item, true);
+            await runtime.notice(
+              fallbackNotice(identity, item.issue, 'unanswered'),
+            );
         } else if (
-          ['offline', 'unsupported', 'unknown', 'invalid'].includes(result) ||
+          ['offline', 'unsupported', 'closed', 'unknown', 'invalid'].includes(
+            result,
+          ) ||
           (result === 'busy' &&
             runtime.now() - checkpoint.startedAt >= 10 * 60 * 1000)
         ) {
-          await notifyFallback(runtime, identity, item, false);
+          await runtime.notice(fallbackNotice(identity, item.issue, result));
         }
       }
+      if (finished) runtime.retire?.(receipt);
     } catch {
       counts.unconfirmed++;
     } finally {
@@ -547,6 +538,14 @@ export async function poll(runtime: Runtime) {
     }
   }
   return counts;
+}
+
+// draftFinished は、下書きが起票を終えたか、起票なしで終わったかを返す。受付と同じく submitted を
+// 終わりとみなす（起票の途中は submitting など別の状態）。子と Issue は、それぞれ別の対象として確かめる。
+function draftFinished(detail: any) {
+  return (
+    detail?.finishedWithoutIssue === true || detail?.status === 'submitted'
+  );
 }
 
 const runFile = promisify(execFile);
@@ -627,7 +626,12 @@ function writePrivate(file: string, value: object) {
   }
 }
 
-function loadRecords(directory: string, host: string) {
+// includeReconciled は、巡回から外した受領も含める（外した後に会話が対処を記録するとき）。
+function loadRecords(
+  directory: string,
+  host: string,
+  includeReconciled = false,
+) {
   if (!fs.existsSync(directory)) return [];
   privateDirectory(directory);
   const records: Receipt[] = [];
@@ -636,7 +640,7 @@ function loadRecords(directory: string, host: string) {
     if (!uuid.test(id)) continue;
     try {
       const record = readPrivate(path.join(directory, name));
-      if (validReceipt(record, host) && record.sendId === id)
+      if (validReceipt(record, host, includeReconciled) && record.sendId === id)
         records.push(record);
     } catch {
       console.error('Codex巡回の回復記録を読み取れません。');
@@ -659,46 +663,6 @@ async function deskRead(base: string, route: string) {
     { timeout: 12000, maxBuffer: 18 * 1024 * 1024 },
   );
   return JSON.parse(stdout);
-}
-
-async function sendNotice(base: string, notice: Notice) {
-  const child = spawn(
-    'sh',
-    [
-      path.join(base, 'desk-pc'),
-      'operation',
-      '--method',
-      'POST',
-      '--path',
-      '/api/v1/notices',
-      '--body-file',
-      '-',
-    ],
-    { stdio: ['pipe', 'pipe', 'ignore'], timeout: 12000 },
-  );
-  const response = new Promise<any>((resolve, reject) => {
-    let output = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk) => {
-      output += chunk;
-      if (output.length > 65536) child.kill();
-    });
-    child.once('error', reject);
-    child.once('close', (code) => {
-      if (code !== 0) reject(Error('notice failed'));
-      else {
-        try {
-          resolve(JSON.parse(output));
-        } catch (error) {
-          reject(error);
-        }
-      }
-    });
-  });
-  child.stdin.on('error', () => child.kill());
-  child.stdin.end(JSON.stringify(notice));
-  const result = await response;
-  if (![200, 201].includes(result?.status) || result.body?.id !== notice.id)
-    throw Error('notice not accepted');
 }
 
 async function deliverOnHost(
@@ -731,7 +695,6 @@ async function deliverOnHost(
       conversationId: message.conversationId,
       socket,
       journal,
-      codexVersion: '0.171.0',
     });
     const result = await deliver(
       { ...message, guidance: true },
@@ -741,7 +704,9 @@ async function deliverOnHost(
     );
     if (result === 'delivered' || result === 'busy') return result;
     if (fs.existsSync(seen)) status = 'unknown';
-    else if (status === 'offline' && result !== 'offline') status = result;
+    else if (result === 'unknown' || result === 'invalid') status = 'unknown';
+    else if (status === 'offline') status = result;
+    else if (result !== status) status = 'unknown';
   }
   return status;
 }
@@ -770,7 +735,7 @@ export async function main(
 ) {
   const { base, stateDirectory, recovery } = runtimePaths();
   const host = os.hostname();
-  const records = loadRecords(recovery, host);
+  const records = loadRecords(recovery, host, args[0] === 'record');
   const get = (route: string) => deskRead(base, route);
   privateDirectory(stateDirectory, true);
   if (args[0] === 'record' && (args.length === 4 || args.length === 5)) {
@@ -921,6 +886,12 @@ export async function main(
           checkpoint,
         );
       },
+      retire: (receipt) =>
+        writePrivate(path.join(recovery, receipt.sendId + '.json'), {
+          ...receipt,
+          receiptState: 'reconciled',
+          reconciledAt: new Date().toISOString(),
+        }),
       response: () => undefined,
       verified: (identity) =>
         resumeWatchState(stateFile(stateDirectory, identity), identity)

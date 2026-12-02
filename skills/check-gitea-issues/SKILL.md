@@ -7,7 +7,7 @@ description: LinuxのDockerで動くissue-desk-workerの監視を起動・停止
 
 # Issueの監視とWorkerの運用
 
-受付は`issue-desk-intake`、実装を動かす本体は`issue-desk-worker`。対象リポジトリのAGENTS.mdを先に読む。導入とチャット窓口は[チャットとLinux PCへの配布](../../docs/chat-operations.md)に従う。
+受付は`issue-desk-intake`、実装を動かす本体は`issue-desk-worker`。対象リポジトリのAGENTS.mdを先に読む。導入とチャット窓口はmofua-suki/issue-desk-intake の `docs/chat-operations.md`に従う。
 
 - 状態を聞かれたら起動せず、[host-drain](../host-drain/SKILL.md) の一覧手順と対象PCの`docker compose -f <compose.yamlの絶対パス> ps`を読む。ログも同じcomposeから読む。
 - 起動を依頼されているときだけ、対象PCのコンテナで`/usr/local/bin/worker check --config /state/config.local.json`を実行してからcomposeの`up -d`を使う。停止はcomposeの`stop`を使う。

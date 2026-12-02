@@ -4,10 +4,19 @@ import (
 	"context"
 	"errors"
 	"issue-desk-intake/server/internal/fleet"
+	"regexp"
 	"strings"
 
 	"issue-desk-intake/server/internal/contract"
 )
+
+// Only remove a trailing receipt with an explicit timestamp. Proposal text remains
+// part of the approval fingerprint whenever its meaning is ambiguous.
+var trailingApprovalRecord = regexp.MustCompile(`\s*(?:利用者|ユーザー|依頼者)?(?:が|は)?(?:了承済み|承認済み)[（(][0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?[）)]\s*$`)
+
+func withoutApprovalRecord(text string) string {
+	return strings.TrimSpace(trailingApprovalRecord.ReplaceAllString(text, ""))
+}
 
 // configuredRepositoryGroup resolves only names already present in the read allowlist.
 func configuredRepositoryGroup(config map[string]any, selected string, allowed map[string]bool) []string {
@@ -37,15 +46,6 @@ func configuredRepositoryGroup(config map[string]any, selected string, allowed m
 		return result
 	}
 	return nil
-}
-
-func explicitGroupConsent(message string) bool {
-	switch strings.TrimSpace(message) {
-	case "了承します", "承認します":
-		return true
-	default:
-		return false
-	}
 }
 
 func (m *materials) bootstrapGroup(ctx context.Context) error {
@@ -93,7 +93,7 @@ func (m *materials) checkRepositoryGroup(answer Record, cross map[string]any, sc
 			controllerQuestion(answer, member+"の案を追加するか、除外の対象・条件と理由を示してください。", "組の各対象に案または明示了承する除外が必要です")
 		}
 	}
-	return bindGroupReason(scopes, cross)
+	return nil
 }
 
 // plannedProjects lists the projects that have an issue in the answer.
@@ -166,7 +166,7 @@ func describedGroupException(member string, scopes []map[string]string, cross ma
 	return exception
 }
 
-// bindGroupReason binds the reason to the first sorted scope for grouped consultations while
+// bindGroupReason binds the reason to the first sorted scope for proposals requiring a receipt while
 // retaining the existing scope-only fingerprint format used by filing.
 func bindGroupReason(scopes []map[string]string, cross map[string]any) error {
 	if len(scopes) > 0 && strings.TrimSpace(fleet.Text(cross["reason"])) != "" {

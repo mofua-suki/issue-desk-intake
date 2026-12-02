@@ -86,7 +86,7 @@ test('記録と起動の失敗はフックの判定と出力を変えない', ()
   ].join('\n');
   const raw = JSON.stringify({
     transcript_path: '/secret-path',
-    cwd: path.join(home, 'rc', 'project'),
+    cwd: path.join(home, 'rc', 'issue-desk-intake'),
   });
   const now = () => new Date('2026-11-05T00:00:00Z');
   try {

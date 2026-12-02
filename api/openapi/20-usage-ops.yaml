@@ -137,7 +137,7 @@
             {
               'operationId': 'get_api_v1_settings',
               'summary': '運用設定の版と値を読む',
-              'description': 'sinceが現在の版なら{version,unchanged:true}。違えば{version,settings}（期限内の設定）。server/internal/fleet/settings.go の Settings を参照。',
+              'description': 'sinceが現在の版なら{version,unchanged:true}。違えば{version,settings}（期限内の設定。受付の内部状態である依頼の追跡の記録 issue-tracking:*・incident-deadline・job-recovery・incident-causes は含めず、版にも数えない）。server/internal/fleet/settings.go の Settings を参照。',
               'x-issue-desk-delegate': false,
               'security': [{ 'pcToken': [] }],
               'responses':

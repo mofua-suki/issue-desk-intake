@@ -13,16 +13,20 @@ func (c *Config) Shared(ctx context.Context, source *fleet.Service) (map[string]
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_, assignments, err := source.Load()
-	if err != nil {
-		return nil, errors.New("担当表と配布設定を読み取れません")
-	}
-	groups, disabled := filterRepositoryGroups(assignments.RepositoryGroups, c.Repositories)
-	c.groupWarningState().report(disabled)
 	value := fleet.Object(fleet.Clone(c.Values))
+	if value == nil {
+		value = map[string]any{}
+	}
 	if c.RepositoryEntries != nil {
 		value["repositories"] = fleet.Clone(c.RepositoryEntries)
 	}
+	delete(value, "assignments")
+	_, assignments, err := source.Load()
+	if err != nil {
+		return value, errors.New("担当表と配布設定を読み取れません")
+	}
+	groups, disabled := filterRepositoryGroups(assignments.RepositoryGroups, c.Repositories)
+	c.groupWarningState().report(disabled)
 	output := fleet.Object(fleet.Clone(assignments.Output))
 	if output == nil {
 		output = map[string]any{}

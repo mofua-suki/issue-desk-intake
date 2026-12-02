@@ -30,6 +30,7 @@ var appInserts = map[string]string{
 	"proposal_scans":         "INSERT INTO proposal_scans(id,json) VALUES('k','{}')",
 	"decisions":              "INSERT INTO decisions(id,json) VALUES('k','{}')",
 	"ai_decisions":           "INSERT INTO ai_decisions(id,json) VALUES('k','{}')",
+	"failure_patterns":       "INSERT INTO failure_patterns(id,json) VALUES('k','{}') ON CONFLICT(id) DO NOTHING",
 	"intake_error_stalls":    "INSERT INTO intake_error_stalls(id,json) VALUES('k','{}')",
 	"attention_cases":        "INSERT INTO attention_cases(key,json) VALUES('k','{}')",
 	"job_filings":            "INSERT INTO job_filings(key,json) VALUES('k','{}')",

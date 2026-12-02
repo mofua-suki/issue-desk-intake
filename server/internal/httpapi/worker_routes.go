@@ -35,19 +35,21 @@ type WorkerRouteOptions struct {
 	LiveAIAlerts     func(context.Context) ([]any, error)
 	DraftStallAlerts func(context.Context) ([]any, error)
 
-	HostDrift                  *hostdrift.Service
-	HostDriftCompatReleases    *int
-	AttentionDraftAlerts       func(context.Context) ([]any, error)
-	RuntimeDir                 string
-	ModelConfig                func() (map[string]any, error)
-	ModelProviders             func(context.Context) ([]map[string]any, error)
-	WebhookVerifier            func(context.Context, string, map[string]any) (string, error)
-	ReadIssue                  func(context.Context, string, int64) (map[string]any, error)
-	AppDB                      *sql.DB
-	StatisticsDrafts           func(context.Context) ([]map[string]any, error)
-	DeskNumber                 func(string, int64) any
-	DraftIssue                 func(string) (string, int64)
-	TokenNames                 func(context.Context) ([]string, error)
+	HostDrift               *hostdrift.Service
+	HostDriftCompatReleases *int
+	AttentionDraftAlerts    func(context.Context) ([]any, error)
+	RuntimeDir              string
+	ModelConfig             func() (map[string]any, error)
+	ModelProviders          func(context.Context) ([]map[string]any, error)
+	WebhookVerifier         func(context.Context, string, map[string]any) (string, error)
+	ReadIssue               func(context.Context, string, int64) (map[string]any, error)
+	AppDB                   *sql.DB
+	StatisticsDrafts        func(context.Context) ([]map[string]any, error)
+	DeskNumber              func(string, int64) any
+	DraftIssue              func(string) (string, int64)
+	TokenNames              func(context.Context) ([]string, error)
+	// StatisticsRunLimit returns the run limit the retry check uses (config, then assignments).
+	StatisticsRunLimit         func() int64
 	DB                         *sql.DB
 	ClaudeAPIKeyTokenFile      string
 	Auth                       *auth.Authenticator
@@ -66,6 +68,8 @@ type WorkerRoutes struct {
 	fleet      *fleet.Service
 	hosts      *hosts.Service
 	jobs       *jobs.Store
+	// caches は要求ごとに作る operations.Service に共有させるキャッシュを持つ。
+	caches *operations.Service
 }
 
 func RegisterWorkerRoutes(mux *http.ServeMux, options WorkerRouteOptions) error {
@@ -98,7 +102,8 @@ func RegisterWorkerRoutes(mux *http.ServeMux, options WorkerRouteOptions) error 
 	if err != nil {
 		return err
 	}
-	s := &WorkerRoutes{startedAt: options.Now(), options: options, fleet: config, hosts: &hosts.Service{DB: options.DB, Now: options.Now, StartedAt: options.Now()}, jobs: store}
+	s := &WorkerRoutes{startedAt: options.Now(), options: options, fleet: config, hosts: &hosts.Service{DB: options.DB, Now: options.Now, StartedAt: options.Now()}, jobs: store, caches: &operations.Service{}}
+	s.caches.InitSystemTreeCache()
 	compat := 3
 	if options.HostDriftCompatReleases != nil {
 		compat = *options.HostDriftCompatReleases

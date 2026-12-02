@@ -200,7 +200,8 @@
   ],
   "limitProviders": [
     "claude",
-    "codex"
+    "codex",
+    "antigravity"
   ],
   "generationTriggers": [
     "review-return",
@@ -239,6 +240,16 @@
     "format_repair",
     "rate_limit_retry",
     "filing_recompare"
+  ],
+  "executionPlanRepairFields": [
+    "planInvalid",
+    "planMissing",
+    "acceptanceCoverage",
+    "splitChildren",
+    "fixedTestMissing",
+    "suiteClass",
+    "inputNotDelivered",
+    "capability"
   ],
   "recordedRepairKinds": [
     "draft_format",

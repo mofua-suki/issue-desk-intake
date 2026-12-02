@@ -175,7 +175,11 @@ func buildSnapshot(config Object, rowsRead []snapshotRowResult, auxRead []snapsh
 		if name == "hosts" {
 			snapshot.Hosts = result.value
 		} else {
-			snapshot.Aux[name] = result.value
+			if name == "attentionAlerts" {
+				snapshot.Aux[name] = filterStoppedWorkRecords(snapshot.Rows, result.value)
+			} else {
+				snapshot.Aux[name] = result.value
+			}
 		}
 	}
 	return snapshot, nil

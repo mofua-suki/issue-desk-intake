@@ -34,6 +34,9 @@ func checkApplicationSQL(dir string) []string {
 		"\tresult, err := s.db.ExecContext(ctx, \"DELETE FROM api_tokens WHERE name=?\", name)":                               1,
 		"\t\tresult, err := s.db.ExecContext(ctx, \"DELETE FROM api_token_grants WHERE token_id=?\", id)":                     1,
 		"\tresult, err := s.db.ExecContext(ctx, \"DELETE FROM cli_keys WHERE hash=? AND expires>=?\", hash, now.UnixMilli())": 1,
+		// ReplacePCToken: the strategy officer's token re-issued at startup, in one transaction.
+		"\t\t\tif _, err = db.ExecContext(ctx, \"DELETE FROM api_token_grants WHERE token_id=?\", oldID); err != nil {": 1,
+		"\t\t\tif _, err = db.ExecContext(ctx, \"DELETE FROM api_tokens WHERE id=?\", oldID); err != nil {":             1,
 	}
 	for _, file := range files {
 		raw, err := os.ReadFile(filepath.Join(dir, file))

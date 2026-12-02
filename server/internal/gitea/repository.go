@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,6 +30,39 @@ func (c *Client) Issues(ctx context.Context, repo, state string) ([]map[string]a
 		return c.issueHistory(ctx, repo, base)
 	}
 	return c.Pages(ctx, base+"/issues?type=issues&state="+url.QueryEscape(state))
+}
+
+// IssuesFresh reads the complete history without sharing an in-flight or
+// incremental snapshot. A retry must not use a read started before its claim.
+func (c *Client) IssuesFresh(ctx context.Context, repo string) ([]map[string]any, error) {
+	base, err := RepoPath(repo)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]any, 0)
+	seen := make(map[int64]bool)
+	for page := 1; page <= 1000; page++ {
+		var rows []map[string]any
+		route := base + "/issues?type=issues&state=all&limit=50&page=" + strconv.Itoa(page)
+		if err := c.Do(ctx, http.MethodGet, route, nil, &rows); err != nil {
+			return nil, err
+		}
+		if rows == nil {
+			return nil, errors.New("Issue履歴が配列ではありません")
+		}
+		for _, row := range rows {
+			n, err := strconv.ParseInt(fmt.Sprint(row["number"]), 10, 64)
+			if err != nil || n <= 0 || n > 9007199254740991 || seen[n] {
+				return nil, errors.New("Issue履歴の番号が不正または重複しています")
+			}
+			seen[n] = true
+		}
+		result = append(result, rows...)
+		if len(rows) < 50 {
+			return result, nil
+		}
+	}
+	return nil, errors.New("Giteaの一覧を最後まで取得できませんでした")
 }
 
 // IssuesForFiling shares the full refresh and reduces closed normal issues to

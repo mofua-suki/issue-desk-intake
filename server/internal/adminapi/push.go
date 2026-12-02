@@ -202,13 +202,20 @@ func (s *service) push(r *http.Request, _ auth.Principal) (any, int, error) {
 
 // NotifyPhone preserves the runtime state file and never exposes endpoint/key errors.
 func NotifyPhone(ctx context.Context, runtimeDir string, notice PhoneNotice, client *http.Client) PhonePushResult {
-	s := &service{Options: Options{RuntimeDir: runtimeDir, HTTPClient: client, Now: time.Now}}
+	return NotifyPhoneLogged(ctx, runtimeDir, notice, client, nil)
+}
+
+// NotifyPhoneLogged は NotifyPhone と同じく送り、失敗の原因を log へ1行ずつ残す。周期処理などの
+// 画面の外から送るときに使い、失敗の数しか残らず原因が分からないことを防ぐ。
+func NotifyPhoneLogged(ctx context.Context, runtimeDir string, notice PhoneNotice, client *http.Client, log func(string)) PhonePushResult {
+	s := &service{Options: Options{RuntimeDir: runtimeDir, HTTPClient: client, Now: time.Now, Log: log}}
 	return s.notifyPhone(ctx, notice)
 }
 func (s *service) notifyPhone(ctx context.Context, notice PhoneNotice) PhonePushResult {
 	result := PhonePushResult{}
 	if !validPhoneNotice(notice) {
 		result.Failed = 1
+		s.log("Web Pushの通知を送れません。題・本文の長さかURLの形式が不正です。")
 		return result
 	}
 	var private, public string
@@ -257,6 +264,7 @@ func (s *service) notifyPhone(ctx context.Context, notice PhoneNotice) PhonePush
 		}
 		result.Failed++
 		if delivery.valid == nil {
+			s.log("Web Pushの送信に失敗しました。保存された購読の形式が不正です。")
 			continue
 		}
 		s.log("Web Pushの送信に失敗しました。" + pushFailure(delivery.status, delivery.err))

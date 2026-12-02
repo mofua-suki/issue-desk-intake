@@ -11,8 +11,8 @@ const target =
 const states = new Set(['held', 'decision', 'failed', 'completed']);
 const toolName = 'issue_desk_watch';
 const usage = `Usage: node scripts/codex-issue-watch-deliver.ts --registration FILE --notification-id ID --conversation-id ID --target draft:ID|desk:NUMBER --state held|decision|failed|completed
-結果: JSON status = delivered | busy | offline | unsupported | unknown | invalid
-登録ファイルには host, conversationId, socket, journal, codexVersion を指定する。ID は英数字、_、-。結果不明は同じIDで照合し、再送しない。`;
+結果: JSON status = delivered | busy | offline | unsupported | closed | unknown | invalid
+登録ファイルには host, conversationId, socket, journal を指定する。ID は英数字、_、-。結果不明は同じIDで照合し、再送しない。`;
 
 type Message = {
   notificationId: string;
@@ -246,7 +246,6 @@ export async function deliver(
   } catch {
     return 'invalid';
   }
-  if (reg.codexVersion !== '0.171.0') return 'unsupported';
   const label = `Issue Desk 追跡通知\n通知ID: ${req.notificationId}\n対象: ${req.target}\n状態: ${req.state}`;
   const text = req.guidance
     ? label +
@@ -261,7 +260,7 @@ export async function deliver(
   try {
     rpc = await dependencies.connect(reg.socket);
   } catch {
-    return 'offline';
+    return 'unknown';
   }
   try {
     const initialized = await rpc.call('initialize', {
@@ -270,7 +269,7 @@ export async function deliver(
     });
     if (
       typeof initialized?.userAgent !== 'string' ||
-      !/(?:^|[ /])0\.171\.0(?:$|[\s;)])/.test(initialized.userAgent)
+      initialized.userAgent.length === 0
     )
       return 'unsupported';
     rpc.notify('initialized');
@@ -286,8 +285,8 @@ export async function deliver(
     if (verifyOnly) return 'unknown';
     if (fs.existsSync(journal)) return 'unknown';
     if (thread.status?.type === 'active') return 'busy';
-    if (thread.status?.type === 'systemError') return 'offline';
-    if (thread.status?.type !== 'idle') return 'unsupported';
+    if (thread.status?.type === 'notLoaded') return 'closed';
+    if (thread.status?.type !== 'idle') return 'unknown';
     try {
       const fd = fs.openSync(journal, 'wx', 0o600);
       try {

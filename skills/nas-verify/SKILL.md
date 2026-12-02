@@ -59,7 +59,7 @@ NASの `~/.local/bin` には、ホスト更新でNodeとともに固定版Corepa
 
 - 成否は最後の `verify=<終了コード>` の行と入口の終了コードで見る。
 - 接続先で動く固定コマンドは受付が配布物の `host-ssh.json` から渡し、実行部（`scripts/ssh-verify-host.sh`・`scripts/ssh-verify-runner.ts`）のSHA-256を埋め込んでいる。送る実行部は呼んだ配置先の `scripts/` のもの。実行部を変えたコミットが配置先に入り、受付のイメージがまだ古い間は、ハッシュの不一致で止まる。修正の不合格と扱わず、受付の更新を待つ。
-- 接続先の動きとWorkerの固定テストとの差は [SSHでリポジトリの固定テストを担当PCで流す](../../docs/chat-operations.md#sshでリポジトリの固定テストを担当pcで流す)、許可を聞く形は [user-interaction](../user-interaction/SKILL.md)『別PCで固定テストだけを流す』。
+- 接続先の動きとWorkerの固定テストとの差は mofua-suki/issue-desk-intake の `docs/chat-operations.md`『SSHでリポジトリの固定テストを担当PCで流す』、許可を聞く形は [user-interactionの手順](../user-interaction/refs/remote-work.md#別pcで固定テストだけを流す)。
 
 ## 報告
 

@@ -86,7 +86,7 @@ func decodeRecord(b []byte) (Record, error) {
 	var r Record
 	decoder := json.NewDecoder(bytes.NewReader(b))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&r) != nil || decoder.Decode(new(any)) != io.EOF || r.Version == nil || !versionPattern.MatchString(*r.Version) {
+	if decoder.Decode(&r) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) || r.Version == nil || !versionPattern.MatchString(*r.Version) {
 		return Record{}, ErrStore
 	}
 	if r.State == "registered" && r.Key != nil && validKey(*r.Key) || r.State == "cleared" && r.Key == nil {

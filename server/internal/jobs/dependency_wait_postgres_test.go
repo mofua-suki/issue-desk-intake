@@ -123,7 +123,7 @@ func TestDependencyWaitMatchesReleasePredicate(t *testing.T) {
 }
 func beforeWaitMigration(t *testing.T, db *sql.DB) {
 	t.Helper()
-	waitExec(t, db, `DROP TRIGGER dependency_wait_job_update ON jobs; DROP TRIGGER dependency_wait_edge_insert ON job_deps; DROP FUNCTION dependency_wait_job(); DROP FUNCTION dependency_wait_edge(); DROP FUNCTION dependency_waiting(bigint,bigint); ALTER TABLE job_deps DROP COLUMN wait_started_at, DROP COLUMN wait_unknown; DROP TABLE native_test_requests; DROP TABLE server_takeovers; DELETE FROM schema_migrations WHERE version>=36`)
+	waitExec(t, db, `DROP TRIGGER dependency_wait_job_update ON jobs; DROP TRIGGER dependency_wait_edge_insert ON job_deps; DROP FUNCTION dependency_wait_job(); DROP FUNCTION dependency_wait_edge(); DROP FUNCTION dependency_waiting(bigint,bigint); ALTER TABLE job_deps DROP COLUMN wait_started_at, DROP COLUMN wait_unknown; DROP TABLE native_test_requests; DROP TABLE server_takeovers; DROP TABLE strategist_delegations; ALTER TABLE permission_grants DROP COLUMN delegation_id; DELETE FROM schema_migrations WHERE version>=36`)
 }
 func TestDependencyWaitReviewMigrationReconcilesExistingEdges(t *testing.T) {
 	db, ctx := testPostgres(t)

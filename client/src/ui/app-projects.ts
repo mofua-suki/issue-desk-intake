@@ -1,7 +1,7 @@
 // 受付画面の新しいプロジェクト（相談の一覧・相談と定義・リポジトリの作成・分割案の起票・依頼の相談からの引き継ぎ）。
 // client/src/ui/app.js の一部（Issue #456）で、単独のモジュールではない。受付は client/scripts/build.ts の順に app.js と
 // つないだ1つのモジュールとして /app.js を配信する。
-// --- 新しいプロジェクト（server/src/project-intake.mjs。docs/project-creation.md） ---------------------------------
+// --- 新しいプロジェクト（server/internal/projects） ---------------------------------
 const projectsHash = '#/projects';
 const projectHash = (id: string) => `#/projects/${id}`;
 const projectBadge = (s: string | number) =>
@@ -13,7 +13,7 @@ const projectName = (p: ProjectConsultation) =>
     ?.find((m: { role: string }) => m.role === 'user')
     ?.text.slice(0, 60) ||
   '新しいプロジェクト';
-// NAS 配置の作成の段階（server/src/project-creation-nas.mjs の nasCreationSteps と同じ順）と、起票の前の NAS の監視の担当待ち。
+// NAS 配置の作成の段階（server/internal/projects）と、起票の前の NAS の監視の担当待ち。
 const nasCreationSteps = [
   ['created', 'リポジトリの作成'],
   ['committed', '初期コミット'],
@@ -36,17 +36,17 @@ const nasWaitTexts: Record<string, string> = {
 };
 const nasDefinition = (p: ProjectConsultation) =>
   p.definition?.placement === 'nas';
-// 登録の後の監視への合図の結果（creation.monitor。server/src/project-webhook.mjs の monitorNotice と同じ文言）。
+// 登録の後の監視への合図の結果（creation.monitor）。
 const monitorNotice = (monitor: string | undefined) =>
   monitor === 'notified'
     ? '監視へ即時の確認を求めました'
     : '監視は次回の定期確認（最大 pollSeconds）で読み込みます';
-// 自動デプロイを設定した定義（A9 MAX 配置で autoDeploy）の登録の後の案内（server/src/project-creation.mjs の firstDeployNotice と同じ文言）。
+// 自動デプロイを設定した定義（A9 MAX 配置で autoDeploy）の登録の後の案内。
 const firstDeployNotice = (p: ProjectConsultation) =>
   p.definition?.autoDeploy === true && p.definition?.placement === 'a9max'
     ? '自動デプロイは反映先PCの hostd.json の apps に配置先・compose・healthUrl を登録してから行います。受付は実行手順を配りません。'
     : '';
-// 作成処理を動かせない受付（応答の creationUnavailable）での案内（server/src/intake-actions.mjs の creationUnavailableReason と同じ文言）。
+// 作成処理を動かせない受付（応答の creationUnavailable）での案内（server/internal/projects/presentation.go の creationUnavailable）。
 const creationUnavailableText =
   'この受付ではリポジトリを作成できません（登録先の設定ファイルが分かりません）。';
 function nasCreationRows(p: ProjectConsultation) {
@@ -188,10 +188,10 @@ async function projectView(projectId: string, navigate: Navigation = true) {
   const show = (next: ProjectConsultation) => {
     if (isCurrent(id)) render(next);
   };
-  // 操作の出し分けは受付の応答の actions だけで決める（server/src/intake-actions.mjs。状態は案内・表示にだけ使う）。
+  // 操作の出し分けは受付の応答の actions だけで決める（server/internal/projects/presentation.go。状態は案内・表示にだけ使う）。
   const offered = (p: ProjectConsultation, a: string) =>
     (p.actions || []).includes(a);
-  // 登録の後の分割案の起票（server/src/project-creation.mjs）。起票した各Issueへは「開く」で移動する。
+  // 登録の後の分割案の起票（server/internal/projects/filing.go）。起票した各Issueへは「開く」で移動する。
   function filingBlock(p: ProjectConsultation) {
     const filing = p.filing || {};
     const title = el('h3', {
@@ -326,7 +326,7 @@ async function projectView(projectId: string, navigate: Navigation = true) {
         toast('リポジトリの作成に同意しました');
         show(next);
       });
-    // 同意の後の作成（server/src/project-creation.mjs）。作成を始める・続きから再開する・もう一度確かめるは同じ操作。
+    // 同意の後の作成（server/internal/projects/creation.go）。作成を始める・続きから再開する・もう一度確かめるは同じ操作。
     const startButton = (label: string) => {
       // 作成処理を動かせない受付では、ボタンの代わりに理由を出す（Issue #496）。
       if (!offered(p, 'create'))

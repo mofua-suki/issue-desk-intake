@@ -61,9 +61,14 @@ function check(target, job, root) {
     !entry.ref ||
     typeof entry.publicRef !== 'string' ||
     !entry.publicRef ||
-    !Array.isArray(source.paths) ||
-    !source.paths.length ||
-    !Array.isArray(source.replacements) ||
+    (Object.hasOwn(source, 'terms')
+      ? !Array.isArray(source.terms) ||
+        (source.paths !== undefined && !Array.isArray(source.paths)) ||
+        (source.replacements !== undefined &&
+          !Array.isArray(source.replacements))
+      : !Array.isArray(source.paths) ||
+        !source.paths.length ||
+        !Array.isArray(source.replacements)) ||
     !Array.isArray(source.reject) ||
     !['intake', 'worker'].includes(source.ci) ||
     !['intake', 'worker'].includes(source.verify) ||
@@ -73,6 +78,25 @@ function check(target, job, root) {
     )
   )
     throw Error('invalid registration');
+  if (Object.hasOwn(source, 'terms')) {
+    const terms = source.terms;
+    const froms = terms.map((term) => term && term.from);
+    if (
+      terms.some(
+        (term) =>
+          !term ||
+          typeof term !== 'object' ||
+          Array.isArray(term) ||
+          Object.keys(term).some((key) => !['from', 'to'].includes(key)) ||
+          typeof term.from !== 'string' ||
+          !term.from ||
+          typeof term.to !== 'string',
+      ) ||
+      new Set(froms).size !== froms.length ||
+      terms.some((term) => froms.some((from) => term.to.includes(from)))
+    )
+      throw Error('invalid registration');
+  }
   for (const [repo, ref] of [
     [source.repo, entry.ref],
     [entry.publicRepo, entry.publicRef],
@@ -117,7 +141,7 @@ function safePrevious(dir, target) {
     return [];
   }
 }
-function prepare(target, job, root, output, previous) {
+function prepare(target, job, root, output, previous, retry = false) {
   const pair = check(target, job, root);
   const entry = JSON.parse(fs.readFileSync(job.registry, 'utf8'))[target];
   const base = spawnSync(
@@ -144,6 +168,29 @@ function prepare(target, job, root, output, previous) {
   const sha = (base.stdout || '').trim();
   if (base.status !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))
     throw Error('base');
+  const inputBase = spawnSync(
+    'git',
+    [
+      '-C',
+      entry.source.repo,
+      'rev-parse',
+      '--verify',
+      '--end-of-options',
+      entry.ref + '^{commit}',
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH || '/usr/bin:/bin',
+        HOME: '/nonexistent',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_TERMINAL_PROMPT: '0',
+      },
+    },
+  );
+  const inputSha =
+    inputBase.status === 0 ? (inputBase.stdout || '').trim() : '';
   const result = spawnSync(
     'sh',
     [
@@ -172,7 +219,24 @@ function prepare(target, job, root, output, previous) {
   );
   if (result.error || result.status !== 0) {
     const pattern =
-      /^候補準備失敗: (公開前検査に失敗|置換元がありません|指定パスが通常ファイルではありません|runnerの固定SHA-256が一致しません): ([A-Za-z0-9._/-]{1,200})$/;
+      /^候補準備失敗: (整形に失敗|公開前検査に失敗|置換元がありません|置換元と3方向マージが衝突|指定パスが通常ファイルではありません|runnerの固定SHA-256が一致しません): ([A-Za-z0-9._/-]{1,200})$/;
+    const formatPattern =
+      /^候補準備失敗: (整形に失敗\[(?:install|format-write|collect|gofmt)\]: ([A-Za-z0-9._/-]{1,200})｜[^\r\n]{1,120})$/;
+    const formatMatches = (result.stderr || '')
+      .split('\n')
+      .map((line) => formatPattern.exec(line))
+      .filter(Boolean)
+      .filter(
+        (m) =>
+          m[2] === '-' ||
+          (!m[2].startsWith('/') &&
+            !m[2].includes('..') &&
+            m[2]
+              .split('/')
+              .every(
+                (part) => part && part !== '.' && part.toLowerCase() !== '.git',
+              )),
+      );
     const matches = (result.stderr || '')
       .split('\n')
       .map((line) => pattern.exec(line))
@@ -188,8 +252,36 @@ function prepare(target, job, root, output, previous) {
             ),
       );
     const error = Error('prepare failed');
-    if (matches.length === 1)
+    if (formatMatches.length === 1) error.safeReason = formatMatches[0][1];
+    else if (matches.length === 1)
       error.safeReason = matches[0][1] + ': ' + matches[0][2];
+    if (
+      !retry &&
+      /^(?:公開前検査に失敗|置換元と3方向マージが衝突): /.test(
+        error.safeReason || '',
+      )
+    ) {
+      try {
+        const fixed = require('./fix-public-source-replacements.cjs').fix(
+          target,
+          job,
+          output,
+          error.safeReason,
+          inputSha,
+          (updated) => prepare(target, updated, root, output, undefined, true),
+        );
+        if (fixed) return fixed;
+      } catch {
+        fs.rmSync(path.join(output, target + '.tree'), {
+          recursive: true,
+          force: true,
+        });
+        fs.rmSync(path.join(output, target + '.json'), { force: true });
+        fs.rmSync(path.join(output, target + '.registry-pending.json'), {
+          force: true,
+        });
+      }
+    }
     throw error;
   }
   const evidence = JSON.parse(result.stdout);
@@ -200,6 +292,10 @@ function prepare(target, job, root, output, previous) {
     throw Error('invalid result');
   const tree = path.join(output, target + '.tree');
   const record = path.join(output, target + '.json');
+  if (retry) {
+    if (evidence.status !== 'skipped') fs.chmodSync(tree, 0o700);
+    return { status: evidence.status, evidence };
+  }
   let fd;
   let created = false;
   try {

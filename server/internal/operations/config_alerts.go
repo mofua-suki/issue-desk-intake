@@ -8,7 +8,9 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -151,6 +153,9 @@ func (s *Service) systemProjectTree(ctx context.Context) ([]any, error) {
 	if !revision.MatchString(sha) {
 		return nil, fmt.Errorf("固定版を読めません")
 	}
+	if cached, ok := s.systemTree.get(sha); ok {
+		return cached, nil
+	}
 	tree := []any{}
 	complete := false
 	for page := 1; page <= 10; page++ {
@@ -181,5 +186,49 @@ func (s *Service) systemProjectTree(ctx context.Context) ([]any, error) {
 	if !complete {
 		return nil, fmt.Errorf("ファイル一覧を完全に読めません")
 	}
+	s.systemTree.put(sha, tree)
 	return tree, nil
+}
+
+// systemTreeCache は、受付のリポジトリの直近1つのコミットのファイル一覧を持つ。同じコミットの一覧は
+// 変わらないので、先頭が変わるまで読み直さない。要対応を読むたびに約187KBの一覧を読み直していた。
+type systemTreeCache struct {
+	mu   sync.Mutex
+	sha  string
+	tree []any
+}
+
+// InitSystemTreeCache は、Service を写す前に共有のキャッシュを用意する。用意しなければ毎回読む。
+func (s *Service) InitSystemTreeCache() {
+	if s.systemTree == nil {
+		s.systemTree = &systemTreeCache{}
+	}
+}
+
+// ShareSystemTreeCache は、要求ごとに作る Service に、from のファイル一覧のキャッシュを共有させる。
+func (s *Service) ShareSystemTreeCache(from *Service) {
+	if from != nil {
+		s.systemTree = from.systemTree
+	}
+}
+
+func (c *systemTreeCache) get(sha string) ([]any, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sha != sha {
+		return nil, false
+	}
+	return slices.Clone(c.tree), true
+}
+
+func (c *systemTreeCache) put(sha string, tree []any) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sha, c.tree = sha, slices.Clone(tree)
 }

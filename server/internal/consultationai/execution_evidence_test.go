@@ -22,12 +22,12 @@ func TestChangeScopeRequiresImplementationEvidence(t *testing.T) {
 	}
 	scope := Record{"known": true, "paths": []any{"server/a.go", "server/b.go"}}
 	for name, a := range map[string]Record{"external only": answer(scope, external), "report only": answer(scope, external, report)} {
-		if got := executionPlanProblem(a); !strings.Contains(got, "変更範囲に2件のファイル") || !strings.Contains(got, `"known":false`) {
+		if got := executionPlanProblem(a); !strings.Contains(got, "変更範囲に2件のファイル") || !strings.Contains(got, `"none":true`) {
 			t.Fatalf("%s with files: %q", name, got)
 		}
 	}
 	for name, a := range map[string]Record{
-		"no files":        answer(Record{"known": true, "paths": []any{}}, external),
+		"no files":        answer(Record{"known": true, "none": true, "paths": []any{}}, external),
 		"no scope":        answer(nil, external),
 		"with fixed test": answer(scope, external, fixed),
 		"fixed test only": answer(scope, fixed),

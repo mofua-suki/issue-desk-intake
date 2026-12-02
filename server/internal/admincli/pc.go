@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
+	"issue-desk-intake/server/internal/fleet"
 	"issue-desk-intake/server/internal/startup"
 	"issue-desk-intake/server/internal/store"
 )
@@ -35,6 +37,11 @@ func pc(ctx context.Context, config *startup.Config, action, name string, out, n
 	if action == "issue" {
 		if err := validatePCIssueName(name); err != nil {
 			return err
+		}
+		// 参謀（projectCreation.strategyOfficer）が発行する名前の予約の接頭辞。管理CLIでは断り、
+		// 参謀が発行したトークンと同じ形の名前を、ほかの経路から作らない。
+		if officer := fleet.Text(fleet.Object(config.Values["projectCreation"])["strategyOfficer"]); officer != "" && strings.HasPrefix(name, officer+"-") {
+			return errors.New("PC名の先頭「" + officer + "-」は参謀が発行するトークンの予約です")
 		}
 	}
 	s, err := openAppStore(ctx, config)

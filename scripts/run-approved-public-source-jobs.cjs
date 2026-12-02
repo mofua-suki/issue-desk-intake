@@ -9,6 +9,7 @@ const { Buffer } = require('node:buffer');
 const { performance } = require('node:perf_hooks');
 const os = require('node:os');
 const { checkPolicy } = require('./public-source-release-policy.cjs');
+const { isBlockingFinding } = require('./review-public-source-candidates.cjs');
 
 function snapshot(file, tree) {
   const hash = createHash('sha256');
@@ -51,6 +52,10 @@ function validateSkip(evidence, tree) {
   )
     throw Error('trees');
   safe(tree, true);
+  if (treeDigest(tree) !== evidence.treeSha256) throw Error('tree digest');
+}
+
+function treeDigest(tree) {
   const hash = createHash('sha256');
   function visit(dir, prefix) {
     for (const name of fs.readdirSync(dir).sort()) {
@@ -73,7 +78,7 @@ function validateSkip(evidence, tree) {
     }
   }
   visit(tree, '');
-  if (hash.digest('hex') !== evidence.treeSha256) throw Error('tree digest');
+  return hash.digest('hex');
 }
 
 function safe(file, directory) {
@@ -93,19 +98,30 @@ function run(args, root) {
     '--registry --prepared-dir --confirmations-dir --issuer-registry'.split(
       ' ',
     );
-  if (
-    ![8, 10].includes(args.length) ||
-    flags.some((flag, i) => args[i * 2] !== flag)
-  )
+  if (args.length < 8 || flags.some((flag, i) => args[i * 2] !== flag))
     return 1;
-  if (
-    args.length === 10 &&
-    (args[8] !== '--wait-seconds' ||
-      !/^(?:[1-9][0-9]*)$/.test(args[9]) ||
-      Number(args[9]) > 3600)
-  )
-    return 1;
-  const waitSeconds = args.length === 10 ? Number(args[9]) : 0;
+  let waitSeconds = 0;
+  const selected = [];
+  let all = false;
+  for (let i = 8; i < args.length; i += 2) {
+    if (args[i] === '--all' && !all) {
+      all = true;
+      i--;
+      continue;
+    }
+    const value = args[i + 1];
+    if (args[i] === '--target' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value || ''))
+      selected.push(value);
+    else if (
+      args[i] === '--wait-seconds' &&
+      !waitSeconds &&
+      /^(?:[1-9][0-9]*)$/.test(value || '') &&
+      Number(value) <= 3600
+    )
+      waitSeconds = Number(value);
+    else return 1;
+  }
+  if (all && selected.length) return 1;
   const [, jobsFile, , dir, , confirmations, , issuer] = args;
   let jobs;
   try {
@@ -122,6 +138,7 @@ function run(args, root) {
   } catch {
     return 1;
   }
+  if (selected.some((id) => !Object.hasOwn(jobs, id))) return 1;
   const statuses = new Map();
   const pinned = new Map();
   const env = {
@@ -161,6 +178,74 @@ function run(args, root) {
     safe(file, false);
     return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   };
+  const readReview = (target, evidence, candidate) => {
+    const reviewFile = path.join(dir, target + '.ai-review.json');
+    safe(reviewFile, false);
+    const review = JSON.parse(fs.readFileSync(reviewFile, 'utf8'));
+    if (
+      !review ||
+      review.target !== target ||
+      review.commit !== evidence.commit ||
+      typeof evidence.commit !== 'string' ||
+      review.candidateSha256 !== digest(candidate) ||
+      !['clean', 'flagged'].includes(review.status) ||
+      !Array.isArray(review.findings)
+    )
+      throw Error('review');
+    for (const finding of review.findings) {
+      if (
+        !finding ||
+        typeof finding.path !== 'string' ||
+        !finding.path ||
+        finding.path.startsWith('/') ||
+        finding.path.includes('\\') ||
+        [...finding.path].some(
+          (c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127,
+        ) ||
+        path.posix.normalize(finding.path) !== finding.path ||
+        finding.path
+          .split('/')
+          .some((part) => !part || part === '.' || part === '..') ||
+        ![
+          'credential',
+          'internal-endpoint',
+          'private-repository',
+          'personal-name',
+          'personal-info',
+          'other',
+        ].includes(finding.kind)
+      )
+        throw Error('review');
+    }
+    if (
+      (review.status === 'clean') !==
+      !review.findings.some(isBlockingFinding)
+    )
+      throw Error('review');
+    return review;
+  };
+  const isCleanReview = (target, evidence, candidate) => {
+    try {
+      return readReview(target, evidence, candidate).status === 'clean';
+    } catch {
+      return false;
+    }
+  };
+  const isCleanScan = (target, evidence, candidate, tree) => {
+    try {
+      const file = path.join(dir, target + '.scan.json');
+      safe(file, false);
+      const scan = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return (
+        scan.target === target &&
+        scan.status === 'clean' &&
+        scan.candidateSha256 === digest(candidate) &&
+        scan.treeSha256 === treeDigest(tree)
+      );
+    } catch {
+      return false;
+    }
+  };
   const processTarget = (target) => {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(target)) {
       console.log('invalid: failed');
@@ -168,6 +253,8 @@ function run(args, root) {
       return;
     }
     let status = 'failed';
+    let stage = 'policy';
+    let detail = '';
     let temporary;
     try {
       const job = jobs[target];
@@ -207,6 +294,8 @@ function run(args, root) {
           dir,
           safe,
           env,
+          isCleanReview(target, evidence, candidate),
+          isCleanScan(target, evidence, candidate, tree),
         );
       else safe(confirmation, false);
       if (
@@ -226,6 +315,7 @@ function run(args, root) {
       });
       const previous = pinned.get(target);
       if (previous && previous.identity !== identity) throw Error('changed');
+      stage = 'preview';
       const preview = spawnSync(
         'sh',
         [
@@ -247,7 +337,10 @@ function run(args, root) {
           maxBuffer: 1024 * 1024,
         },
       );
-      if (preview.error || preview.status !== 0) throw Error('preview');
+      if (preview.error || preview.status !== 0) {
+        if (Number.isInteger(preview.status)) detail = `exit ${preview.status}`;
+        throw Error('preview');
+      }
       const result = JSON.parse(preview.stdout);
       if (
         result.status !== 'preview' ||
@@ -261,6 +354,7 @@ function run(args, root) {
         throw Error('confirmation');
       if (previous && previous.preview !== JSON.stringify(result))
         throw Error('preview changed');
+      stage = 'policy';
       if (automatic) {
         if (
           result.head !== evidence.commit ||
@@ -277,6 +371,8 @@ function run(args, root) {
           dir,
           safe,
           env,
+          isCleanReview(target, evidence, candidate),
+          isCleanScan(target, evidence, candidate, tree),
         );
         temporary = fs.mkdtempSync(
           path.join(os.tmpdir(), 'public-confirmation-'),
@@ -304,13 +400,37 @@ function run(args, root) {
         })
       )
         throw Error('changed');
+      let review;
+      try {
+        review = readReview(target, evidence, candidate);
+      } catch {
+        status = 'failed（AI検査未完了）';
+        throw Error('review');
+      }
+      if (review.status === 'flagged') {
+        status =
+          'failed（AI検査で指摘: ' +
+          review.findings.map((f) => f.path + ': ' + f.kind).join(', ') +
+          '）';
+        throw Error('review');
+      }
+      if (review.findings.length)
+        console.log(
+          `${target}: AI検査の注意 ${review.findings.length}件（送信は止めない）`,
+        );
+      stage = 'issue';
       const issued = child(
         'issue-public-source-github-app.cjs',
         [issuer, target],
-        { encoding: 'buffer', stdio: ['ignore', 'pipe', 'ignore'] },
+        { encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'] },
       );
-      if (issued.error || issued.status !== 0 || !issued.stdout.length)
+      if (issued.error || issued.status !== 0 || !issued.stdout?.length) {
+        const diagnostic = issued.stderr?.toString('utf8') || '';
+        if (/^http [1-5][0-9]{2}\n$/.test(diagnostic))
+          detail = diagnostic.trim();
         throw Error();
+      }
+      stage = 'send';
       const argv = [
         '--send',
         '--registry',
@@ -335,16 +455,21 @@ function run(args, root) {
         status = 'waiting';
         if (!previous)
           pinned.set(target, { identity, preview: JSON.stringify(result) });
-      }
+      } else if (Number.isInteger(sent.status)) detail = `exit ${sent.status}`;
     } catch {
-      /* Only report the target and status. */
+      /* Child output and exception messages can contain private data. */
     } finally {
       if (temporary) fs.rmSync(temporary, { recursive: true, force: true });
     }
+    if (status === 'failed')
+      status = `failed（${stage}${detail ? ': ' + detail : ''}）`;
     console.log(target + ': ' + status);
     statuses.set(target, status);
   };
-  for (const target of Object.keys(jobs)) processTarget(target);
+  for (const target of selected.length
+    ? [...new Set(selected)]
+    : Object.keys(jobs))
+    processTarget(target);
   const deadline = performance.now() + waitSeconds * 1000;
   while (waitSeconds && [...statuses.values()].includes('waiting')) {
     const remaining = deadline - performance.now();
@@ -360,7 +485,7 @@ function run(args, root) {
       if (status === 'waiting') processTarget(target);
     }
   }
-  return [...statuses.values()].includes('failed')
+  return [...statuses.values()].some((status) => status.startsWith('failed'))
     ? 1
     : [...statuses.values()].includes('waiting')
       ? 2

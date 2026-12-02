@@ -118,7 +118,7 @@ func (s *WorkerRoutes) nextJob(r *http.Request, principal auth.Principal) (any, 
 	if err != nil {
 		return nil, nextJobSend, err
 	}
-	job, lease, details, abandoned, err := s.waitForJob(r, principal.Name, capacity, waitSeconds, assignment, fleet.Object(document.Defaults["usageWeights"]), requested, provided)
+	job, lease, details, abandoned, err := s.waitForJob(r, principal.Name, capacity, waitSeconds, document, assignment, fleet.Object(document.Defaults["usageWeights"]), requested, provided)
 	if abandoned {
 		return nil, nextJobAbandoned, nil
 	}
@@ -132,7 +132,7 @@ func (s *WorkerRoutes) nextJob(r *http.Request, principal auth.Principal) (any, 
 }
 
 // waitForJob は最長 waitSeconds の間、版ずれで止めるPCでなければ渡せるジョブを1秒ごとに探す。要求が切れたら abandoned を返す。
-func (s *WorkerRoutes) waitForJob(r *http.Request, host string, capacity, waitSeconds int64, assignment *fleet.Assignments, weights map[string]any, requested []string, provided bool) (*jobs.Job, *jobs.Lease, jobs.Delivery, bool, error) {
+func (s *WorkerRoutes) waitForJob(r *http.Request, host string, capacity, waitSeconds int64, document fleet.Document, assignment *fleet.Assignments, weights map[string]any, requested []string, provided bool) (*jobs.Job, *jobs.Lease, jobs.Delivery, bool, error) {
 	var err error
 	var job *jobs.Job
 	var lease *jobs.Lease
@@ -146,9 +146,9 @@ waitForJob:
 		} else if _, held := drift.Holds[host]; held {
 			job, lease = nil, nil
 		} else if repos, restricted := dispatchRestriction(requested, provided, drift.Allowed[host]); restricted {
-			job, lease, details, err = s.jobs.NextForDelivery(r.Context(), host, int(capacity), assignment, weights, repos)
+			job, lease, details, err = s.jobs.NextForDelivery(r.Context(), host, int(capacity), &document, assignment, weights, repos)
 		} else {
-			job, lease, details, err = s.jobs.NextForDelivery(r.Context(), host, int(capacity), assignment, weights)
+			job, lease, details, err = s.jobs.NextForDelivery(r.Context(), host, int(capacity), &document, assignment, weights)
 		}
 		if err != nil || job != nil || !time.Now().Before(deadline) {
 			break
@@ -172,8 +172,8 @@ waitForJob:
 			break waitForJob
 		case <-timer.C:
 		}
-		document, nextAssignment, loadErr := s.fleet.Load()
-		assignment, err = nextAssignment, loadErr
+		nextDocument, nextAssignment, loadErr := s.fleet.Load()
+		document, assignment, err = nextDocument, nextAssignment, loadErr
 		if err == nil {
 			weights = fleet.Object(document.Defaults["usageWeights"])
 		}
@@ -225,7 +225,7 @@ func (s *WorkerRoutes) jobAction(r *http.Request, host, path string) (any, error
 	if err = workerMethod(r, "POST"); err != nil {
 		return nil, err
 	}
-	keys := map[string][]string{"lease": {"host", "epoch", "progress"}, "state": {"host", "epoch", "status", "holdReason", "branch", "pr", "headSha", "diffFingerprint", "view", "result", "controllerTest", "controllerReport"}, "scope": {"host", "epoch", "add", "actual"}, "events": {"host", "epoch", "kind", "data"}, "notes": {"host", "epoch", "kind", "data"}}
+	keys := map[string][]string{"lease": {"host", "epoch", "progress"}, "state": {"host", "epoch", "status", "holdReason", "branch", "pr", "headSha", "diffFingerprint", "diffOwnHead", "view", "result", "controllerTest", "controllerReport"}, "scope": {"host", "epoch", "add", "actual"}, "events": {"host", "epoch", "kind", "data"}, "notes": {"host", "epoch", "kind", "data"}}
 	allowed, exists := keys[parts[1]]
 	if !exists {
 		return nil, contract.NewProblem(404, "経路が見つかりません。", "")

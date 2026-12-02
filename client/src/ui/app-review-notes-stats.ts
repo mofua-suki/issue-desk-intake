@@ -1,5 +1,5 @@
-// 稼働実績の「実装の注意点の効き目」（Issue #650。集計は server/src/review-notes-stats.mjs、定義は docs/review-notes.md の
-// 「効き目の比較（稼働実績）」）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js と
+// 稼働実績の「実装の注意点の効き目」（Issue #650。集計は
+// server/internal/statistics/review_notes.go）。client/src/ui/app.js の一部で、単独のモジュールではない（client/scripts/build.ts の順に app.js と
 // つなぐ）。reviewNotes の無い応答（更新前の受付）では、表も定義の注記も出さない（定義は節の中に置き、画面末尾の
 // 「集計の定義」には入れない）。値の無い項目はゼロと出さず、件数で示す。
 const reviewNotesStatsNotes = [

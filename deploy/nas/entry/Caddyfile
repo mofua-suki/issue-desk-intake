@@ -1,4 +1,4 @@
-# 受付の入口（deploy/nas/compose.yaml の issue-desk-intake-entry。docs/server-blue-green.md の「入口」）。
+# 受付の入口（deploy/nas/compose.yaml の issue-desk-intake-entry。入れ替えは deploy/nas/deploy-server.sh）。
 # 8787 で受け、動いている方の色へ転送する。優先色のブロック（reverse_proxy issue-desk-intake-<色>:8787 { … }）は volume の
 # /entry/active.caddy にあり、deploy/nas/deploy-server.sh が書き換えて caddy reload する。
 # Host・パス・本文は変えずに渡す（受付の Host の確かめが今までどおり働く）。TLS は Tailscale Serve が受け持つので使わない。

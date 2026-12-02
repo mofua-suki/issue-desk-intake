@@ -6,9 +6,13 @@ import "issue-desk-intake/server/internal/fleet"
 // 解除は利用者の新しい返信だけで行うので、上限は繰り返しの時間切れで使用量が増え続けることを防ぐ。
 const maxMeasurementReleases = 3
 
-// timeoutDiagnosticKinds は、AIの出力が最後まで返らず使用量を取れなかった呼び出しの診断の種類。
-// 認証・形式・使用量の保存の失敗などは含めない（それらは使用量の保留を従来どおり解除しない）。
-var timeoutDiagnosticKinds = map[string]bool{"timeout_idle": true, "timeout_total": true, "canceled_by_server": true, "exit_nonzero": true}
+// releasableDiagnosticKinds は、利用者の返信で使用量の保留を解除できる診断の種類。異常終了には追加の条件がある。
+var releasableDiagnosticKinds = map[string]bool{"timeout_idle": true, "timeout_total": true, "canceled_by_server": true, "exit_nonzero": true}
+
+// releasableExitFailureReasons は、返信で解除できる異常終了の失敗理由。
+// 理由が未分類（空または unknown）の場合に加え、提供元が送信形式を拒否した input_invalid も、
+// 受付の送信処理を修正・反映した後に利用者の返信で再開できるように含める。
+var releasableExitFailureReasons = map[string]bool{"": true, "unknown": true, "input_invalid": true}
 
 // releaseUnmeasuredHold は、時間切れ・中断・異常終了で使用量を確定できなかった呼び出しの保留を、利用者の新しい返信で解除する。
 // 保留が無く、完了の記録が無い呼び出し(pendingCall。受付の再起動などで途中で中断した呼び出し)だけが残っている場合も解除する。
@@ -63,13 +67,13 @@ func CanReleaseMeasurementHold(next Record) bool {
 		kind := text(lastDiagnostic(next)["kind"])
 		return fleet.Number(budget["unknownCalls"]) > 0 && (kind == "timeout_idle" || kind == "timeout_total")
 	}
-	if !timeoutDiagnosticKinds[kind] {
+	if !releasableDiagnosticKinds[kind] {
 		return false
 	}
 	if kind == "exit_nonzero" {
 		reason := text(diagnostic["failureReason"])
 		original := text(hold["originalFailure"])
-		if (reason != "" && reason != "unknown") || text(hold["reason"]) == "record_failed" || (original != "" && original != "execution" && original != "error") {
+		if !releasableExitFailureReasons[reason] || text(hold["reason"]) == "record_failed" || (original != "" && original != "execution" && original != "error") {
 			return false
 		}
 	}

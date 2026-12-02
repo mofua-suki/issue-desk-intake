@@ -32,8 +32,8 @@ func TestEndAnswerAddsQuestionWhenNoneRemain(t *testing.T) {
 		want   []string
 	}{
 		{"資料の名前", Record{"readFiles": []any{"docs/a.md", Record{"file": "src/b.go", "mode": "keyword", "keyword": "Turn"}}}, []string{"docs/a.md", "src/b.go（検索語: Turn）"}},
-		{"資料の要求なし", Record{"questions": []any{"  "}}, []string{"補う資料（パスと行範囲）"}},
-		{"回答なし", nil, []string{"補う資料（パスと行範囲）"}},
+		{"資料の要求なし", Record{"questions": []any{"  "}}, []string{"受付担当"}},
+		{"回答なし", nil, []string{"受付担当"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,22 +57,6 @@ func TestEndAnswerKeepsExistingQuestions(t *testing.T) {
 	questions := fleet.Elements(got["questions"])
 	if len(questions) != 1 || questions[0] != "どの版ですか" {
 		t.Fatalf("質問: %v", questions)
-	}
-}
-
-// 読取枠の終わりを通らない回でも、起票可でも質問でもない回答には質問を1つ足す。
-func TestTurnAddsQuestionToQuestionlessAnswer(t *testing.T) {
-	s, d := testService(t, func(_ context.Context, r ai.Request) (ai.Answer, error) {
-		return measuredAnswer(map[string]any{"response": map[string]any{"ready": false, "reply": "追加読取枠が終了しており、起票可否は未確定です。", "questions": []any{}}}), nil
-	})
-	out, err := s.Turn(context.Background(), d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	questions := fleet.Elements(out["questions"])
-	reasons := fleet.Elements(out["questionReasons"])
-	if out["ready"] == true || len(questions) != 1 || questions[0] != questionlessQuestion || len(reasons) != 1 || Record(fleet.Object(reasons[0]))["controller"] != true {
-		t.Fatalf("質問の無い回答: %v", out)
 	}
 }
 

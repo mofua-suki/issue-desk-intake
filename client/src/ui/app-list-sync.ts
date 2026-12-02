@@ -1,4 +1,4 @@
-// 受付画面の依頼一覧の更新管理（Issue #2417、docs/live-updates.md）。client/src/ui/app.js の一部で、単独のモジュールではない
+// 受付画面の依頼一覧の更新管理（Issue #2417）。client/src/ui/app.js の一部で、単独のモジュールではない
 // （client/scripts/build.ts の順に app.js とつないだ1つのモジュールとして /app.js を配信する）。
 // 表示した一覧を保持し、変更分だけを反映する。取得は3通り: 初回・全体照合は GET /api/list（カーソル付きの全体）、15秒ごとの
 // 定期確認は GET /api/list?since=<カーソル>（追加・更新・削除だけ）、対象を識別できる即時通知は GET /api/list/entry（1件）。
@@ -35,7 +35,7 @@ const listText = (
   a: string | number | null | undefined,
   b: string | number | null | undefined,
 ) => ((a ?? '') < (b ?? '') ? -1 : (a ?? '') > (b ?? '') ? 1 : 0);
-// 行の並び順。応答の並びに頼らず、全体と差分の適用後が同じ並びになるよう、サーバー（server/src/intake-list-source.mjs の orders）と
+// 行の並び順。応答の並びに頼らず、全体と差分の適用後が同じ並びになるよう、サーバー（server/internal/screenapi/list.go）と
 // 同じ規則で並べ直す。
 const listOrders: Record<
   ListEntityType,

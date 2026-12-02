@@ -13,18 +13,25 @@ import (
 	"time"
 )
 
+var reviewProviders = []string{"claude", "codex", "antigravity"}
+
 func tallyReview(rows []map[string]any, weights map[string]any) map[string]any {
-	out := map[string]any{"otherCount": 0, "claude": map[string]any{"count": 0, "unknown": 0, "value": float64(0)}, "codex": map[string]any{"count": 0, "unknown": 0, "value": float64(0)}}
+	out := map[string]any{
+		"otherCount":  0,
+		"claude":      map[string]any{"count": 0, "unknown": 0, "value": float64(0)},
+		"codex":       map[string]any{"count": 0, "unknown": 0, "value": float64(0)},
+		"antigravity": map[string]any{"count": 0, "unknown": 0, "value": float64(0)},
+	}
 	for _, r := range rows {
 		p := fleet.Text(r["provider"])
-		if p != "claude" && p != "codex" {
+		if p != "claude" && p != "codex" && p != "antigravity" {
 			out["otherCount"] = out["otherCount"].(int) + 1
 			continue
 		}
 		t := fleet.Object(out[p])
 		t["count"] = t["count"].(int) + 1
 		v := r["costUsd"]
-		if p == "codex" {
+		if p == "codex" || p == "antigravity" {
 			v = usage.Weighted(r, weights)["weighted"]
 		}
 		if n, ok := v.(float64); ok {
@@ -33,7 +40,7 @@ func tallyReview(rows []map[string]any, weights map[string]any) map[string]any {
 			t["unknown"] = t["unknown"].(int) + 1
 		}
 	}
-	for _, p := range []string{"claude", "codex"} {
+	for _, p := range reviewProviders {
 		t := fleet.Object(out[p])
 		if t["count"].(int) > 0 && t["count"] == t["unknown"] {
 			t["value"] = nil
@@ -109,7 +116,7 @@ func reviewJudge(round map[string]any, rows []map[string]any, cost map[string]an
 	}
 	comparison := map[string]any{"before": map[string]any{"from": iso(b.From), "to": iso(b.To), "days": 7}, "after": map[string]any{"from": iso(a.From), "to": iso(a.To), "days": ad}, "providers": map[string]any{}, "workload": map[string]any{"before": map[string]any{"issues": bi, "perDay": float64(bi) / 7}, "after": map[string]any{"issues": ai, "perDay": afterPer}}}
 	judged := map[string]any{}
-	for _, p := range []string{"claude", "codex"} {
+	for _, p := range reviewProviders {
 		before, after, c := fleet.Object(bt[p]), fleet.Object(at[p]), fleet.Object(cost[p])
 		var bp, ap, diff, saved any
 		if v, ok := before["value"].(float64); ok {
@@ -142,7 +149,7 @@ func reviewJudge(round map[string]any, rows []map[string]any, cost map[string]an
 		return comparison, verdict, note
 	}
 	overall := "recouped"
-	for _, p := range []string{"claude", "codex"} {
+	for _, p := range reviewProviders {
 		r := fleet.Object(judged[p])["result"]
 		if r == "not_recouped" {
 			overall = "not_recouped"

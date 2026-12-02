@@ -161,16 +161,11 @@ test('監視行に未確定と起票失敗の理由を付け既存分類を保�
   }
   for (const id of ['recent', 'held', 'ready', 'missing-time'])
     assert.ok(monitored(id) && !monitored(id).reason, id);
-  assert.equal(
-    monitored('parent').reason,
-    '起票失敗: 親の送信失敗',
-    '親自身の失敗理由を診断に残す',
-  );
+  assert.ok(!monitored('parent'));
   assert.ok(!output.items.some((row) => row.id === 'parent'));
   assert.equal(
-    monitored('child').parentSplit,
+    output.items.find((row) => row.id === 'child').parentSplit,
     'parent',
-    '独立した子相談を診断から落とさない',
   );
   assert.ok(
     output.monitoring.some((row) => row.kind === 'issue' && row.number === 5),
@@ -403,6 +398,7 @@ test('attention classification client cli parity', async () => {
       'issue:o/r#3',
       'issue:o/r#8',
       'draft:child-question',
+      'draft:child-empty',
       'draft:child-error',
       'draft:followup-stopped',
       'attention:attention:usage-limit-wait:codex',
@@ -412,7 +408,6 @@ test('attention classification client cli parity', async () => {
       'issue:o/r#4',
       'issue:o/r#6',
       'issue:o/r#7',
-      'draft:child-empty',
       'draft:child-running',
       'todo:todo',
       'issue:o/r#2',
@@ -1181,5 +1176,59 @@ test('user-only は空と欠測を区別し取得済み判断を残す', async (
     assert.ok(!lines.some((l) => l.includes('待ちはありません')));
     if (mode === 'route')
       assert.ok(lines.some((l) => l.includes('削除承認を判断')));
+  }
+});
+
+test('両種類の分割で未処理の子を表示し親を停滞に含めない', async () => {
+  for (const [children, parent] of [
+    ['consultationChildren', 'parentConsultation'],
+    ['splitChildren', 'parentSplit'],
+  ]) {
+    const drafts = [
+      {
+        id: 'parent',
+        status: 'draft',
+        [children]: ['child', 'filed'],
+        updatedAt: '2020-01-01T00:00:00Z',
+      },
+      { id: 'child', status: 'draft', [parent]: 'parent', questions: [] },
+      {
+        id: 'filed',
+        status: 'submitted',
+        [parent]: 'parent',
+        issue: { number: 5 },
+        project: 'o/r',
+      },
+    ];
+    const call = async (_method, route) => {
+      const path = new URL(route, 'http://local').pathname;
+      if (path === '/api/drafts')
+        return {
+          items: drafts,
+          total: drafts.length,
+          page: 1,
+          limit: 200,
+          hasMore: false,
+        };
+      if (path === '/api/close-requests')
+        return { items: [], total: 0, page: 1, limit: 200, hasMore: false };
+      return [];
+    };
+    let output;
+    assert.equal(
+      await deskAlerts(call, { json: true }, (s) => {
+        output = JSON.parse(s);
+      }),
+      0,
+    );
+    assert.ok(
+      output.items.some((row) => row.id === 'child'),
+      children,
+    );
+    for (const group of [output.items, output.monitoring, output.cases])
+      assert.ok(
+        !group.some((row) => row.id === 'parent' || row.key === 'draft:parent'),
+        children,
+      );
   }
 });

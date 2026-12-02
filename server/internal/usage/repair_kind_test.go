@@ -23,6 +23,13 @@ func TestFormatRepairKindsAreRecorded(t *testing.T) {
 	if ValidUsage(planField) {
 		t.Fatal("field accepted for a kind without fields")
 	}
+	for field, want := range map[string]bool{"acceptanceCoverage": true, "inputNotDelivered": true, "capability": true, "title": false, "": false} {
+		planReason := base("execution_plan")
+		planReason["repairField"] = field
+		if ValidUsage(planReason) != want {
+			t.Fatalf("execution_plan field %q accepted=%v", field, !want)
+		}
+	}
 	initial := base("acceptance")
 	initial["callTrigger"] = "initial"
 	if ValidUsage(initial) {

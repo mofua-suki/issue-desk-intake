@@ -30,6 +30,7 @@ export interface ModelOverride extends ModelSetting {
 interface DefaultModelSetting extends ModelSetting {
   mode?: string;
   opposite?: Record<string, ModelSetting>;
+  oppositeTiers?: Record<string, Record<string, ModelSetting>>;
   tiers?: Record<string, ModelSetting>;
 }
 export type ModelDefaults = Record<string, DefaultModelSetting>;
